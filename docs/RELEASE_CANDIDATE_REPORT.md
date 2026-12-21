@@ -58,7 +58,7 @@
 
 ## 5. CI 证据边界
 
-- `main` 的 push 不触发 `ci.yml`（仅 `pull_request`、`dev` 分支 push、`workflow_dispatch`）。提交 `fc220c56` 推送后通过 `workflow_dispatch` 手动触发 `ci.yml`，run [`50743016380`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50743016380) 结果：判断改动范围 `success`、Go 检查 `success`、冒烟测试 `success`、MySQL/PostgreSQL 多数据库回归 `success`；React 前端检查按改动路径跳过（`skipped`）。
+- 早期 `main` push 不触发 `ci.yml`。提交 `fc220c56` 曾通过 `workflow_dispatch` 触发 run [`50743016380`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50743016380)。随后 `ci.yml` 已改为 push `main` 也触发。最新完整证据是 run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321)（`a54bbf9a`）：判断改动范围、Go 检查（含 Go 测试与 server race）、冒烟测试、MySQL 8.4/PostgreSQL 17 `make test-multidb` 均成功；React 前端检查按改动路径跳过。前端最近一次成功证据是 run `50770645579`。
 - 阶段 5 七个 PR 的合并前 CI 结果已记录在 `ROADMAP.md`「2026-12-21 阶段 5 七个 PR 合并记录」，但那覆盖的是各 PR head 的内容，不包含本阶段新增的 `restart_recovery_test.go` 与契约覆盖修复。
 - 已有非质量门禁失败：`sync-wiki.yml` 在“提交并推送 Wiki”步骤 exit 128，为既有 Wiki 同步权限/配置问题，与代码质量门禁无关。
 
@@ -67,7 +67,7 @@
 1. **MySQL / PostgreSQL 本地实测**：本机无 Docker/可用外部数据库，阶段 6.3 的多方言结论依赖既有 CI `multidb` job（`make test-multidb`，`REQUIRE_MULTIDB=1`）；本次新增的 SQLite 文件重开测试未在 MySQL/PostgreSQL 上复跑。
 2. **真实闲鱼平台行为**：真实账号登录/续期、真实订单 WebSocket 事件、砍价/免拼/自动发货、商品发布与图片上传、滑块验证码等均未执行，见 `docs/REAL_PLATFORM_VERIFICATION.md`。
 3. **浏览器覆盖率**：补齐 Chromium 后 `make cover-browser` 实际运行，但在冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的实际耗时断言上失败（见第 4 节），故浏览器页面/CDP 覆盖率未取得通过结果。
-4. **阶段 5.7 / 5.9 的剩余证据缺口**：预算结算失败测试、30 天空闲清理和单价输入框已补齐并推送。CI run `50769406037`（`9a71e5b6`）通过了 smoke、`make test-multidb`、`golangci-lint` 及 Go 静态门禁，但 Go 测试与 server race 被后续 push 取消；run `50770645579`（`15ad3618`）只证明前端 job（含 jsdom 与嵌入产物）通过。本机随后补跑 `go test ./... -count=1`（60 包）和 `make test-server-race` 通过。`PruneIdleCounters` 已改名为 `TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows`，本机 SQLite 重跑通过；MySQL/PostgreSQL 等待改名后的 CI `multidb`。`make smoke`、`make cover` 未在本轮重跑。
+4. **阶段 5.7 / 5.9 的剩余证据缺口**：预算结算失败测试、30 天空闲清理和单价输入框已补齐。`PruneIdleCounters` 已改名为 `TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows`，本机 SQLite 重跑通过。CI run `50777572321`（`a54bbf9a`）的 `make test-multidb`、Go 测试、server race 和冒烟均成功；前端 job 按路径跳过，最近一次前端成功证据仍是 run `50770645579`。本机无 Docker，未在本机直接跑 MySQL/PostgreSQL。`make cover` 未在本轮重跑，早前本地结果为语句覆盖率 90.1%。
 
 ## 7. 已知限制
 
@@ -89,5 +89,5 @@
 
 - 本地可执行的 Go、前端、lint、vet、注释、架构、OpenAPI、文档检查和覆盖率均已通过。
 - `make smoke` 在补齐 Chromium 运行时后通过；`make cover-browser` 在冻结滑块集成测试的实际耗时断言上失败（未修改冻结保护范围），不声称浏览器覆盖率通过。
-- `ci.yml` 现已在 push `main` 时触发。run `50769406037`（`9a71e5b6`）证明 smoke、`make test-multidb` 和 Go 静态门禁通过，但完整 Go 测试/server race 被取消；run `50770645579`（`15ad3618`）只证明前端通过。本机已补跑 `go test ./...` 与 `make test-server-race`。真实闲鱼平台与 MySQL/PostgreSQL 本地实测仍未执行；`PruneIdleCounters` 的 SQLite 分支已重跑，非 SQLite 分支等待改名后的 CI `multidb`。
+- `ci.yml` 现已在 push `main` 时触发。run `50777572321`（`a54bbf9a`）证明 Go 测试、server race、smoke 和 `make test-multidb` 通过；run `50770645579`（`15ad3618`）证明前端通过。真实闲鱼平台与 MySQL/PostgreSQL 本机实测仍未执行。`make cover-browser` 仍因冻结滑块集成测试的实际耗时断言失败。
 - 在补齐真实平台与浏览器覆盖率证据前，本候选不宜对外宣称已完成真实平台或全方言验证。

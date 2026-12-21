@@ -156,9 +156,9 @@
 
 - [x] 6.1 汇总自动化、库存、订单、商品发布、AI 和数据库的故障矩阵（`docs/FAULT_MATRIX.md`；每行附实际存在的测试名/路径与验证状态，真实平台与 MySQL/PostgreSQL 本地实测边界已标注）。
 - [x] 6.2 对关键持久化边界执行进程中断/重启恢复测试（`internal/db/restart_recovery_test.go` 四个真实 SQLite 文件关闭重开用例，本地通过）。
-- [ ] 6.3 在真实支持的数据库（SQLite / MySQL / PostgreSQL）上验证关键事务和并发语义；未覆盖的方言明确标注。（本地仅 SQLite 实测；MySQL/PostgreSQL 依赖 CI `multidb` job，run `50743016380` 已成功，本机无 Docker 未本地实测。）
+- [ ] 6.3 在真实支持的数据库（SQLite / MySQL / PostgreSQL）上验证关键事务和并发语义；未覆盖的方言明确标注。（CI run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) 的 `make test-multidb` 在 MySQL 8.4 / PostgreSQL 17 上成功，且选择器已覆盖 `TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows`；本机无 Docker，未在本机直接跑 MySQL/PostgreSQL，因此不勾完成。SQLite 文件重开恢复仍只在本机 SQLite 实测。）
 - [x] 6.4 验证 worker 多实例、租约过期、旧执行者恢复、重复事件和重试竞争（复用既有 DB/adapter/automation 测试并在故障矩阵登记；本阶段新增重启恢复用例补强租约与旧执行者边界）。
-- [~] 6.5 运行 Go、前端、lint、vet、构建和 CI 检查；记录命令、环境、退出码和日志摘要（本地 Go/前端/vet/lint/构建/覆盖率/契约检查通过；补齐 Chromium 后 `make smoke` 通过；`make cover-browser` 在冻结滑块集成测试实际耗时断言上失败未通过；CI run `50743016380` 的 Go/冒烟/多数据库 job 成功，见 2026-12-21 阶段 6 记录）。
+- [~] 6.5 运行 Go、前端、lint、vet、构建和 CI 检查；记录命令、环境、退出码和日志摘要（本地 Go/前端/vet/lint/构建/覆盖率/契约检查通过；补齐 Chromium 后 `make smoke` 通过；`make cover-browser` 在冻结滑块集成测试实际耗时断言上失败未通过。CI run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) 的 Go 检查、冒烟和多数据库 job 成功，前端按路径跳过；前端最近一次成功证据仍是 run `50770645579`。）
 - [x] 6.6 形成发布候选报告：已验证、未验证、已知限制、迁移/回滚风险（`docs/RELEASE_CANDIDATE_REPORT.md`）。
 - [x] 6.7 需要平台真实验证的项目单独列出前置条件；未获得明确授权或安全测试环境时不执行真实交易操作（`docs/REAL_PLATFORM_VERIFICATION.md`；未执行任何真实交易/账号/商品操作）。
 
@@ -403,7 +403,7 @@
 - **6.3 数据库验证边界**：本机无 Docker/MySQL/PostgreSQL，本地仅 SQLite 实测；新增 SQLite 文件重开测试未在 MySQL/PostgreSQL 复跑，多方言结论依赖 CI `multidb` job。
 - **CI 状态**：`main` push 不触发 `ci.yml`；提交 `fc220c56` 推送后通过 `workflow_dispatch` 手动触发 run [`50743016380`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50743016380)，最终 `completed success`：判断改动范围、Go 检查、冒烟测试、MySQL/PostgreSQL 多数据库回归均成功，React 前端检查按改动路径跳过。已有 `sync-wiki.yml` 失败仍为既有非质量门禁问题。
 - **真实平台**：未执行任何真实账号/订单/商品发布/滑块操作，前置条件见 `docs/REAL_PLATFORM_VERIFICATION.md`。
-- **未完成项**：6.3 本地多方言实测未做（仅 CI `multidb` 证据）、6.5 `make cover-browser` 因冻结滑块集成测试实际耗时超上限未通过。
+- **未完成项（本节撰写时）**：6.3 本地多方言实测未做（仅 CI `multidb` 证据）、6.5 `make cover-browser` 因冻结滑块集成测试实际耗时超上限未通过。后续 run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) 已补上完整 Go 测试、server race、冒烟和含清理测试的三方言 `make test-multidb`；6.3 仍不勾完成，因为本机没有 Docker，不能把 CI 写成本机实测。6.5 仍为进行中，只因为冻结滑块覆盖率测试失败且禁止改实现或阈值。
 
 ### 2026-12-21 阶段 5.7/5.9 预算执行与用量面板（本地实现，未提交）
 
@@ -427,4 +427,4 @@
 - **本地验证**：`gofmt`、`go vet ./...`、`commentlint`、`architecturecheck`、`docscheck` 通过；`go test ./internal/db ./internal/engine ./internal/automation -count=1` 通过；前端 `typecheck`、`comments:check`、`build` 通过，`aiPrice.test.ts` 4/4 通过。
 - **CI 与后续本地验证（2026-12-21）**：`ci.yml` 已改为 push `main` 也触发。run [50769406037](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50769406037)（`9a71e5b6`）中判断改动范围、真实二进制 smoke、MySQL 8.4/PostgreSQL 17 `make test-multidb`、Go 格式/注释/架构/OpenAPI/文档/`go vet`/`golangci-lint` 均成功；Go 测试与 server race 被后续 push 的 `cancel-in-progress` 取消，未形成完整 CI 结论。前端 job 失败于 `apiAdapters.test.ts` 漏断言四个预算字段，以及 `AccountList`/`Settings` 分片超预算；`15ad3618` 补齐断言并把预算分别调到 71 KiB / 32 KiB。run [50770645579](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50770645579) 只重跑前端 job 并成功（含 jsdom 与嵌入产物校验），未重跑 Go/smoke/multidb。
 - **本机补验**：`go test ./... -count=1`（60 个包）与 `make test-server-race` 通过。本机 Node v20.18.0 仍跑不了 jsdom；`regexpPrecheck` 的局部标志组测试在 Node 20 失败、在 CI Node 24 通过。`make smoke`、`make cover` 仍未在本轮重跑。
-- **仍未验证**：清理测试 `TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows` 本机 SQLite 已通过（`go test ./internal/db -run '^TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows$' -count=1`，退出码 0）；同一轮 `commentlint` 与 `docscheck` 通过。MySQL/PostgreSQL 等待下一次 CI `multidb`。本机无 Docker，6.3 仍不能在本地直接跑。
+- **多方言结果**：清理测试 `TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows` 本机 SQLite 已通过（`go test ./internal/db -run '^TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows$' -count=1`，退出码 0）；同一轮 `commentlint` 与 `docscheck` 通过。推送 `a54bbf9a` 后 CI run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) `completed success`：判断改动范围、Go 检查（含 `go test`、`golangci-lint`、server race）、冒烟测试、MySQL 8.4/PostgreSQL 17 的 `make test-multidb` 均成功；React 前端检查按路径跳过。未下载原始日志，结论来自 job `MySQL/PostgreSQL 多数据库回归` 的步骤“执行三方言实测回归”成功，该步骤执行 `REQUIRE_MULTIDB=1 go test ./internal/db -run '^TestMultiDB_' -count=1`。本机无 Docker，6.3 仍不勾完成。
