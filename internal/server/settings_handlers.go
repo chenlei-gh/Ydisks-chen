@@ -48,6 +48,14 @@ type aiReplySettingsUpdateRequest struct {
 	CustomPrompts string `json:"custom_prompts"`
 	// AIMode 是 AI 工作模式：bargain_only 或 full_service。
 	AIMode string `json:"ai_mode"`
+	// MaxCallsPerChat 是单个会话内允许的模型调用次数上限；nil 表示沿用旧值，0 表示不限制。
+	MaxCallsPerChat *int `json:"max_calls_per_chat"`
+	// MaxCallsPerMessage 是单条买家消息允许的模型调用次数上限；nil 表示沿用旧值，0 表示不限制。
+	MaxCallsPerMessage *int `json:"max_calls_per_message"`
+	// MaxDurationMSPerChat 是单个会话内允许的累计模型耗时上限（毫秒）；nil 表示沿用旧值，0 表示不限制。
+	MaxDurationMSPerChat *int64 `json:"max_duration_ms_per_chat"`
+	// MaxDurationMSPerMessage 是单条买家消息允许的累计模型耗时上限（毫秒）；nil 表示沿用旧值，0 表示不限制。
+	MaxDurationMSPerMessage *int64 `json:"max_duration_ms_per_message"`
 }
 
 // aiModelListRequest 是读取指定 AI 服务模型目录的 HTTP 请求 DTO。
@@ -351,6 +359,8 @@ func (s *Server) listAIReply(w http.ResponseWriter, r *http.Request) {
 			CookieID: row.CookieID, AIEnabled: row.AIEnabled, AutoAdjustPriceEnabled: row.AutoAdjustPriceEnabled, MaxDiscountPercent: row.MaxDiscountPercent,
 			MaxDiscountAmount: row.MaxDiscountAmount, MaxBargainRounds: row.MaxBargainRounds,
 			MaxCompletionTokens: row.MaxCompletionTokens, CustomPrompts: row.CustomPrompts, AIMode: row.AIMode,
+			MaxCallsPerChat: row.MaxCallsPerChat, MaxCallsPerMessage: row.MaxCallsPerMessage,
+			MaxDurationMSPerChat: row.MaxDurationMSPerChat, MaxDurationMSPerMessage: row.MaxDurationMSPerMessage,
 			// 账号标识和五项配置字段保持旧 JSON 名称。
 			// 布尔值继续由数据库整数转换得到。
 			// 自定义提示词不做额外格式化。
@@ -375,7 +385,8 @@ func (s *Server) getAIReply(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, settingsapp.ErrConfigNotFound) {
 			// 未保存配置使用与旧接口一致的默认值。
-			writeJSON(w, http.StatusOK, aiReplySettingsResponse{AIEnabled: false, AutoAdjustPriceEnabled: false, MaxDiscountPercent: 10, MaxDiscountAmount: 100, MaxBargainRounds: 3, MaxCompletionTokens: 0, CustomPrompts: "", AIMode: "bargain_only"})
+			writeJSON(w, http.StatusOK, aiReplySettingsResponse{AIEnabled: false, AutoAdjustPriceEnabled: false, MaxDiscountPercent: 10, MaxDiscountAmount: 100, MaxBargainRounds: 3, MaxCompletionTokens: 0, CustomPrompts: "", AIMode: "bargain_only",
+				MaxCallsPerChat: 0, MaxCallsPerMessage: 0, MaxDurationMSPerChat: 0, MaxDurationMSPerMessage: 0})
 			return
 		}
 		if writeSettingsAccountError(w, err) {
@@ -392,7 +403,9 @@ func (s *Server) getAIReply(w http.ResponseWriter, r *http.Request) {
 	// 该响应仅静态化 JSON 结构，不改变存储或校验逻辑。
 	// 旧客户端可以继续直接读取这些字段。
 	writeJSON(w, http.StatusOK, aiReplySettingsResponse{CookieID: cfg.CookieID, AIEnabled: cfg.AIEnabled, AutoAdjustPriceEnabled: cfg.AutoAdjustPriceEnabled, MaxDiscountPercent: cfg.MaxDiscountPercent, MaxDiscountAmount: cfg.MaxDiscountAmount, MaxBargainRounds: cfg.MaxBargainRounds, MaxCompletionTokens: cfg.MaxCompletionTokens,
-		CustomPrompts: cfg.CustomPrompts, AIMode: cfg.AIMode})
+		CustomPrompts: cfg.CustomPrompts, AIMode: cfg.AIMode,
+		MaxCallsPerChat: cfg.MaxCallsPerChat, MaxCallsPerMessage: cfg.MaxCallsPerMessage,
+		MaxDurationMSPerChat: cfg.MaxDurationMSPerChat, MaxDurationMSPerMessage: cfg.MaxDurationMSPerMessage})
 }
 
 // setAIReply 封装setAI回复业务协调。
@@ -429,6 +442,27 @@ func (s *Server) setAIReply(w http.ResponseWriter, r *http.Request) {
 	if req.MaxCompletionTokens != nil {
 		maxCompletionTokens = *req.MaxCompletionTokens
 	}
+	// 四项预算默认沿用已有配置；旧客户端未提交新字段时保留原值，新账号首次保存时默认不限制。
+	maxCallsPerChat, maxCallsPerMessage := existingSettings.MaxCallsPerChat, existingSettings.MaxCallsPerMessage
+	// maxDurationPerChat 是单个会话内累计允许的模型耗时预算，单位毫秒；默认沿用已保存配置，旧客户端未提交该字段时保留原值，0 表示不限制。
+	// maxDurationPerMessage 是单条消息处理内累计允许的模型耗时预算，单位毫秒；默认沿用已保存配置，旧客户端未提交该字段时保留原值，0 表示不限制。
+	maxDurationPerChat, maxDurationPerMessage := existingSettings.MaxDurationMSPerChat, existingSettings.MaxDurationMSPerMessage
+	if req.MaxCallsPerChat != nil {
+		maxCallsPerChat = *req.MaxCallsPerChat
+	}
+	if req.MaxCallsPerMessage != nil {
+		maxCallsPerMessage = *req.MaxCallsPerMessage
+	}
+	if req.MaxDurationMSPerChat != nil {
+		maxDurationPerChat = *req.MaxDurationMSPerChat
+	}
+	if req.MaxDurationMSPerMessage != nil {
+		maxDurationPerMessage = *req.MaxDurationMSPerMessage
+	}
+	if maxCallsPerChat < 0 || maxCallsPerMessage < 0 || maxDurationPerChat < 0 || maxDurationPerMessage < 0 {
+		writeErr(w, http.StatusBadRequest, "AI 调用预算不能小于 0")
+		return
+	}
 	if req.MaxDiscountPercent < 0 || req.MaxDiscountPercent > 100 {
 		writeErr(w, http.StatusBadRequest, "最大折扣比例必须在 0 到 100 之间")
 		return
@@ -459,6 +493,8 @@ func (s *Server) setAIReply(w http.ResponseWriter, r *http.Request) {
 		CookieID: cid, AIEnabled: req.AIEnabled, AutoAdjustPriceEnabled: req.AutoAdjustPriceEnabled, MaxDiscountPercent: req.MaxDiscountPercent,
 		MaxDiscountAmount: req.MaxDiscountAmount, MaxBargainRounds: req.MaxBargainRounds,
 		MaxCompletionTokens: maxCompletionTokens, CustomPrompts: req.CustomPrompts, AIMode: req.AIMode,
+		MaxCallsPerChat: maxCallsPerChat, MaxCallsPerMessage: maxCallsPerMessage,
+		MaxDurationMSPerChat: maxDurationPerChat, MaxDurationMSPerMessage: maxDurationPerMessage,
 	})
 	if err != nil {
 		if errors.Is(err, settingsapp.ErrPricingModeConflict) {

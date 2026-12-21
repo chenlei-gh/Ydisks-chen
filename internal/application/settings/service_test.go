@@ -37,6 +37,10 @@ type settingsRepositoryFake struct {
 	conflictErr error
 	// adjustRuleEnabled 表示测试账号是否已有启用的固定自动改价规则。
 	adjustRuleEnabled bool
+	// usageRows 保存测试预置的按日聚合用量。
+	usageRows []AIUsageDaily
+	// usageErr 保存用量查询失败原因。
+	usageErr error
 }
 
 // outboundPolicyFake 记录应用服务要求立即生效的公网限制状态。
@@ -183,6 +187,11 @@ func (r *settingsRepositoryFake) HasEnabledAdjustPriceRule(context.Context, stri
 		return false, r.conflictErr
 	}
 	return r.adjustRuleEnabled, nil
+}
+
+// DailyAIUsage 返回测试预置的按日聚合用量或预设错误。
+func (r *settingsRepositoryFake) DailyAIUsage(context.Context, int64, string, string) ([]AIUsageDaily, error) {
+	return r.usageRows, r.usageErr
 }
 
 // modelClientFake 是 AI 模型客户端测试替身。

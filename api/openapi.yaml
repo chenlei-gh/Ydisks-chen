@@ -8004,6 +8004,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/settings/ai-usage":
+    get:
+      operationId: getApiV1SettingsAiUsage
+      summary: getApiV1SettingsAiUsage
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: start_date
+          in: query
+          required: false
+          schema: {type: string, format: date}
+          description: 查询起始日期（YYYY-MM-DD）；与 end_date 同时省略时默认最近 7 天
+        - name: end_date
+          in: query
+          required: false
+          schema: {type: string, format: date}
+          description: 查询结束日期（YYYY-MM-DD），包含当天；单次跨度不超过 366 天
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIUsageReportResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   "/api/v1/settings/ai-reply":
     get:
       operationId: getApiV1SettingsAiReply
@@ -8953,7 +8994,7 @@ components:
       items: {$ref: '#/components/schemas/ItemReplyResponse'}
     AIReplySettingsResponse:
       type: object
-      required: [ai_enabled, auto_adjust_price_enabled, max_discount_percent, max_discount_amount, max_bargain_rounds, max_completion_tokens, custom_prompts, ai_mode]
+      required: [ai_enabled, auto_adjust_price_enabled, max_discount_percent, max_discount_amount, max_bargain_rounds, max_completion_tokens, custom_prompts, ai_mode, max_calls_per_chat, max_calls_per_message, max_duration_ms_per_chat, max_duration_ms_per_message]
       properties:
         cookie_id: {type: string}
         ai_enabled: {type: boolean}
@@ -8964,6 +9005,10 @@ components:
         max_completion_tokens: {type: integer, minimum: 0}
         custom_prompts: {type: string}
         ai_mode: {type: string, enum: [bargain_only, full_service]}
+        max_calls_per_chat: {type: integer, minimum: 0, description: 单会话允许的模型调用次数上限，0 表示不限制}
+        max_calls_per_message: {type: integer, minimum: 0, description: 单条买家消息允许的模型调用次数上限，0 表示不限制}
+        max_duration_ms_per_chat: {type: integer, format: int64, minimum: 0, description: 单会话允许的累计模型耗时上限（毫秒），0 表示不限制}
+        max_duration_ms_per_message: {type: integer, format: int64, minimum: 0, description: 单条买家消息允许的累计模型耗时上限（毫秒），0 表示不限制}
     AIReplySettingsUpdateRequest:
       type: object
       required: [ai_enabled, auto_adjust_price_enabled, max_discount_percent, max_discount_amount, max_bargain_rounds, custom_prompts]
@@ -8976,6 +9021,53 @@ components:
         max_completion_tokens: {type: integer, minimum: 0}
         custom_prompts: {type: string}
         ai_mode: {type: string, enum: [bargain_only, full_service]}
+        max_calls_per_chat: {type: integer, minimum: 0, description: 单会话允许的模型调用次数上限；省略则保留旧值，0 表示不限制}
+        max_calls_per_message: {type: integer, minimum: 0, description: 单条买家消息允许的模型调用次数上限；省略则保留旧值，0 表示不限制}
+        max_duration_ms_per_chat: {type: integer, format: int64, minimum: 0, description: 单会话允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制}
+        max_duration_ms_per_message: {type: integer, format: int64, minimum: 0, description: 单条买家消息允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制}
+    AIUsageCostResponse:
+      type: object
+      required: [prompt_micros, completion_micros, total_micros]
+      properties:
+        prompt_micros: {type: integer, format: int64, description: 输入 Token 估算费用（微元）}
+        completion_micros: {type: integer, format: int64, description: 输出 Token 估算费用（微元）}
+        total_micros: {type: integer, format: int64, description: 估算费用合计（微元）}
+    AIUsageItemResponse:
+      type: object
+      required: [date, provider, model, task_type, calls, failed_calls, prompt_tokens, completion_tokens, total_tokens, duration_ms, cost]
+      properties:
+        date: {type: string, description: 聚合日期（YYYY-MM-DD）}
+        provider: {type: string}
+        model: {type: string}
+        task_type: {type: string, enum: [text, vision]}
+        calls: {type: integer, format: int64}
+        failed_calls: {type: integer, format: int64}
+        prompt_tokens: {type: integer, format: int64}
+        completion_tokens: {type: integer, format: int64}
+        total_tokens: {type: integer, format: int64}
+        duration_ms: {type: integer, format: int64}
+        cost: {$ref: '#/components/schemas/AIUsageCostResponse'}
+    AIUsageTotalsResponse:
+      type: object
+      required: [calls, failed_calls, prompt_tokens, completion_tokens, total_tokens, duration_ms]
+      properties:
+        calls: {type: integer, format: int64}
+        failed_calls: {type: integer, format: int64}
+        prompt_tokens: {type: integer, format: int64}
+        completion_tokens: {type: integer, format: int64}
+        total_tokens: {type: integer, format: int64}
+        duration_ms: {type: integer, format: int64}
+    AIUsageReportResponse:
+      type: object
+      required: [items, totals, total_cost, start_date, end_date]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AIUsageItemResponse'}
+        totals: {$ref: '#/components/schemas/AIUsageTotalsResponse'}
+        total_cost: {$ref: '#/components/schemas/AIUsageCostResponse'}
+        start_date: {type: string, description: 实际查询的起始日期（YYYY-MM-DD）}
+        end_date: {type: string, description: 实际查询的结束日期（YYYY-MM-DD）}
     AIReplySettingsMapResponse:
       type: object
       additionalProperties:

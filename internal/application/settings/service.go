@@ -48,6 +48,14 @@ type AIReplySettings struct {
 	MaxBargainRounds int
 	// MaxCompletionTokens 是账号可选的模型最大输出 Token 数；0 表示不由应用层设置上限。
 	MaxCompletionTokens int
+	// MaxCallsPerChat 是单个会话允许的累计模型调用次数上限；0 表示不限制。
+	MaxCallsPerChat int
+	// MaxCallsPerMessage 是单条买家消息允许的累计模型调用次数上限（含重试）；0 表示不限制。
+	MaxCallsPerMessage int
+	// MaxDurationMSPerChat 是单个会话允许的累计模型请求耗时上限（毫秒）；0 表示不限制。
+	MaxDurationMSPerChat int64
+	// MaxDurationMSPerMessage 是单条买家消息允许的累计模型请求耗时上限（毫秒）；0 表示不限制。
+	MaxDurationMSPerMessage int64
 	// CustomPrompts 是账号自定义提示词或客服规则。
 	CustomPrompts string
 	// AIMode 是 AI 工作模式：bargain_only 或 full_service。
@@ -104,6 +112,32 @@ type Repository interface {
 	UpsertAIReply(ctx context.Context, cookieID string, settings AIReplySettings) error
 	// HasEnabledAdjustPriceRule 判断账号是否已有启用的固定自动改价规则。
 	HasEnabledAdjustPriceRule(ctx context.Context, cookieID string) (bool, error)
+	// DailyAIUsage 返回用户账号在日期范围（含起止日）内的按日聚合用量，不返回提示词或凭证。
+	DailyAIUsage(ctx context.Context, userID int64, startDate, endDate string) ([]AIUsageDaily, error)
+}
+
+// AIUsageDaily 是用户某日、某模型和任务类型下的聚合用量应用模型。
+type AIUsageDaily struct {
+	// Date 是聚合对应的 UTC 日期（YYYY-MM-DD）。
+	Date string
+	// Provider 是模型服务主机名，不包含完整 URL。
+	Provider string
+	// Model 是实际请求的模型名称。
+	Model string
+	// TaskType 是 text 或 vision。
+	TaskType string
+	// Calls 是该分组下的模型请求总数。
+	Calls int64
+	// FailedCalls 是该分组下的失败请求数。
+	FailedCalls int64
+	// PromptTokens 是输入 Token 合计。
+	PromptTokens int64
+	// CompletionTokens 是输出 Token 合计。
+	CompletionTokens int64
+	// TotalTokens 是输入输出 Token 合计。
+	TotalTokens int64
+	// DurationMS 是该分组下的累计模型请求耗时（毫秒）。
+	DurationMS int64
 }
 
 // ModelClient 定义读取远端 AI 模型列表所需的最小网络能力。
@@ -320,6 +354,12 @@ func (s *Service) UpsertAIReply(ctx context.Context, userID int64, cookieID stri
 	}
 	if settings.MaxCompletionTokens < 0 {
 		return errors.New("最大输出 Token 数不能小于 0")
+	}
+	if settings.MaxCallsPerChat < 0 || settings.MaxCallsPerMessage < 0 {
+		return errors.New("AI 调用次数预算不能小于 0")
+	}
+	if settings.MaxDurationMSPerChat < 0 || settings.MaxDurationMSPerMessage < 0 {
+		return errors.New("AI 耗时预算不能小于 0")
 	}
 	settings.AIMode = strings.TrimSpace(settings.AIMode)
 	if settings.AIMode == "" {

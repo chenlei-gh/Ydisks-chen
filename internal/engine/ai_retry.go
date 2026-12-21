@@ -18,9 +18,10 @@ type aiRetryTransport struct {
 }
 
 // RoundTrip 仅重试可安全重放的请求体，并保留原始响应供 SDK 正常解析。
+// 每一次实际发出的请求（含重试）都先经过 context 中的预算钩子预留，重试无法绕过预算硬上限。
 func (t *aiRetryTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	// response、requestErr 保存首次传输得到的响应或网络错误。
-	response, requestErr := t.base.RoundTrip(request)
+	response, requestErr := wrapAIBudgetAttempt(request.Context(), t.base, request)
 	// contextErr 表示首次传输期间用户是否已取消或触发总请求 deadline。
 	if contextErr := request.Context().Err(); contextErr != nil {
 		if response != nil && response.Body != nil {
@@ -56,14 +57,28 @@ func (t *aiRetryTransport) RoundTrip(request *http.Request) (*http.Response, err
 		}
 		return nil, waitErr
 	}
+	// originalBody 保存首次响应的完整内容；重试被预算阻止时需用它重建可读的响应供 SDK 解析。
+	var originalBody []byte
 	if response != nil && response.Body != nil {
+		originalBody, _ = io.ReadAll(response.Body)
 		_ = response.Body.Close()
 	}
 
 	// retryRequest 复制原请求的 headers、URL 和 context，仅替换可重放的 body。
 	retryRequest := request.Clone(request.Context())
 	retryRequest.Body = retryBody
-	return t.base.RoundTrip(retryRequest)
+	// retryResponse 是重试请求得到的 HTTP 响应；重试被预算阻止或传输失败时为 nil。
+	// retryErr 是重试请求的传输错误，或重试被预算上限拒绝时返回的 errAIBudgetExceeded。
+	retryResponse, retryErr := wrapAIBudgetAttempt(retryRequest.Context(), t.base, retryRequest)
+	// 重试被预算阻止时，首次响应仍是真实到达的上游结果，必须原样返回供 SDK 解析；
+	// 若把预算错误直接抛出，会被上层误判为“请求前预算耗尽”而静默降级，掩盖真实的服务端失败。
+	if errors.Is(retryErr, errAIBudgetExceeded) {
+		if response != nil {
+			response.Body = io.NopCloser(bytes.NewReader(originalBody))
+		}
+		return response, requestErr
+	}
+	return retryResponse, retryErr
 }
 
 // isRetryableAIResponse 只允许网络瞬时错误及明确的临时服务端状态进入一次重试。

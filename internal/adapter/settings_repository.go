@@ -229,6 +229,8 @@ func (r *SettingsRepository) UpsertAIReply(ctx context.Context, cookieID string,
 		CookieID: cookieID, AIEnabled: settings.AIEnabled, AutoAdjustPriceEnabled: settings.AutoAdjustPriceEnabled,
 		MaxDiscountPercent: settings.MaxDiscountPercent, MaxDiscountAmount: settings.MaxDiscountAmount,
 		MaxBargainRounds: settings.MaxBargainRounds, MaxCompletionTokens: settings.MaxCompletionTokens,
+		MaxCallsPerChat: settings.MaxCallsPerChat, MaxCallsPerMessage: settings.MaxCallsPerMessage,
+		MaxDurationMSPerChat: settings.MaxDurationMSPerChat, MaxDurationMSPerMessage: settings.MaxDurationMSPerMessage,
 		CustomPrompts: settings.CustomPrompts, AIMode: settings.AIMode,
 	})
 }
@@ -243,6 +245,42 @@ func (r *SettingsRepository) HasEnabledAdjustPriceRule(ctx context.Context, cook
 		return false, errors.New("自动化规则存储未初始化")
 	}
 	return r.store.Automation.HasEnabledAdjustPriceRule(ctx, strings.TrimSpace(cookieID))
+}
+
+// DailyAIUsage 将数据库层按日聚合的用量转换为应用模型，只传递聚合数据而不接触凭证。
+func (r *SettingsRepository) DailyAIUsage(ctx context.Context, userID int64, startDate, endDate string) ([]settingsapp.AIUsageDaily, error) {
+	// err 表示用量适配器未装配。
+	if err := r.validateAIUsage(); err != nil {
+		return nil, err
+	}
+	// rows、err 保存数据库层聚合用量及查询错误。
+	rows, err := r.store.AIUsage.DailySummaryForUser(ctx, userID, startDate, endDate)
+	if err != nil {
+		return nil, err
+	}
+	// result 是转换后的应用层聚合用量。
+	result := make([]settingsapp.AIUsageDaily, 0, len(rows))
+	// row 是当前待转换的数据库聚合行。
+	for _, row := range rows {
+		result = append(result, settingsapp.AIUsageDaily{
+			Date: row.Date, Provider: row.Provider, Model: row.Model, TaskType: row.TaskType,
+			Calls: row.Calls, FailedCalls: row.FailedCalls, PromptTokens: row.PromptTokens,
+			CompletionTokens: row.CompletionTokens, TotalTokens: row.TotalTokens, DurationMS: row.DurationMS,
+		})
+	}
+	return result, nil
+}
+
+// validateAIUsage 检查用量聚合所需的独立存储，避免普通设置被无关依赖阻断。
+func (r *SettingsRepository) validateAIUsage() error {
+	// err 表示设置数据库适配器未装配。
+	if err := r.validate(); err != nil {
+		return err
+	}
+	if r.store.AIUsage == nil {
+		return errors.New("AI 用量存储未初始化")
+	}
+	return nil
 }
 
 // validate 检查设置适配器及其数据库子仓储是否完整装配。
@@ -271,6 +309,8 @@ func aiReplyModel(record db.AIReplySettings) settingsapp.AIReplySettings {
 		CookieID: record.CookieID, AIEnabled: record.AIEnabled, AutoAdjustPriceEnabled: record.AutoAdjustPriceEnabled,
 		MaxDiscountPercent: record.MaxDiscountPercent, MaxDiscountAmount: record.MaxDiscountAmount,
 		MaxBargainRounds: record.MaxBargainRounds, MaxCompletionTokens: record.MaxCompletionTokens,
+		MaxCallsPerChat: record.MaxCallsPerChat, MaxCallsPerMessage: record.MaxCallsPerMessage,
+		MaxDurationMSPerChat: record.MaxDurationMSPerChat, MaxDurationMSPerMessage: record.MaxDurationMSPerMessage,
 		CustomPrompts: record.CustomPrompts, AIMode: record.AIMode,
 	}
 }

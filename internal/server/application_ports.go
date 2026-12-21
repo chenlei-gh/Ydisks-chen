@@ -415,6 +415,8 @@ type SettingsPort interface {
 	UpsertAIReply(context.Context, int64, string, settingsapp.AIReplySettings) error
 	ListAIModels(context.Context, int64, string, string) ([]string, error)
 	TestAIConnection(context.Context, int64, string, string, string) (settingsapp.AIConnectionTestResult, error)
+	// AIUsage 查询用户账号在指定日期范围内的聚合用量与估算费用；日期为空时由应用层取默认窗口。
+	AIUsage(context.Context, int64, string, string) (settingsapp.AIUsageReport, error)
 }
 
 // AdminPort 定义管理员用户与统计能力。

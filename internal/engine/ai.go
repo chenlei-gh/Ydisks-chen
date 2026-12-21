@@ -134,12 +134,13 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 		systemPrompt += "\n当前买家已经超过最大砍价轮次。不得继续降价，只能礼貌说明价格不再优惠。"
 	}
 
-	// resp 保存模型响应；err 保存模型调用或用量记录流程的错误。
-	resp, err := a.requestAICompletion(ctx, m, aiCfg, history, systemPrompt, cfg.MaxCompletionTokens)
+	// resp 保存模型响应；err 保存模型调用或用量记录流程的错误；cfg 同时提供预算配置。
+	resp, err := a.requestAICompletion(ctx, m, aiCfg, history, systemPrompt, cfg.MaxCompletionTokens, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if len(resp.Choices) == 0 {
+	// 预算耗尽或模型未返回内容时 resp 为 nil，必须先判空再解引用，交由上层降级到默认回复。
+	if resp == nil || len(resp.Choices) == 0 {
 		return nil, nil
 	}
 	// reply 用于本次流程后续判断的回复
@@ -190,7 +191,7 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 }
 
 // requestAICompletion 构造多模态消息、调用模型并记录本次请求的 Token 用量。
-func (a *AIReplierImpl) requestAICompletion(ctx context.Context, m ChatMessage, aiCfg *globalAIConfig, history []db.AIConversationMessage, systemPrompt string, maxCompletionTokens int) (*openai.ChatCompletionResponse, error) {
+func (a *AIReplierImpl) requestAICompletion(ctx context.Context, m ChatMessage, aiCfg *globalAIConfig, history []db.AIConversationMessage, systemPrompt string, maxCompletionTokens int, budgetConfig *db.AIReplySettings) (*openai.ChatCompletionResponse, error) {
 	// clientCfg 保存当前账号模型服务的连接配置。
 	clientCfg := openai.DefaultConfig(aiCfg.APIKey)
 	if aiCfg.BaseURL != "" {
@@ -218,6 +219,11 @@ func (a *AIReplierImpl) requestAICompletion(ctx context.Context, m ChatMessage, 
 	// aiCtx 和 cancel 为图片下载及模型请求共享的总超时控制。
 	aiCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// budgetHook 按账号预算配置构造；账号未配置任何预算时为 nil，请求路径保持旧行为。
+	budgetHook := newAIBudgetHook(a.store, a.logger, a.cookieID, budgetConfig, m)
+	if budgetHook != nil {
+		aiCtx = withAIBudgetHook(aiCtx, budgetHook)
+	}
 	// currentMessage、requestModel、imageAttached 和 imageWarning 保存当前消息、模型、附图状态及降级原因。
 	currentMessage, requestModel, imageAttached, imageWarning := prepareAIUserMessage(aiCtx, m, aiCfg.Model, aiCfg.VisionModel)
 	if imageWarning != "" {
@@ -236,6 +242,11 @@ func (a *AIReplierImpl) requestAICompletion(ctx context.Context, m ChatMessage, 
 	}
 	// resp 保存模型返回结果；err 保存请求失败原因。
 	resp, err := client.CreateChatCompletion(aiCtx, request)
+	// 预算耗尽发生在模型请求发出之前：不计入用量账本，也不作为系统错误，交由上层降级到默认回复。
+	if errors.Is(err, errAIBudgetExceeded) {
+		a.logger.Warn("AI 调用预算已耗尽，跳过模型请求", "model", requestModel)
+		return nil, nil
+	}
 	// taskType 区分普通文本请求与实际附带买家图片的视觉请求。
 	taskType := "text"
 	if imageAttached {

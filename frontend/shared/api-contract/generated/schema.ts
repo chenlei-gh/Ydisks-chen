@@ -2188,6 +2188,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/ai-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** getApiV1SettingsAiUsage */
+        get: operations["getApiV1SettingsAiUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/ai-reply": {
         parameters: {
             query?: never;
@@ -2693,6 +2710,20 @@ export interface components {
             custom_prompts: string;
             /** @enum {string} */
             ai_mode: "bargain_only" | "full_service";
+            /** @description 单会话允许的模型调用次数上限，0 表示不限制 */
+            max_calls_per_chat: number;
+            /** @description 单条买家消息允许的模型调用次数上限，0 表示不限制 */
+            max_calls_per_message: number;
+            /**
+             * Format: int64
+             * @description 单会话允许的累计模型耗时上限（毫秒），0 表示不限制
+             */
+            max_duration_ms_per_chat: number;
+            /**
+             * Format: int64
+             * @description 单条买家消息允许的累计模型耗时上限（毫秒），0 表示不限制
+             */
+            max_duration_ms_per_message: number;
         };
         AIReplySettingsUpdateRequest: {
             ai_enabled: boolean;
@@ -2704,6 +2735,81 @@ export interface components {
             custom_prompts: string;
             /** @enum {string} */
             ai_mode?: "bargain_only" | "full_service";
+            /** @description 单会话允许的模型调用次数上限；省略则保留旧值，0 表示不限制 */
+            max_calls_per_chat?: number;
+            /** @description 单条买家消息允许的模型调用次数上限；省略则保留旧值，0 表示不限制 */
+            max_calls_per_message?: number;
+            /**
+             * Format: int64
+             * @description 单会话允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制
+             */
+            max_duration_ms_per_chat?: number;
+            /**
+             * Format: int64
+             * @description 单条买家消息允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制
+             */
+            max_duration_ms_per_message?: number;
+        };
+        AIUsageCostResponse: {
+            /**
+             * Format: int64
+             * @description 输入 Token 估算费用（微元）
+             */
+            prompt_micros: number;
+            /**
+             * Format: int64
+             * @description 输出 Token 估算费用（微元）
+             */
+            completion_micros: number;
+            /**
+             * Format: int64
+             * @description 估算费用合计（微元）
+             */
+            total_micros: number;
+        };
+        AIUsageItemResponse: {
+            /** @description 聚合日期（YYYY-MM-DD） */
+            date: string;
+            provider: string;
+            model: string;
+            /** @enum {string} */
+            task_type: "text" | "vision";
+            /** Format: int64 */
+            calls: number;
+            /** Format: int64 */
+            failed_calls: number;
+            /** Format: int64 */
+            prompt_tokens: number;
+            /** Format: int64 */
+            completion_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: int64 */
+            duration_ms: number;
+            cost: components["schemas"]["AIUsageCostResponse"];
+        };
+        AIUsageTotalsResponse: {
+            /** Format: int64 */
+            calls: number;
+            /** Format: int64 */
+            failed_calls: number;
+            /** Format: int64 */
+            prompt_tokens: number;
+            /** Format: int64 */
+            completion_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: int64 */
+            duration_ms: number;
+        };
+        AIUsageReportResponse: {
+            items: components["schemas"]["AIUsageItemResponse"][];
+            totals: components["schemas"]["AIUsageTotalsResponse"];
+            total_cost: components["schemas"]["AIUsageCostResponse"];
+            /** @description 实际查询的起始日期（YYYY-MM-DD） */
+            start_date: string;
+            /** @description 实际查询的结束日期（YYYY-MM-DD） */
+            end_date: string;
         };
         AIReplySettingsMapResponse: {
             [key: string]: components["schemas"]["AIReplySettingsResponse"];
@@ -15402,6 +15508,58 @@ export interface operations {
             };
             /** @description AI 上游服务或连接测试失败的统一错误响应 */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1SettingsAiUsage: {
+        parameters: {
+            query?: {
+                /** @description 查询起始日期（YYYY-MM-DD）；与 end_date 同时省略时默认最近 7 天 */
+                start_date?: string;
+                /** @description 查询结束日期（YYYY-MM-DD），包含当天；单次跨度不超过 366 天 */
+                end_date?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIUsageReportResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
