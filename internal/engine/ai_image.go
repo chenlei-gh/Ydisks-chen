@@ -48,7 +48,7 @@ func isBuyerImageMessage(message ChatMessage) bool {
 // prepareAIUserMessage 根据视觉模型配置构造本轮文本或图片消息，并返回所选模型及降级原因。
 func prepareAIUserMessage(ctx context.Context, message ChatMessage, textModel, visionModel string) (openai.ChatCompletionMessage, string, bool, string) {
 	// currentMessage 保存本轮买家输入；图片不会写入历史记录。
-	currentMessage := openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: message.Text}
+	currentMessage := openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: truncateAIContent(message.Text)}
 	// selectedModel 默认使用现有文本模型。
 	selectedModel := textModel
 	if !isBuyerImageMessage(message) {
