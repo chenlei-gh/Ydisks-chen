@@ -17,6 +17,7 @@ import { useNotificationSoundPreference } from '../../../../shared/browser/notif
 import { useSettings } from '../hooks';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
 import { AIUsagePanel } from '../components/AIUsagePanel';
+import { aiPriceMicrosToYuan, yuanToAIPriceMicros } from '../state';
 
 // Settings 展示系统配置、AI 模型和登录凭据编辑页面。
 const Settings: React.FC = () => {
@@ -31,6 +32,47 @@ const Settings: React.FC = () => {
   } = useSettings();
   // notificationSound 保存当前浏览器的新消息提示音偏好，仅存于本机浏览器，不随系统配置保存。
   const notificationSound = useNotificationSoundPreference();
+  // promptPriceInput 是输入单价的原始文本，保留用户正在输入的小数形态，避免换算打断输入。
+  const [promptPriceInput, setPromptPriceInput] = React.useState('');
+  // completionPriceInput 是输出单价的原始文本，与 promptPriceInput 同理。
+  const [completionPriceInput, setCompletionPriceInput] = React.useState('');
+  // lastSyncedPromptPrice 记录上一次已同步到输入框的输入单价微元值，用于识别服务端数据变化。
+  const lastSyncedPromptPrice = React.useRef<number | undefined>(undefined);
+  // lastSyncedCompletionPrice 记录上一次已同步到输入框的输出单价微元值。
+  const lastSyncedCompletionPrice = React.useRef<number | undefined>(undefined);
+
+  React.useEffect(/* 当前回调在服务端单价变化时把它回填到输入框。 */ () => {
+    // promptMicros、completionMicros 是服务端当前返回的单价微元值；未配置时为 0 或 undefined。
+    const promptMicros = settings?.ai_prompt_price_micros_per_million;
+    const completionMicros = settings?.ai_completion_price_micros_per_million;
+    // 仅当服务端值与上次同步不同时才回填输入框，避免覆盖用户正在进行的输入。
+    if (promptMicros !== lastSyncedPromptPrice.current) {
+      lastSyncedPromptPrice.current = promptMicros;
+      setPromptPriceInput(aiPriceMicrosToYuan(promptMicros));
+    }
+    if (completionMicros !== lastSyncedCompletionPrice.current) {
+      lastSyncedCompletionPrice.current = completionMicros;
+      setCompletionPriceInput(aiPriceMicrosToYuan(completionMicros));
+    }
+  }, [settings?.ai_prompt_price_micros_per_million, settings?.ai_completion_price_micros_per_million]);
+
+  // handlePromptPriceChange 把用户输入的输入单价换算为微元并写入设置草稿，同时保留原始输入文本。
+  const handlePromptPriceChange = (input: string) => {
+    setPromptPriceInput(input);
+    // micros 是换算后的微元整数，0 表示未配置。
+    const micros = yuanToAIPriceMicros(input);
+    lastSyncedPromptPrice.current = micros;
+    setSettings(/* previous 是编辑前的设置草稿，仅替换本次输入对应的输入单价字段。 */ previous => (previous ? { ...previous, ai_prompt_price_micros_per_million: micros } : previous));
+  };
+
+  // handleCompletionPriceChange 把用户输入的输出单价换算为微元并写入设置草稿，同时保留原始输入文本。
+  const handleCompletionPriceChange = (input: string) => {
+    setCompletionPriceInput(input);
+    // micros 是换算后的微元整数，0 表示未配置。
+    const micros = yuanToAIPriceMicros(input);
+    lastSyncedCompletionPrice.current = micros;
+    setSettings(/* previous 是编辑前的设置草稿，仅替换本次输入对应的输出单价字段。 */ previous => (previous ? { ...previous, ai_completion_price_micros_per_million: micros } : previous));
+  };
 
   if (!settings) {
     return (
@@ -276,6 +318,41 @@ const Settings: React.FC = () => {
                   placeholder="例如 qwen3-vl-plus；留空则关闭图片理解"
                 />
                 <p className="text-xs text-gray-500">仅当买家发送图片且此处配置了视觉模型时，系统才会安全下载图片并调用该模型；普通文字仍使用上方模型。两者共用 API 地址和密钥。</p>
+              </div>
+
+              <div className="space-y-3">
+                <label className="block text-sm font-bold text-gray-800">费用单价（可选）</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="ai-prompt-price" className="block text-xs text-gray-600 mb-1">输入单价（元 / 百万 Token）</label>
+                    <input
+                      id="ai-prompt-price"
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="0.01"
+                      value={promptPriceInput}
+                      onChange={/* 当前回调把输入的元单价换算为微元后写入设置草稿。 */ event => handlePromptPriceChange(event.target.value)}
+                      className="w-full ios-input px-4 py-3 rounded-xl text-sm"
+                      placeholder="例如 2"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="ai-completion-price" className="block text-xs text-gray-600 mb-1">输出单价（元 / 百万 Token）</label>
+                    <input
+                      id="ai-completion-price"
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="0.01"
+                      value={completionPriceInput}
+                      onChange={/* 当前回调把输入的元单价换算为微元后写入设置草稿。 */ event => handleCompletionPriceChange(event.target.value)}
+                      className="w-full ios-input px-4 py-3 rounded-xl text-sm"
+                      placeholder="例如 8"
+                    />
+                  </div>
+                </div>
+                <p className="text-xs text-gray-500">仅用于“AI 用量与费用”面板的估算，不影响模型调用；留空或 0 表示不估算费用。</p>
               </div>
 
               <div className="p-3 bg-blue-50 rounded-xl text-xs text-blue-700">

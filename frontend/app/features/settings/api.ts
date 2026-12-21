@@ -36,6 +36,13 @@ const normalizeSettings = (settings: Record<string, unknown>): SystemSettings =>
     const days = Number(result.renewal_log_retention_days);
     result.renewal_log_retention_days = Number.isFinite(days) ? days : 10;
   }
+  for (const /* priceKey 是需要转为非负整数的 AI 单价设置键。 */ priceKey of ['ai_prompt_price_micros_per_million', 'ai_completion_price_micros_per_million']) {
+    if (priceKey in result) {
+      // micros 是完成转换后的微元单价；非法值按 0 处理，表示未配置。
+      const micros = Number(result[priceKey]);
+      result[priceKey] = Number.isFinite(micros) && micros > 0 ? Math.floor(micros) : 0;
+    }
+  }
   if ('outbound_http_public_only' in result) {
     // publicOnly 保存统一出站策略的布尔状态，兼容旧服务端返回的字符串。
     result.outbound_http_public_only = result.outbound_http_public_only === true || result.outbound_http_public_only === 'true';

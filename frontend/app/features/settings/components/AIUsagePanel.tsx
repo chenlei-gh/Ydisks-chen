@@ -52,7 +52,7 @@ export const AIUsagePanel = () => {
           <button type="submit" disabled={usage.loading} className="px-4 py-2 rounded-xl bg-brand text-white text-sm font-bold disabled:opacity-50">{usage.loading ? '查询中…' : '查询'}</button>
           <button type="button" onClick={handleReset} disabled={usage.loading} className="px-4 py-2 rounded-xl bg-gray-100 text-gray-700 text-sm font-bold disabled:opacity-50">最近 7 天</button>
         </form>
-        <p className="text-xs text-gray-500">单次查询跨度不超过 366 天。费用按每百万 Token 单价（系统设置项 <code>ai_prompt_price_micros_per_million</code> / <code>ai_completion_price_micros_per_million</code>，单位微元）估算；单价当前仅可通过管理 API 配置，未配置时显示为 0。</p>
+        <p className="text-xs text-gray-500">单次查询跨度不超过 366 天。费用按每百万 Token 单价估算，单价可在“AI 智能回复配置”的“费用单价”中设置；未配置时显示为 0。</p>
         {usage.error && <div role="alert" className="p-3 rounded-xl bg-red-50 text-sm text-red-700">{usage.error}</div>}
         {usage.report && !usage.loading && (
           <div className="space-y-4">

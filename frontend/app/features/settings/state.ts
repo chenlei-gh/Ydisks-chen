@@ -12,6 +12,23 @@ export const buildPersistableSettings = (settings: SystemSettings): Partial<Syst
   ) as Partial<SystemSettings>
 );
 
+/** AI 单价在界面与存储之间的换算比例：存储为微元整数，界面按“元 / 百万 Token”显示。 */
+export const AI_PRICE_MICROS_PER_YUAN = 1_000_000;
+
+/** 把用户输入的“元 / 百万 Token”转换为服务端存储的微元整数；空值、非法值或负数一律按 0（未配置）处理。 */
+export const yuanToAIPriceMicros = (input: string): number => {
+  // yuan 是去除首尾空白后解析出的单价；空字符串会得到 0。
+  const yuan = Number(input.trim());
+  if (input.trim() === '' || !Number.isFinite(yuan) || yuan < 0) return 0;
+  return Math.round(yuan * AI_PRICE_MICROS_PER_YUAN);
+};
+
+/** 把服务端存储的微元整数转换为界面显示的“元 / 百万 Token”字符串；0 显示为空以提示尚未配置。 */
+export const aiPriceMicrosToYuan = (micros: number | undefined): string => {
+  if (!micros || micros <= 0) return '';
+  return String(micros / AI_PRICE_MICROS_PER_YUAN);
+};
+
 /** 校验登录凭据表单并返回用户可见错误。 */
 export const validateCredentials = (credentials: CredentialsForm): string => {
   // username 是去除首尾空白后的登录用户名。

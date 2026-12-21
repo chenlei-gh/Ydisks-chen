@@ -29,6 +29,10 @@ export interface SystemSettings {
   outbound_http_public_only?: boolean;
   /** 续期日志保留天数。 */
   renewal_log_retention_days?: number;
+  /** 每百万输入 Token 的单价（微元）；0 或未配置表示不估算输入费用。 */
+  ai_prompt_price_micros_per_million?: number;
+  /** 每百万输出 Token 的单价（微元）；0 或未配置表示不估算输出费用。 */
+  ai_completion_price_micros_per_million?: number;
   /** 远程验证码服务地址。 */
   'captcha.remote_service_url'?: string;
   /** 远程验证码服务密钥。 */
