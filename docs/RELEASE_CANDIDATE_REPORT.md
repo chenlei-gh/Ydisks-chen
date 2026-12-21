@@ -80,7 +80,7 @@
 
 ## 8. 迁移与回滚风险
 
-- 迁移：当前三方言最新迁移到 `00063`（`00061` 会话回复模式、`00062` AI 用量、`00063` 最大输出 token）。SQLite 本地全新库迁移与 `TestMigrate_AppliesCleanSchema` 通过；MySQL/PostgreSQL 迁移一致性依赖 CI `multidb` job，本地未实测。
+- 迁移：当前三方言最新迁移到 `00064`（`00061` 会话回复模式、`00062` AI 用量、`00063` 最大输出 token、`00064` AI 调用预算：`ai_reply_settings` 新增四个预算列并创建 `ai_budget_counters`）。SQLite 本地全新库迁移与 `TestMigrate_AppliesCleanSchema` 通过（版本断言已更新为 64）；MySQL/PostgreSQL 迁移一致性依赖 CI `multidb` job，本地未实测。
 - 迁移失败/版本不一致时应用启动会 fail-closed，不回退旧 schema；回滚需使用数据库备份恢复，不能只回滚二进制（新增列/表不会被旧二进制理解）。
 - 新迁移均为增量列/表，未见破坏性删列；`00008_drop_dead_schema.sql` 等历史迁移保持原样。
 - 回滚代码：阶段 6 只新增测试与文档并修正契约测试注册，无生产业务逻辑改动，回退范围小；契约测试注册回退会使 `make api-check` 重新失败（仅门禁，不影响运行时）。

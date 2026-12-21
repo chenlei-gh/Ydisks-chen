@@ -25,6 +25,29 @@ AI handles bargaining by default; an account can switch to Full Service mode to 
 
 Read Models uses the URL and key currently entered on the page (they need not be saved) and requests `<API URL>/models`; with the key left empty the saved key is used, and an empty list or an error from the service is shown on the page. Models are read once automatically when the page opens, and if the model field is empty the first model read is filled in. Saving clears the model list; click Read Models again if you need it.
 
+## AI usage and cost
+
+The AI usage and cost panel on the System Settings page summarizes AI calls for the accounts owned by the current user: calls, failed calls, total tokens, accumulated duration and estimated cost per date, model and call type (text/vision), with summary cards on top. By default it covers the last 7 days including today, split by UTC date. Enter a start date and end date and click Query to change the window; a single query spans at most 366 days, and a malformed date, a start after the end, or too wide a span returns HTTP 400. The Last 7 days button restores the default window. When you change the dates, an older in-flight request is discarded and cannot overwrite the newer result.
+
+Usage comes only from recorded calls and never includes prompts, reply text, API keys or full request URLs. Requests that the AI call budget blocked before reaching the model are not counted.
+
+Estimated cost = tokens × price per million tokens, computed separately for input and output in micro-yuan (1 yuan = 1,000,000 micro-yuan) with integer arithmetic rounded down. Prices come from two system settings: `ai_prompt_price_micros_per_million` (per million input tokens) and `ai_completion_price_micros_per_million` (per million output tokens), each a non-negative integer; when unset the cost shows 0. **The page currently has no input for these two prices.** An administrator sets them through the management API `PUT /api/v1/settings/system/{key}` with body `{"value":"<micro-yuan>"}`.
+
+## AI call budget
+
+Open an account's AI Settings in Account Management. The Call budget section at the bottom of the dialog offers four limits:
+
+| Setting | Meaning |
+|---|---|
+| Max calls per chat | Total model calls allowed within one buyer conversation |
+| Max calls per message | Calls allowed for one buyer message, retries included |
+| Max accumulated duration per chat (ms) | Accumulated model call time within one conversation; 60000 means 60 seconds |
+| Max accumulated duration per message (ms) | Accumulated model call time for one message, retries included |
+
+When all four are 0 (the default) nothing is limited and behavior is unchanged. Once any limit is above 0, the system reserves one call and some duration right before every request actually sent to the model (automatic retries included). When the allowance runs out the model is no longer called for that message and the default reply is used instead; the conversation is not interrupted by an error. A negative value typed on the page is changed to 0 automatically, and a negative value submitted directly to the API returns HTTP 400. Counters accumulate per conversation and per message and there is no reset action; deleting an account also deletes its budget counters.
+
+When a platform message carries no conversation or message identifier, the system keeps counting the budget under an irreversible hash instead of skipping the limit, and the database never stores the message text.
+
 ## AI connection test
 
 **Test connection** sends one real minimal chat request ("你好", at most 64 tokens in the reply) to `<API URL>/chat/completions` with the API URL, key and model currently entered on the page, so you can verify the whole chain before enabling AI for an account. On success it shows the model name, latency and the AI's reply; on failure it shows the error returned upstream. An empty URL, key or model falls back to the saved value, and if there is still no model it asks you to enter a model name or click Read Models. For OpenAI-compatible providers the base URL usually ends with `/v1`.

@@ -146,9 +146,9 @@
 - [x] 5.4 人工接管：PR #18 已合并（merge `53aece74`）；包含三方言 00061 迁移、会话级 `auto/manual` 持久化模式、带 gate version 的原子自动回复 claim、用户归属校验、HTTP/OpenAPI、聊天页入口及竞态测试，CI 通过。
 - [x] 5.5 会话上下文：PR #19 已合并（merge `ff9bfd0e`）；人工成功回复写入 AI 历史、自动回复不重复记录、失败/不确定发送不写入，历史 10 条/单条 2000 rune/总 8000 rune 预算及回归测试通过 CI。
 - [x] 5.6 AI 重试：PR #23 已合并（merge `7bb34eb5`）；仅对瞬时网络错误和 429/500/502/503/504 最多重试一次，遵守 `Retry-After` 与原有总超时，取消、认证/权限/额度失败及不可重放请求均不重试；没有跨模型降级重试。
-- [~] 5.7 成本与调用预算：PR #24 已合并（merge `e8e6d6f6`），完成三方言 AI 用量账本（不记录提示/回复/密钥/完整 URL）和每账号最大输出 token 设置；按会话/消息的调用次数与总耗时限制、预算配置与执行、价格计算及用量 UI 尚未实现。
+- [x] 5.7 成本与调用预算：PR #24 已合并（merge `e8e6d6f6`），完成三方言 AI 用量账本（不记录提示/回复/密钥/完整 URL）和每账号最大输出 token 设置；本地后续实现按会话/消息的调用次数与累计耗时硬上限、三方言 00064 预算计数器、预算耗尽静默降级、每百万 Token 单价费用估算与设置页“AI 用量与费用”面板（未提交，见 2026-12-21 记录）。单价目前只能通过管理 API 配置，页面尚无输入框。
 - [x] 5.8 Prompt 注入边界：PR #21 已合并（merge `7e2dc531`）；商品资料 JSON 编码并置于不可覆盖的数据边界，买家文本保持 user 角色，图片内容受不可信规则约束，对抗性回归通过。
-- [~] 5.9 测试补齐：图片、人工接管竞争、超长上下文、重试次数和取消测试已覆盖；预算耗尽测试依赖 5.7 尚未实现的预算执行，待实现后补齐并再勾选。
+- [x] 5.9 测试补齐：图片、人工接管竞争、超长上下文、重试次数和取消测试已覆盖；预算耗尽、预算阻止重试、并发不越上限、空消息标识仍受限、结算失败保留预留等测试已随 5.7 本地实现补齐（`internal/engine/ai_budget_test.go`、`internal/db/ai_budget_test.go`）。
 
 **验收标准**：人工接管具有并发安全边界；图像下载具备可验证的 SSRF 与解码资源限制；AI 调用次数/预算有硬上限；上下文长度可预测；失败降级不会无限重试或静默越权。
 
@@ -389,7 +389,7 @@
 - **#24 AI Token 用量与最大输出 token**：解决 `internal/engine/ai.go`、`internal/db/migrate_test.go`、`internal/db/keyword_expressions_test.go` 的合并冲突（保留 #24 的用量记录封装，迁移版本断言统一到 00063）并重建静态资源；合并提交 `e8e6d6f69268718b61fa44c20919ab921f551f64`；合并前 head `220cfc26` 的 CI run [`50726004388`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50726004388) Go、React、多数据库、冒烟、范围判断 5/5 成功。
 - **本地合并验证**：每次合并后均运行 `go test` 相关包（`internal/engine`、`internal/db`、`internal/server`、`internal/adapter`、`internal/application/chat`、`internal/application/settings` 等）、`go run ./tools/commentlint -mode check -root .`、`npm --prefix frontend run comments:check`、`npm --prefix frontend run api:check` 和 `npm --prefix frontend run typecheck`，均以退出码 0 通过；这些是本地命令结果，CI 以对应 head 的 run 为准。
 - **已知非质量门禁失败**：主分支每次 push 触发的 `sync-wiki.yml`（同步 GitHub Wiki）在“提交并推送 Wiki”步骤退出码 128，属于既有 Wiki 同步工作流权限/配置问题，与本次代码质量门禁无关；`main` 不自动运行 `ci.yml`，因此合并后的代码证据使用各 PR 最新 head 的 CI。
-- **剩余边界**：以上均为本地 SQLite/CI 多数据库和模拟平台行为验证，不证明闲鱼真实账号、真实买家或真实订单 E2E；真实平台验证继续暂停。5.7 的预算执行和用量 UI 尚未实现，5.9 的预算耗尽测试需随 5.7 一起补齐。
+- **剩余边界**：以上均为本地 SQLite/CI 多数据库和模拟平台行为验证，不证明闲鱼真实账号、真实买家或真实订单 E2E；真实平台验证继续暂停。5.7 的预算执行和用量 UI 已在本地实现，见下方“阶段 5.7/5.9 预算执行与用量面板”记录。
 
 ### 2026-12-21 阶段 6 系统级故障验证记录
 
@@ -403,4 +403,18 @@
 - **6.3 数据库验证边界**：本机无 Docker/MySQL/PostgreSQL，本地仅 SQLite 实测；新增 SQLite 文件重开测试未在 MySQL/PostgreSQL 复跑，多方言结论依赖 CI `multidb` job。
 - **CI 状态**：`main` push 不触发 `ci.yml`；提交 `fc220c56` 推送后通过 `workflow_dispatch` 手动触发 run [`50743016380`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50743016380)，最终 `completed success`：判断改动范围、Go 检查、冒烟测试、MySQL/PostgreSQL 多数据库回归均成功，React 前端检查按改动路径跳过。已有 `sync-wiki.yml` 失败仍为既有非质量门禁问题。
 - **真实平台**：未执行任何真实账号/订单/商品发布/滑块操作，前置条件见 `docs/REAL_PLATFORM_VERIFICATION.md`。
-- **未完成项**：6.3 本地多方言实测未做（仅 CI `multidb` 证据）、6.5 `make cover-browser` 因冻结滑块集成测试实际耗时超上限未通过；5.7/5.9 保持 `[~]`。
+- **未完成项**：6.3 本地多方言实测未做（仅 CI `multidb` 证据）、6.5 `make cover-browser` 因冻结滑块集成测试实际耗时超上限未通过。
+
+### 2026-12-21 阶段 5.7/5.9 预算执行与用量面板（本地实现，未提交）
+
+- **预算执行（`internal/engine/ai_budget.go`、`internal/db/ai_budget.go`，三方言迁移 `00064_ai_budget_controls.sql`）**：账号 AI 设置新增 `max_calls_per_chat`、`max_calls_per_message`、`max_duration_ms_per_chat`、`max_duration_ms_per_message`，全部为 0 时保持旧行为。预算钩子挂在 `aiRetryTransport` 的每次实际出站尝试上，透明重试同样消耗预算；预留与结算在短事务内完成，事务内不做网络 I/O。预算耗尽映射为 `nil, nil` 静默降级到默认回复，不写用量账本。结算失败时保留预留（fail-closed，后续请求被拒绝）并记录不含敏感内容的告警。平台报文缺少 MessageID/ChatID 时使用 SHA-256 回退作用域，不跳过预算且数据库不保存原文。
+- **修复的真实缺陷**：
+  1. `internal/engine/http_client_test.go` 的 `init()` 曾把 `newAIHTTPClient` 替换为裸 `http.Client`，导致重试与预算 hook 在测试中被绕过（这是上一轮“预算 hook 不生效”的根因）；现改为带 `aiRetryTransport` 的客户端。
+  2. `internal/engine/ai.go`：预算耗尽返回 `nil` 响应时 `Reply` 直接解引用会 panic，已加判空。
+  3. `internal/engine/ai_retry.go`：重试被预算拒绝时原先返回 `errAIBudgetExceeded`，会被上层误判为“请求前耗尽”而掩盖首次 503 的真实上游失败；现改为缓存首个响应体并在预算拒绝时返回首个真实响应。
+- **用量与费用（`internal/application/settings/ai_usage.go`、`internal/server/ai_usage_handlers.go`）**：新增 `GET /api/v1/settings/ai-usage`（登录用户，按日期聚合本人账号用量，默认最近 7 天，单次跨度 ≤366 天，无效范围 400），OpenAPI 与前端生成类型已同步。费用 = Token 数 × 每百万 Token 单价（微元），整数运算向下取整并防溢出。单价来自系统设置 `ai_prompt_price_micros_per_million` / `ai_completion_price_micros_per_million`；**前端目前没有这两个键的输入框，只能通过 `PUT /api/v1/settings/system/{key}` 配置**，未配置时费用显示 0。
+- **前端**：账号 AI 设置弹窗新增“调用预算”区块；设置页新增“AI 用量与费用”面板（日期范围、调用/失败/Token/费用汇总、按日×模型×类型明细），请求带取消与最新代次保护。
+- **测试**：`internal/engine/ai_budget_test.go` 9 个（按会话/按消息次数上限、耗时上限、跨尝试累计、零上限保持旧行为、空 MessageID 仍受限、并发不越上限、无钩子保留重试、EOF/Close 只结算一次）；`internal/db/ai_budget_test.go` 5 个（次数/耗时拒绝、零上限、并发预留不越上限、缺账号/作用域拒绝）；`internal/application/settings/ai_usage_test.go` 6 个（默认窗口、非法范围、非法用户、整数费用、配置单价、非法单价）；`internal/server/ai_usage_handlers_test.go` 4 个（聚合用量、默认窗口空数组、401/400、预算字段往返与旧客户端兼容）。
+- **本地验证（macOS arm64，Go 1.26.0，Node v20.18.0）**：`gofmt -l internal cmd tools` 无输出、`go vet ./...`、`go run ./tools/architecturecheck`、`go run ./tools/apicheck`、`go run ./tools/docscheck`、`go run ./tools/commentlint -mode check -root .`、`go test ./... -count=1`（60 个包全部 ok）、`npm --prefix frontend run typecheck`、`npm --prefix frontend run comments:check`、`npm --prefix frontend run api:check`、`npm --prefix frontend run build` 均通过。
+- **未验证项**：前端 jsdom 测试在本机 Node v20.18.0 下无法运行（`html-encoding-sniffer` / `undici` 版本不兼容，既有 `settings/hooks.test.tsx` 同样失败），`useAIUsage.test.tsx` 仅通过类型检查未实际执行；本机无 MySQL/PostgreSQL，00064 迁移仅 SQLite 实测；未运行 `golangci-lint`、`make smoke`、`make cover`；改动未提交、未推送，无 CI 证据。
+- **遗留缺口**：单价缺少页面配置入口；`ai_budget_counters` 没有重置、过期或清理逻辑（仅随账号删除级联删除），会话/消息作用域的计数行会随使用持续累积。
