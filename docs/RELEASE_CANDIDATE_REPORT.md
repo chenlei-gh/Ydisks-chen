@@ -67,7 +67,7 @@
 1. **MySQL / PostgreSQL 本地实测**：本机无 Docker/可用外部数据库，阶段 6.3 的多方言结论依赖既有 CI `multidb` job（`make test-multidb`，`REQUIRE_MULTIDB=1`）；本次新增的 SQLite 文件重开测试未在 MySQL/PostgreSQL 上复跑。
 2. **真实闲鱼平台行为**：真实账号登录/续期、真实订单 WebSocket 事件、砍价/免拼/自动发货、商品发布与图片上传、滑块验证码等均未执行，见 `docs/REAL_PLATFORM_VERIFICATION.md`。
 3. **浏览器覆盖率**：补齐 Chromium 后 `make cover-browser` 实际运行，但在冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的实际耗时断言上失败（见第 4 节），故浏览器页面/CDP 覆盖率未取得通过结果。
-4. **阶段 5.7 / 5.9 的遗留**：AI 预算执行、用量 API、费用估算、用量 UI 和预算耗尽测试已在本地完成并推送（`64312fb5`、`6f1e8894`），但本地验证不含 `golangci-lint`、`make smoke`、`make cover`，前端 jsdom 测试因本机 Node v20.18.0 无法运行；`00064` 迁移仅 SQLite 实测。预算结算失败分支没有专门测试，预算计数器没有清理入口，Token 单价只能通过管理 API 配置。详见 `ROADMAP.md` 的 2026-12-21 阶段 5.7/5.9 记录。
+4. **阶段 5.7 / 5.9 的遗留**：AI 预算执行、用量 API、费用估算、用量 UI 和预算耗尽测试已在本地完成并推送（`64312fb5`、`6f1e8894`）；预算结算失败测试、预算计数器 30 天空闲清理、单价页面输入框已于 2026-12-21 补齐（见 ROADMAP 对应记录）。本地验证不含 `golangci-lint`、`make smoke`、`make cover`，前端 jsdom 测试因本机 Node v20.18.0 无法运行；`00064` 迁移与清理 SQL 仅 SQLite 实测。
 
 ## 7. 已知限制
 

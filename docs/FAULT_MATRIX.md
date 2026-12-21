@@ -91,11 +91,12 @@
 | Prompt 注入边界 | 商品资料数据化隔离、买家文本保持 user 角色、图片按不可信规则处理 | `internal/engine/ai_image_prompt_boundary_test.go`：`TestBuyerImagePromptInjectionStaysInUserMessage`；`internal/engine/ai_test.go`：`TestPromptDataValuesCannotBreakOutOfProductContext` | 本地单测通过 | 模型侧行为依赖供应商 |
 | 上下文预算 | 最多 10 条历史、单条 2000 rune、总 8000 rune，保留最近完整消息 | `internal/engine/ai_test.go`：`TestBoundAIConversationHistoryRespectsMessageAndTotalBudgets` | 本地单测通过 | 字符代理不是精确 tokenizer token 计数 |
 | 用量账本失败 | 记录用量失败不阻塞回复；用量表不含提示/回复/密钥/完整 URL | `internal/engine/ai_usage_test.go`：`TestAIProviderNameStoresOnlyHost`、`TestAIUsageErrorKindUsesBoundedCategories` | 本地单测通过 | 无 |
-| AI 调用预算耗尽 | 每次实际出站尝试前在短事务内预留；次数或累计耗时达上限时不发出模型请求，静默降级到默认回复且不写用量账本 | `internal/engine/ai_budget_test.go`：`TestAIBudgetPerChatCallLimitSkipsModelRequest`、`TestAIBudgetDurationLimitExhaustedSkipsModelRequest`、`TestAIBudgetZeroLimitsKeepLegacyBehavior`；`internal/db/ai_budget_test.go`：`TestAIBudgetReserveRejectsWhenCallLimitExhausted`、`TestAIBudgetReserveRejectsWhenDurationExhausted` | 本地 SQLite 单测通过；多方言迁移由 CI `multidb` 执行 | 预算计数器无清理入口；本机未实测 MySQL/PostgreSQL |
+| AI 调用预算耗尽 | 每次实际出站尝试前在短事务内预留；次数或累计耗时达上限时不发出模型请求，静默降级到默认回复且不写用量账本 | `internal/engine/ai_budget_test.go`：`TestAIBudgetPerChatCallLimitSkipsModelRequest`、`TestAIBudgetDurationLimitExhaustedSkipsModelRequest`、`TestAIBudgetZeroLimitsKeepLegacyBehavior`；`internal/db/ai_budget_test.go`：`TestAIBudgetReserveRejectsWhenCallLimitExceeded`、`TestAIBudgetReserveRejectsWhenDurationExhausted` | 本地 SQLite 单测通过；多方言迁移由 CI `multidb` 执行 | 本机未实测 MySQL/PostgreSQL |
 | 预算阻止重试 | 重试同样消耗预算；重试被拒时返回首个真实响应，不把预算错误伪装成请求前耗尽 | `TestAIBudgetPerMessageCallLimitBlocksRetry`、`TestAIBudgetPerMessageDurationLimitAppliesAcrossAttempts`、`TestAIBudgetTransportWithoutHookKeepsRetryBehavior` | 本地单测通过 | 无 |
 | 预算并发竞争 | 多个并发回复不能突破硬上限；结算只执行一次 | `TestAIBudgetConcurrentRepliesNeverExceedHardLimit`、`TestAIBudgetSettlesOnceOnEOFAndClose`；`internal/db/ai_budget_test.go`：`TestAIBudgetConcurrentReserveNeverExceedsHardLimit` | 本地 SQLite 单测通过 | 无 |
 | 报文缺少消息/会话标识 | 使用 SHA-256 回退作用域，不跳过预算，数据库不保存原文 | `TestAIBudgetEmptyMessageIDStillEnforcesLimit` | 本地单测通过 | 同账号同文本的消息共享回退作用域 |
-| 预算结算失败 | 保留预留（fail-closed），记录不含敏感内容的告警，后续请求被拒绝 | `internal/engine/ai_budget.go` 的 `BeforeAttempt` 结算回调（代码路径） | 未单独测试 | 结算失败分支没有专门测试 |
+| 预算结算失败 | 保留预留（fail-closed），记录不含敏感内容的告警，后续请求被拒绝 | `internal/db/ai_budget_test.go`：`TestAIBudgetSettleFailureKeepsReservationFailClosed`；`internal/engine/ai_budget_test.go`：`TestAIBudgetSettleFailureLogsWarningWithoutSecrets` | 本地 SQLite 单测通过（故障注入框架仅支持 SQLite） | 结算失败残留的预留需等人工处理或账号删除 |
+| 预算计数器累积 | 调度器随审计清理每天检查一次，删除超过 30 天未更新且无在途预留的计数行；审计清理失败不阻断 | `internal/db/ai_budget_test.go`：`TestAIBudgetPruneIdleCountersKeepsActiveAndReservedRows`；`internal/automation/audit_recorder_test.go`：`TestSchedulerPrunesIdleAIBudgetCountersWithAuditSweep` | 本地 SQLite 单测通过；清理 SQL 多方言由 CI 执行 | 活跃会话不重置；有预留的行不清理 |
 | 人工回复写入 AI 上下文失败 | 仅告警，不把已成功发送变成可重试错误 | PR #19 回归测试（`internal/engine` 相关） | CI 通过 | 人工回复与 AI 历史不是同一事务 |
 
 ### 2.7 聊天与人工接管
@@ -124,6 +125,6 @@
 1. **MySQL / PostgreSQL 本地实测缺失**：本阶段环境 Docker 不可用，多方言结论依赖 CI `multidb` job 与既有 PR head 的 CI 记录；本地仅 SQLite 实测。
 2. **真实闲鱼平台行为未验证**：订单/商品创建/图片上传/WS 事件/滑块验证码等全部依赖真实平台，本轮不执行（见 `REAL_PLATFORM_VERIFICATION.md`）。
 3. **进程硬中断的非 SQLite 语义**：新增测试用真实 SQLite 文件关闭重开模拟重启；MySQL/PostgreSQL 连接池中断与事务未提交回滚语义未在本地专项模拟。
-4. **AI 预算的剩余缺口**：预算执行、用量 UI 和预算耗尽测试已本地完成，但预算结算失败分支没有专门测试，预算计数器没有清理入口，单价只能通过管理 API 配置；前端用量 Hook 测试因本机 Node 版本无法运行（见 ROADMAP 2026-12-21 记录）。
+4. **AI 预算的剩余缺口**：预算结算失败测试、预算计数器 30 天空闲清理、单价页面输入框已于 2026-12-21 补齐（见 ROADMAP 对应记录）；前端用量 Hook 测试与 jsdom 测试因本机 Node 版本无法运行，`PruneIdleCounters` 多方言分支依赖 CI `multidb`。
 5. **远程图片清理**：主图/规格图上传在最终创建闸门之前，失败可能留下远端孤立资源；无平台回收契约。
 6. **浏览器集成覆盖率**：`make smoke`、`make cover-browser` 等是否可运行取决于本机 Chromium/Playwright 环境，结果在发布候选报告中记录。
