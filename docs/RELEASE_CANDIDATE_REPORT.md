@@ -67,7 +67,7 @@
 1. **MySQL / PostgreSQL 本地实测**：本机无 Docker/可用外部数据库，阶段 6.3 的多方言结论依赖既有 CI `multidb` job（`make test-multidb`，`REQUIRE_MULTIDB=1`）；本次新增的 SQLite 文件重开测试未在 MySQL/PostgreSQL 上复跑。
 2. **真实闲鱼平台行为**：真实账号登录/续期、真实订单 WebSocket 事件、砍价/免拼/自动发货、商品发布与图片上传、滑块验证码等均未执行，见 `docs/REAL_PLATFORM_VERIFICATION.md`。
 3. **浏览器覆盖率**：补齐 Chromium 后 `make cover-browser` 实际运行，但在冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的实际耗时断言上失败（见第 4 节），故浏览器页面/CDP 覆盖率未取得通过结果。
-4. **阶段 5.7 / 5.9 的遗留**：AI 预算执行、用量 API、费用估算、用量 UI 和预算耗尽测试已在本地完成并推送（`64312fb5`、`6f1e8894`）；预算结算失败测试、预算计数器 30 天空闲清理、单价页面输入框已于 2026-12-21 补齐（见 ROADMAP 对应记录）。本地验证不含 `golangci-lint`、`make smoke`、`make cover`，前端 jsdom 测试因本机 Node v20.18.0 无法运行；`00064` 迁移与清理 SQL 仅 SQLite 实测。
+4. **阶段 5.7 / 5.9 的剩余证据缺口**：预算结算失败测试、30 天空闲清理和单价输入框已补齐并推送。CI run `50769406037`（`9a71e5b6`）通过了 smoke、`make test-multidb`、`golangci-lint` 及 Go 静态门禁，但 Go 测试与 server race 被后续 push 取消；run `50770645579`（`15ad3618`）只证明前端 job（含 jsdom 与嵌入产物）通过。本机随后补跑 `go test ./... -count=1`（60 包）和 `make test-server-race` 通过。`PruneIdleCounters` 不在 `^TestMultiDB_` 范围内，MySQL/PostgreSQL 清理分支未实测；`make smoke`、`make cover` 未在本轮重跑。
 
 ## 7. 已知限制
 
@@ -89,5 +89,5 @@
 
 - 本地可执行的 Go、前端、lint、vet、注释、架构、OpenAPI、文档检查和覆盖率均已通过。
 - `make smoke` 在补齐 Chromium 运行时后通过；`make cover-browser` 在冻结滑块集成测试的实际耗时断言上失败（未修改冻结保护范围），不声称浏览器覆盖率通过。
-- CI run `50743016380` 的 Go 检查、冒烟测试、MySQL/PostgreSQL 多数据库回归均成功，但它对应提交 `fc220c56`；其后的阶段 5.7/5.9 三个提交 `64312fb5`、`6f1e8894`、`f75e6270` 推送到 `main` 后尚未手动触发 `ci.yml`，没有 CI 证据。真实闲鱼平台与 MySQL/PostgreSQL 本地实测仍未执行。
+- `ci.yml` 现已在 push `main` 时触发。run `50769406037`（`9a71e5b6`）证明 smoke、`make test-multidb` 和 Go 静态门禁通过，但完整 Go 测试/server race 被取消；run `50770645579`（`15ad3618`）只证明前端通过。本机已补跑 `go test ./...` 与 `make test-server-race`。真实闲鱼平台、MySQL/PostgreSQL 本地实测，以及 `PruneIdleCounters` 的非 SQLite 分支仍未执行。
 - 在补齐真实平台与浏览器覆盖率证据前，本候选不宜对外宣称已完成真实平台或全方言验证。
