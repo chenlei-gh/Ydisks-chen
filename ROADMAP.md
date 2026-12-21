@@ -117,7 +117,7 @@
 - [x] 4.2 核对远端创建成功但本地响应/提交失败时，是否能识别未知结果并防止重复创建（PR #7/#9：持久化操作账本、unknown 隔离、远端确认后本地恢复；CI 通过；平台端 exactly-once 仍不作保证）。
 - [x] 4.3 核对批量任务每一行的独立状态、重试边界、失败隔离、断点续跑和结果导出（PR #16 补齐 worker 层 `post_publish` 租约接管到最终收口的集成回归；CI 通过，见下方记录）。
 - [x] 4.4 核对图片/附件临时文件的生命周期、大小限制、失败清理和重复上传风险；已修复本地批次目录删除失败时数据库路径丢失的问题（PR #8，最新 head CI 4/4 通过）。远端闲鱼图片回收 API 未证实，仍不做猜测性清理。
-- [ ] 4.5 在现有机制不足时，补充远端操作状态、逐项恢复和并发目标锁。
+- [-] 4.5 在现有机制不足时，补充远端操作状态、逐项恢复和并发目标锁（审计结论：服务端已有单商品账本与批量 lease，不新增全局锁；PR #22 补充同浏览器跨标签页同内容发布 Web Locks 协调，见 2026-12-21 记录）。
 - [x] 4.6 增加批量部分成功、重复提交、超时、worker 中断、数据库提交失败等测试（现有 DB/adapter 回归测试覆盖；PR #8 全量 Go CI、PR #13 定向 Go CI 通过；真实平台 E2E 不在此结论内）。
 
 **验收标准**：单项成功不被重复创建；单项失败不会污染其他行；未知结果不会盲目重发；恢复结果可追溯到原批次和原始输入。
@@ -141,14 +141,14 @@
 此前对独立 AI Fork 的比较发现了值得借鉴的方向，但不直接 cherry-pick；逐项与当前主线实现比较后决定是否吸收：
 
 - [x] 5.1 商品级 AI 策略：已审计商品级启停/继承、专属上下文、归属校验、AI 回复覆盖和前端管理入口；现有实现覆盖目标，本轮没有证据支持重复开发。
-- [!] 5.2 买家图片理解：PR #15 已实现可选视觉模型、图片消息提取、下载与格式/大小/像素限制、文本降级及图片不可信规则；最新 head a69c2901f9ff4a0abc722a009fa55260c7b34d72 的 CI run 42723693579 中 Go、多数据库、冒烟通过，React 仅因构建后嵌入式静态资源与仓库版本不一致而失败。静态资源同步包已准备，因用户当前无电脑暂缓；不要求手机操作，不合并。
-- [~] 5.3 图片网络安全：已核对 PR #15 下载器实际调用 `netguard.PublicHTTPClient`，并审阅 DNS 解析后直连已验证 IP、私网/回环/主要保留网段拒绝、禁用连接复用及同主机重定向策略；DNS rebinding 定向回归已由 PR #17 合并并通过 CI。买家图片下载入口的跨主机重定向定向回归已补入 PR #15；测试代码已审阅，但其 CI 尚未全部通过（同一 PR React 静态资源校验失败），因此该项仍待完整验证。
-- [!] 5.4 人工接管：实现已提交到 PR #18（Stage 5.4），包含三方言 00061 迁移、会话级 `auto/manual` 持久化模式、带递增 gate version 的原子自动回复 claim、用户归属校验、HTTP/OpenAPI 与聊天页接管/恢复入口，以及模式切换与自动 claim 竞态测试。PR #18 最新 head `d255cf5ecd78489145981fd056b3507b75958a6e` 的 CI run 42759850663：Go、MySQL/PostgreSQL、冒烟和改动范围检查全部成功；React 仅因嵌入式静态资源未同步失败。代码与数据库验证已通过，但 PR 未合并，阶段暂不标记完成；等待最终静态资源上传后重跑完整 CI。
-- [~] 5.5 会话上下文：已完成第二轮调用链与持久化审计，正在按最小方案实施；不直接拼接 chat_messages，优先复用 ai_conversations 的有序历史写入能力，并对手动发送与自动回复发送路径作显式区分。
-- [ ] 5.6 AI 重试：仅对可恢复错误进行有限重试；处理 429 / 5xx / 网络错误、取消和整体超时；避免图片失败降级后再重试导致调用次数超预算。
-- [ ] 5.7 成本与调用预算：按会话/消息限制模型调用次数、总耗时和 token；记录可审计的使用量，不记录敏感内容。
-- [ ] 5.8 Prompt 注入边界：把买家文本、图片 OCR/视觉描述、商品资料和外部上下文作为不可信数据处理，明确系统指令与用户内容边界。
-- [ ] 5.9 为图片、人工接管竞争、超长上下文、重试次数、预算耗尽和取消行为补齐测试。
+- [x] 5.2 买家图片理解：PR #15 已合并（merge `f503d3a6`）；可选视觉模型、图片消息提取、受控下载与格式/大小/像素限制、文本降级、图片不可信规则及回归测试已通过 CI，详见 2026-12-21 记录。
+- [x] 5.3 图片网络安全：DNS rebinding 定向回归已由 PR #17 覆盖；PR #15 验证买家图片下载走 `netguard.PublicHTTPClient`、拒绝回环地址与跨主机重定向，并限制 5 MiB/16 MP/JPEG-PNG；合并后 CI 已通过。
+- [x] 5.4 人工接管：PR #18 已合并（merge `53aece74`）；包含三方言 00061 迁移、会话级 `auto/manual` 持久化模式、带 gate version 的原子自动回复 claim、用户归属校验、HTTP/OpenAPI、聊天页入口及竞态测试，CI 通过。
+- [x] 5.5 会话上下文：PR #19 已合并（merge `ff9bfd0e`）；人工成功回复写入 AI 历史、自动回复不重复记录、失败/不确定发送不写入，历史 10 条/单条 2000 rune/总 8000 rune 预算及回归测试通过 CI。
+- [x] 5.6 AI 重试：PR #23 已合并（merge `7bb34eb5`）；仅对瞬时网络错误和 429/500/502/503/504 最多重试一次，遵守 `Retry-After` 与原有总超时，取消、认证/权限/额度失败及不可重放请求均不重试；没有跨模型降级重试。
+- [~] 5.7 成本与调用预算：PR #24 已合并（merge `e8e6d6f6`），完成三方言 AI 用量账本（不记录提示/回复/密钥/完整 URL）和每账号最大输出 token 设置；按会话/消息的调用次数与总耗时限制、预算配置与执行、价格计算及用量 UI 尚未实现。
+- [x] 5.8 Prompt 注入边界：PR #21 已合并（merge `7e2dc531`）；商品资料 JSON 编码并置于不可覆盖的数据边界，买家文本保持 user 角色，图片内容受不可信规则约束，对抗性回归通过。
+- [~] 5.9 测试补齐：图片、人工接管竞争、超长上下文、重试次数和取消测试已覆盖；预算耗尽测试依赖 5.7 尚未实现的预算执行，待实现后补齐并再勾选。
 
 **验收标准**：人工接管具有并发安全边界；图像下载具备可验证的 SSRF 与解码资源限制；AI 调用次数/预算有硬上限；上下文长度可预测；失败降级不会无限重试或静默越权。
 
@@ -376,3 +376,17 @@
 - **PR #18（5.4 实施进展）**：已完成上述最小实现并提交。最新 CI run [42759850663](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/42759850663)：Go 检查成功（包括完整 Go 测试与 server race 子集）、MySQL/PostgreSQL 多数据库回归成功、冒烟成功、改动范围识别成功；React job 仅在“校验嵌入式前端产物”失败。失败原因是前端构建生成的 `internal/webui/static` 尚未同步到仓库，不是 TypeScript、前端测试或 OpenAPI 检查失败。PR #18 保持 open；不绕过该校验，不提前合并。最终静态资源同步与 PR #15 一并留待用户有电脑时处理。
 - **5.5 会话上下文预审（仅源码审计，未改代码）**：`internal/engine/ai.go` 的 `conversationContext` 目前只从 `ai_conversations` 读取最近 10 条消息，`truncateAIContent` 对单条内容做字符截断；`AIReply.AddConversationExchange` 仅在 AI 生成回复后原子保存本轮买家/AI消息。人工发送经 `internal/application/chat/send.go` 的 `SendText` 持久化到 `chat_messages`，不会写入 `ai_conversations`，因此后续 AI 上下文看不到人工回复。`ChatStore.ListMessages` 可按账号/会话读取本地消息，但现有查询未按方向、状态或消息类型过滤；直接拼接会重复包含 AI 消息、系统消息或未成功发送的内容，且可能把当前触发消息重复加入。下一步应先定义合并规则：只纳入有效买家消息与已确认送达的人工/AI出站消息，排除系统/失败/不确定消息并按消息键或时间避免重复；再设置总字符/token预算与截断优先级。当前尚未实现摘要，也没有总 token 预算，不应误标为已有能力。
 - **5.5 实施前关键设计约束**：不能仅按消息文本/时间把 `chat_messages` 与 `ai_conversations` 合并，因为同文案可能重复且 AI 自动回复已在生成时写入独立历史。应增加明确的消息来源标记（人工/自动）或等价的可靠关联，确保只把已确认送达的人工文本回复纳入后续上下文；图片、系统消息、失败/不确定发送不应被误当成已完成对话。
+
+### 2026-12-21 阶段 5 七个 PR 合并记录
+
+- **合并顺序与主链提交**：`#22` → `#23` → `#15` → `#18` → `#19` → `#21` → `#24`，主链 `main` 当前 HEAD 为 `e8e6d6f69268718b61fa44c20919ab921f551f64`。
+- **#22 同浏览器跨标签页同商品发布协调**：合并提交 `e4371b200dc39846395cf113d62985dc39b49e19`；合并前 head `8c585a19` 的 CI run [`50711522904`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50711522904) 全部成功（React/冒烟/范围判断通过，Go/多数据库按改动范围跳过）。
+- **#23 AI 有限重试**：合并提交 `7bb34eb5b4cebaa598610136e0101bde54b98a54`；合并前 head `2488cf7a` 的 CI run [`42809500951`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/42809500951) 的 Go、冒烟和范围判断成功，React/多数据库按路径跳过。仅重试瞬时网络错误与 429/500/502/503/504，遵守 `Retry-After` 和总超时；取消、认证/额度失败、不可重放请求不重试；没有跨模型降级重试。
+- **#15 买家图片理解**：先解决与已合入 #22/#23 的静态产物冲突并重建 `internal/webui/static`，合并提交 `f503d3a65feb0f22a3ddbd7ec1a77c756f736e3a`；合并前 head `c890c18e` 的 CI run [`50719396145`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50719396145) Go、React、多数据库、冒烟、范围判断 5/5 成功。
+- **#18 会话人工接管**：先解决嵌入式静态产物冲突，合并提交 `53aece74005c81425d4c4f70b2d826191a56257e`；合并前 head `86ea5b91` 的 CI run [`50721131367`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50721131367) Go、React、多数据库、冒烟、范围判断 5/5 成功。
+- **#19 人工回复进入有界 AI 上下文**：解决 `internal/engine/ai.go` 与 #15 的合并冲突（保留 #15 的 `prepareAIUserMessage` 统一消息构造，并把当前消息文本也纳入 2000 rune 截断）并重建静态资源；合并提交 `ff9bfd0e81c2ba81b3348c130b0572cc3faa4379`；合并前 head `ad1b1c48` 的 CI run [`50723945698`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50723945698) Go、冒烟、范围判断成功，React/多数据库按路径跳过。
+- **#21 Prompt 注入边界**：先本地合并验证与最新 `main` 无源码冲突后合并，合并提交 `7e2dc5319d9d4d95794809ad315184c96a254c40`；head `bbaa1eac` 的 CI run [`50725090588`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50725090588) Go、冒烟、范围判断成功，React/多数据库按路径跳过。
+- **#24 AI Token 用量与最大输出 token**：解决 `internal/engine/ai.go`、`internal/db/migrate_test.go`、`internal/db/keyword_expressions_test.go` 的合并冲突（保留 #24 的用量记录封装，迁移版本断言统一到 00063）并重建静态资源；合并提交 `e8e6d6f69268718b61fa44c20919ab921f551f64`；合并前 head `220cfc26` 的 CI run [`50726004388`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50726004388) Go、React、多数据库、冒烟、范围判断 5/5 成功。
+- **本地合并验证**：每次合并后均运行 `go test` 相关包（`internal/engine`、`internal/db`、`internal/server`、`internal/adapter`、`internal/application/chat`、`internal/application/settings` 等）、`go run ./tools/commentlint -mode check -root .`、`npm --prefix frontend run comments:check`、`npm --prefix frontend run api:check` 和 `npm --prefix frontend run typecheck`，均以退出码 0 通过；这些是本地命令结果，CI 以对应 head 的 run 为准。
+- **已知非质量门禁失败**：主分支每次 push 触发的 `sync-wiki.yml`（同步 GitHub Wiki）在“提交并推送 Wiki”步骤退出码 128，属于既有 Wiki 同步工作流权限/配置问题，与本次代码质量门禁无关；`main` 不自动运行 `ci.yml`，因此合并后的代码证据使用各 PR 最新 head 的 CI。
+- **剩余边界**：以上均为本地 SQLite/CI 多数据库和模拟平台行为验证，不证明闲鱼真实账号、真实买家或真实订单 E2E；真实平台验证继续暂停。5.7 的预算执行和用量 UI 尚未实现，5.9 的预算耗尽测试需随 5.7 一起补齐。
