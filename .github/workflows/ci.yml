@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches:
+      - main
       - dev
   workflow_dispatch:
 
@@ -35,7 +36,7 @@ jobs:
         id: filter
         uses: dorny/paths-filter@v3
         with:
-          # push 到 dev / 手动触发时，只比较当前分支最近一次提交；PR 事件会忽略此参数并比较 PR base。
+          # push 到 main / dev 或手动触发时，只比较当前分支最近一次提交；PR 事件会忽略此参数并比较 PR base。
           base: ${{ github.ref }}
           filters: |
             go:
