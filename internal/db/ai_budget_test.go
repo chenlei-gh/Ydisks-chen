@@ -235,8 +235,9 @@ func TestAIBudgetConcurrentReserveNeverExceedsHardLimit(t *testing.T) {
 	}
 }
 
-// TestAIBudgetPruneIdleCountersKeepsActiveAndReservedRows 验证清理只删除空闲且无在途预留的计数器，活跃行与带预留的行必须保留。
-func TestAIBudgetPruneIdleCountersKeepsActiveAndReservedRows(t *testing.T) {
+// TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows 验证清理只删除空闲且无在途预留的计数器，活跃行与带预留的行必须保留。
+// 函数名以 TestMultiDB_ 开头，使 CI 的 make test-multidb（只跑 ^TestMultiDB_）会在 MySQL 与 PostgreSQL 上执行它。
+func TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows(t *testing.T) {
 	// target 是当前数据库方言对应的测试资源集合。
 	for _, target := range allTestTargets(t) {
 		// target 是当前子测试独立持有的数据库测试资源副本。
