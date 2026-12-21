@@ -64,10 +64,10 @@
 
 ## 6. 未验证项
 
-1. **MySQL / PostgreSQL 本地实测**：本机无 Docker/可用外部数据库，阶段 6.3 的多方言结论依赖既有 CI `multidb` job（`make test-multidb`，`REQUIRE_MULTIDB=1`）；本次新增的 SQLite 文件重开测试未在 MySQL/PostgreSQL 上复跑。
+1. **SQLite 专有恢复路径未在 MySQL / PostgreSQL 复刻**：6.3 的事务和并发语义已由 CI run `50777572321` 的真实 MySQL 8.4 / PostgreSQL 17 `make test-multidb` 覆盖，不要求本机 Docker，产品也不用 Docker 运行。SQLite 文件关闭重开和驱动层故障注入仍只在 SQLite 上执行。
 2. **真实闲鱼平台行为**：真实账号登录/续期、真实订单 WebSocket 事件、砍价/免拼/自动发货、商品发布与图片上传、滑块验证码等均未执行，见 `docs/REAL_PLATFORM_VERIFICATION.md`。
 3. **浏览器覆盖率**：补齐 Chromium 后 `make cover-browser` 实际运行，但在冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的实际耗时断言上失败（见第 4 节），故浏览器页面/CDP 覆盖率未取得通过结果。
-4. **阶段 5.7 / 5.9 的剩余证据缺口**：预算结算失败测试、30 天空闲清理和单价输入框已补齐。`PruneIdleCounters` 已改名为 `TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows`，本机 SQLite 重跑通过。CI run `50777572321`（`a54bbf9a`）的 `make test-multidb`、Go 测试、server race 和冒烟均成功；前端 job 按路径跳过，最近一次前端成功证据仍是 run `50770645579`。本机无 Docker，未在本机直接跑 MySQL/PostgreSQL。`make cover` 未在本轮重跑，早前本地结果为语句覆盖率 90.1%。
+4. **阶段 5.7 / 5.9 的剩余证据缺口**：预算结算失败测试、30 天空闲清理和单价输入框已补齐。`PruneIdleCounters` 已改名为 `TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows`，本机 SQLite 重跑通过。CI run `50777572321`（`a54bbf9a`）的 `make test-multidb`、Go 测试、server race 和冒烟均成功；前端 job 按路径跳过，最近一次前端成功证据仍是 run `50770645579`。结算失败的故障注入仍只支持 SQLite。`make cover` 未在本轮重跑，早前本地结果为语句覆盖率 90.1%。
 
 ## 7. 已知限制
 
@@ -80,7 +80,7 @@
 
 ## 8. 迁移与回滚风险
 
-- 迁移：当前三方言最新迁移到 `00064`（`00061` 会话回复模式、`00062` AI 用量、`00063` 最大输出 token、`00064` AI 调用预算：`ai_reply_settings` 新增四个预算列并创建 `ai_budget_counters`）。SQLite 本地全新库迁移与 `TestMigrate_AppliesCleanSchema` 通过（版本断言已更新为 64）；MySQL/PostgreSQL 迁移一致性依赖 CI `multidb` job，本地未实测。
+- 迁移：当前三方言最新迁移到 `00064`（`00061` 会话回复模式、`00062` AI 用量、`00063` 最大输出 token、`00064` AI 调用预算：`ai_reply_settings` 新增四个预算列并创建 `ai_budget_counters`）。SQLite 本地全新库迁移与 `TestMigrate_AppliesCleanSchema` 通过（版本断言已更新为 64）；MySQL/PostgreSQL 迁移由 CI run `50777572321` 的 `make test-multidb` 执行，不要求本机 Docker。
 - 迁移失败/版本不一致时应用启动会 fail-closed，不回退旧 schema；回滚需使用数据库备份恢复，不能只回滚二进制（新增列/表不会被旧二进制理解）。
 - 新迁移均为增量列/表，未见破坏性删列；`00008_drop_dead_schema.sql` 等历史迁移保持原样。
 - 回滚代码：阶段 6 本身只新增测试与文档并修正契约测试注册；阶段 5.7/5.9 新增的预算执行与用量 API 是独立增量（新表、新列、新端点，预算全为 0 时保持旧行为），回退范围限于这三个提交。契约测试注册回退会使 `make api-check` 重新失败（仅门禁，不影响运行时）。
@@ -89,5 +89,5 @@
 
 - 本地可执行的 Go、前端、lint、vet、注释、架构、OpenAPI、文档检查和覆盖率均已通过。
 - `make smoke` 在补齐 Chromium 运行时后通过；`make cover-browser` 在冻结滑块集成测试的实际耗时断言上失败（未修改冻结保护范围），不声称浏览器覆盖率通过。
-- `ci.yml` 现已在 push `main` 时触发。run `50777572321`（`a54bbf9a`）证明 Go 测试、server race、smoke 和 `make test-multidb` 通过；run `50770645579`（`15ad3618`）证明前端通过。真实闲鱼平台与 MySQL/PostgreSQL 本机实测仍未执行。`make cover-browser` 仍因冻结滑块集成测试的实际耗时断言失败。
-- 在补齐真实平台与浏览器覆盖率证据前，本候选不宜对外宣称已完成真实平台或全方言验证。
+- `ci.yml` 现已在 push `main` 时触发。run `50777572321`（`a54bbf9a`）证明 Go 测试、server race、smoke 和真实 MySQL 8.4 / PostgreSQL 17 的 `make test-multidb` 通过；run `50770645579`（`15ad3618`）证明前端通过。三方言事务验证不依赖本机 Docker。
+- 在补齐真实闲鱼平台行为与 `make cover-browser` 证据前，本候选不宜对外宣称已完成真实平台验证或浏览器覆盖率验证。SQLite 文件重开和故障注入仍只覆盖 SQLite。

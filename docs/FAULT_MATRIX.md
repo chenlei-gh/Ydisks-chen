@@ -116,15 +116,15 @@
 | 进程中断后重启恢复 | 关闭并重开真实 SQLite 文件后检查点、凭证、租约 fencing、人工接管仍有效 | 本阶段新增 `internal/db/restart_recovery_test.go` 四个用例 | 本地 SQLite 实测通过 | 未模拟 MySQL/PostgreSQL 连接中断重连 |
 | 迁移幂等 | 二次 `Open` 不重复执行迁移、不报错 | `internal/db/migrate_test.go`：`TestMigrate_AppliesCleanSchema` | 本地 SQLite 实测通过 | 多数据库迁移由 CI `multidb` job 执行 |
 | 数据库操作/事务提交故障注入 | 在第 1..n 次数据库操作注入失败，覆盖回滚与错误路径 | `internal/db/fault_injection_framework_test.go` + `fault_scenarios_accounts_test.go` + `fault_scenarios_business_test.go` | 本地 SQLite 实测通过 | 仅 SQLite 驱动层注入 |
-| 多方言一致性 | 关键状态迁移/条件更新/幂等释放三方言一致 | `internal/db` 下所有 `TestMultiDB_*`（含 `TestMultiDB_AutomationExecutionLease`、`TestMultiDB_CardSaleLedger`、`TestMultiDB_SinglePublishOperationsStateTransitions`、`TestMultiDBChatSessionReplyMode*` 等） | SQLite 本地实测；MySQL/PostgreSQL 仅由 CI 的 multidb job 或提供 `TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 时执行 | **本地 Docker 不可用，本阶段未在本地实测 MySQL/PostgreSQL** |
+| 多方言一致性 | 关键状态迁移/条件更新/幂等释放三方言一致 | `internal/db` 下所有 `TestMultiDB_*`（含 `TestMultiDB_AutomationExecutionLease`、`TestMultiDB_CardSaleLedger`、`TestMultiDB_SinglePublishOperationsStateTransitions`、`TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows` 等） | SQLite 本机实测；MySQL 8.4 / PostgreSQL 17 由 CI run `50777572321` 的 `make test-multidb` 通过 | 不要求本机 Docker。故障注入和 SQLite 文件重开仍只覆盖 SQLite |
 | 关闭后的数据库访问 | 对已关闭连接池的调用返回错误而不是 panic | `internal/db/closed_database_more_coverage_test.go` | 本地单测通过 | 无 |
 | 凭证锁回收 | 空闲凭证锁条目可回收，防止泄漏 | `internal/db/store_lock_test.go`：`TestLockAccountCredentialsReclaimsIdleEntries` | 本地单测通过 | 无 |
 
 ## 3. 覆盖缺口汇总
 
-1. **MySQL / PostgreSQL 本地实测缺失**：本阶段环境 Docker 不可用，多方言结论依赖 CI `multidb` job 与既有 PR head 的 CI 记录；本地仅 SQLite 实测。
+1. **MySQL / PostgreSQL 不在本机复跑**：产品不计划用 Docker 运行，本机也不安装 Docker。6.3 接受 CI run `50777572321` 上的真实 MySQL 8.4 / PostgreSQL 17。故障注入和 SQLite 文件重开没有在这两种数据库上复刻。
 2. **真实闲鱼平台行为未验证**：订单/商品创建/图片上传/WS 事件/滑块验证码等全部依赖真实平台，本轮不执行（见 `REAL_PLATFORM_VERIFICATION.md`）。
 3. **进程硬中断的非 SQLite 语义**：新增测试用真实 SQLite 文件关闭重开模拟重启；MySQL/PostgreSQL 连接池中断与事务未提交回滚语义未在本地专项模拟。
-4. **AI 预算的剩余缺口**：预算结算失败测试、预算计数器 30 天空闲清理、单价页面输入框已于 2026-12-21 补齐（见 ROADMAP 对应记录）。前端 jsdom 在 CI run `50770645579` 通过，本机 Node v20.18.0 仍无法运行。`PruneIdleCounters` 已改入 `TestMultiDB_`；本机 SQLite 重跑通过，CI run `50777572321` 的 `make test-multidb` 成功。本机无 Docker，未在本机直接跑 MySQL/PostgreSQL。
+4. **AI 预算的剩余缺口**：预算结算失败测试、预算计数器 30 天空闲清理、单价页面输入框已于 2026-12-21 补齐（见 ROADMAP 对应记录）。前端 jsdom 在 CI run `50770645579` 通过，本机 Node v20.18.0 仍无法运行。`PruneIdleCounters` 已改入 `TestMultiDB_`；本机 SQLite 重跑通过，CI run `50777572321` 的 `make test-multidb` 成功。结算失败的故障注入仍只支持 SQLite。
 5. **远程图片清理**：主图/规格图上传在最终创建闸门之前，失败可能留下远端孤立资源；无平台回收契约。
 6. **浏览器集成覆盖率**：`make smoke`、`make cover-browser` 等是否可运行取决于本机 Chromium/Playwright 环境，结果在发布候选报告中记录。
