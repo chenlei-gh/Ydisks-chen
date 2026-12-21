@@ -67,7 +67,7 @@
 1. **MySQL / PostgreSQL 本地实测**：本机无 Docker/可用外部数据库，阶段 6.3 的多方言结论依赖既有 CI `multidb` job（`make test-multidb`，`REQUIRE_MULTIDB=1`）；本次新增的 SQLite 文件重开测试未在 MySQL/PostgreSQL 上复跑。
 2. **真实闲鱼平台行为**：真实账号登录/续期、真实订单 WebSocket 事件、砍价/免拼/自动发货、商品发布与图片上传、滑块验证码等均未执行，见 `docs/REAL_PLATFORM_VERIFICATION.md`。
 3. **浏览器覆盖率**：补齐 Chromium 后 `make cover-browser` 实际运行，但在冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的实际耗时断言上失败（见第 4 节），故浏览器页面/CDP 覆盖率未取得通过结果。
-4. **阶段 5.7 / 5.9 遗留**：AI 预算执行、按会话调用次数/耗时限制、价格计算、用量 UI 未实现，预算耗尽测试未补齐；`ROADMAP.md` 中保持 `[~]`。
+4. **阶段 5.7 / 5.9 的遗留**：AI 预算执行、用量 API、费用估算、用量 UI 和预算耗尽测试已在本地完成并推送（`64312fb5`、`6f1e8894`），但本地验证不含 `golangci-lint`、`make smoke`、`make cover`，前端 jsdom 测试因本机 Node v20.18.0 无法运行；`00064` 迁移仅 SQLite 实测。预算结算失败分支没有专门测试，预算计数器没有清理入口，Token 单价只能通过管理 API 配置。详见 `ROADMAP.md` 的 2026-12-21 阶段 5.7/5.9 记录。
 
 ## 7. 已知限制
 
@@ -83,11 +83,11 @@
 - 迁移：当前三方言最新迁移到 `00064`（`00061` 会话回复模式、`00062` AI 用量、`00063` 最大输出 token、`00064` AI 调用预算：`ai_reply_settings` 新增四个预算列并创建 `ai_budget_counters`）。SQLite 本地全新库迁移与 `TestMigrate_AppliesCleanSchema` 通过（版本断言已更新为 64）；MySQL/PostgreSQL 迁移一致性依赖 CI `multidb` job，本地未实测。
 - 迁移失败/版本不一致时应用启动会 fail-closed，不回退旧 schema；回滚需使用数据库备份恢复，不能只回滚二进制（新增列/表不会被旧二进制理解）。
 - 新迁移均为增量列/表，未见破坏性删列；`00008_drop_dead_schema.sql` 等历史迁移保持原样。
-- 回滚代码：阶段 6 只新增测试与文档并修正契约测试注册，无生产业务逻辑改动，回退范围小；契约测试注册回退会使 `make api-check` 重新失败（仅门禁，不影响运行时）。
+- 回滚代码：阶段 6 本身只新增测试与文档并修正契约测试注册；阶段 5.7/5.9 新增的预算执行与用量 API 是独立增量（新表、新列、新端点，预算全为 0 时保持旧行为），回退范围限于这三个提交。契约测试注册回退会使 `make api-check` 重新失败（仅门禁，不影响运行时）。
 
 ## 9. 结论
 
 - 本地可执行的 Go、前端、lint、vet、注释、架构、OpenAPI、文档检查和覆盖率均已通过。
 - `make smoke` 在补齐 Chromium 运行时后通过；`make cover-browser` 在冻结滑块集成测试的实际耗时断言上失败（未修改冻结保护范围），不声称浏览器覆盖率通过。
-- CI run `50743016380` 的 Go 检查、冒烟测试、MySQL/PostgreSQL 多数据库回归均成功；真实闲鱼平台与 MySQL/PostgreSQL 本地实测仍未执行。
+- CI run `50743016380` 的 Go 检查、冒烟测试、MySQL/PostgreSQL 多数据库回归均成功，但它对应提交 `fc220c56`；其后的阶段 5.7/5.9 三个提交 `64312fb5`、`6f1e8894`、`f75e6270` 推送到 `main` 后尚未手动触发 `ci.yml`，没有 CI 证据。真实闲鱼平台与 MySQL/PostgreSQL 本地实测仍未执行。
 - 在补齐真实平台与浏览器覆盖率证据前，本候选不宜对外宣称已完成真实平台或全方言验证。
