@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -216,16 +217,26 @@ func TestRunServerFullLifecycleStartsAndStopsOnCancel(t *testing.T) {
 	go func() {
 		done <- runServer(ctx, serverOptions{workDir: dir, dbPath: defaultDBPath, addr: addr, noBrowser: true, ensureAdmin: true, adminEmail: "a@example.com", adminPassword: "pw-123456", logLevel: "error"})
 	}()
-	// deadline 是等待端口可连接的截止时间。
+	// client 是探测健康检查端点的 HTTP 客户端，设置短超时以避免单次探测阻塞。
+	client := &http.Client{Timeout: 200 * time.Millisecond}
+	// ready 记录服务是否已完成全部生命周期组件启动并通过健康检查。
+	ready := false
+	// deadline 是等待服务完全启动并响应健康检查的截止时间。
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		// conn、dialErr 是探测服务是否已监听的结果。
-		conn, dialErr := net.DialTimeout("tcp", addr, 200*time.Millisecond)
-		if dialErr == nil {
-			_ = conn.Close()
-			break
+		// resp、getErr 保存向健康检查端点发送探活请求的响应与网络错误。
+		resp, getErr := client.Get("http://" + addr + "/health")
+		if getErr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				ready = true
+				break
+			}
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatal("服务未在预期时间内完成启动并通过健康检查")
 	}
 	cancel()
 	select {
