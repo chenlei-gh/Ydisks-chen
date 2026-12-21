@@ -380,7 +380,7 @@
 ### 2026-12-21 阶段 5 七个 PR 合并记录
 
 - **合并顺序与主链提交**：`#22` → `#23` → `#15` → `#18` → `#19` → `#21` → `#24`，主链 `main` 当前 HEAD 为 `e8e6d6f69268718b61fa44c20919ab921f551f64`。
-- **#22 同浏览器跨标签页同商品发布协调**：合并提交 `e4371b200dc39846395cf113d62985dc39b49e19`；合并前 head `8c585a19` 的 CI run [`50711522904`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50711522904) 全部成功（React/冒烟/范围判断通过，Go/多数据库按改动范围跳过）。
+- **#22 同浏览器跨标签页同商品发布协调**：合并提交 `e4371b200dc39846395cf113d62985dc39b49e19`；合并前 head `8c585a19` 的 CI run [`50711647860`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50711647860) 全部成功（React/冒烟/范围判断通过，Go/多数据库按改动范围跳过）。
 - **#23 AI 有限重试**：合并提交 `7bb34eb5b4cebaa598610136e0101bde54b98a54`；合并前 head `2488cf7a` 的 CI run [`42809500951`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/42809500951) 的 Go、冒烟和范围判断成功，React/多数据库按路径跳过。仅重试瞬时网络错误与 429/500/502/503/504，遵守 `Retry-After` 和总超时；取消、认证/额度失败、不可重放请求不重试；没有跨模型降级重试。
 - **#15 买家图片理解**：先解决与已合入 #22/#23 的静态产物冲突并重建 `internal/webui/static`，合并提交 `f503d3a65feb0f22a3ddbd7ec1a77c756f736e3a`；合并前 head `c890c18e` 的 CI run [`50719396145`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50719396145) Go、React、多数据库、冒烟、范围判断 5/5 成功。
 - **#18 会话人工接管**：先解决嵌入式静态产物冲突，合并提交 `53aece74005c81425d4c4f70b2d826191a56257e`；合并前 head `86ea5b91` 的 CI run [`50721131367`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50721131367) Go、React、多数据库、冒烟、范围判断 5/5 成功。
