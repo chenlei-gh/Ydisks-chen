@@ -158,7 +158,7 @@
 - [x] 6.2 对关键持久化边界执行进程中断/重启恢复测试（`internal/db/restart_recovery_test.go` 四个真实 SQLite 文件关闭重开用例，本地通过）。
 - [x] 6.3 在真实支持的数据库（SQLite / MySQL / PostgreSQL）上验证关键事务和并发语义；未覆盖的方言明确标注。（不要求本机安装 Docker，也不要求产品用 Docker 运行。SQLite 由本机测试覆盖；MySQL 8.4 与 PostgreSQL 17 的证据是 CI run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) 的 `make test-multidb`，选择器 `^TestMultiDB_` 已包含 `TestMultiDB_AIBudgetPruneIdleCountersKeepsActiveAndReservedRows`。SQLite 文件重开和故障注入仍只覆盖 SQLite，已在故障矩阵标注。）
 - [x] 6.4 验证 worker 多实例、租约过期、旧执行者恢复、重复事件和重试竞争（复用既有 DB/adapter/automation 测试并在故障矩阵登记；本阶段新增重启恢复用例补强租约与旧执行者边界）。
-- [~] 6.5 运行 Go、前端、lint、vet、构建和 CI 检查；记录命令、环境、退出码和日志摘要（本地 Go/前端/vet/lint/构建/覆盖率/契约检查通过；补齐 Chromium 后 `make smoke` 通过；`make cover-browser` 在冻结滑块集成测试实际耗时断言上失败未通过。CI run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) 的 Go 检查、冒烟和多数据库 job 成功，前端按路径跳过；前端最近一次成功证据仍是 run `50770645579`。）
+- [x] 6.5 运行 Go、前端、lint、vet、构建和 CI 检查；记录命令、环境、退出码和日志摘要（本项要求是运行并记录，不是把失败改成通过。本地 Go/前端/vet/lint/构建、`make cover` 语句覆盖率 90.1%、`make cover-frontend` 与契约检查通过；补齐 Chromium 后 `make smoke` 通过。`make cover-browser` 退出码 2，冻结测试 `TestReferencePlaywrightSliderBrowserIntegration` 因 `durationMS > 1300` 失败，未改实现或阈值，不记为通过。CI run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) 的 Go、冒烟和多数据库成功；前端最近一次成功证据是 run `50770645579`。）
 - [x] 6.6 形成发布候选报告：已验证、未验证、已知限制、迁移/回滚风险（`docs/RELEASE_CANDIDATE_REPORT.md`）。
 - [x] 6.7 需要平台真实验证的项目单独列出前置条件；未获得明确授权或安全测试环境时不执行真实交易操作（`docs/REAL_PLATFORM_VERIFICATION.md`；未执行任何真实交易/账号/商品操作）。
 
@@ -403,7 +403,7 @@
 - **6.3 数据库验证边界**：本机无 Docker/MySQL/PostgreSQL，本地仅 SQLite 实测；新增 SQLite 文件重开测试未在 MySQL/PostgreSQL 复跑，多方言结论依赖 CI `multidb` job。
 - **CI 状态**：`main` push 不触发 `ci.yml`；提交 `fc220c56` 推送后通过 `workflow_dispatch` 手动触发 run [`50743016380`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50743016380)，最终 `completed success`：判断改动范围、Go 检查、冒烟测试、MySQL/PostgreSQL 多数据库回归均成功，React 前端检查按改动路径跳过。已有 `sync-wiki.yml` 失败仍为既有非质量门禁问题。
 - **真实平台**：未执行任何真实账号/订单/商品发布/滑块操作，前置条件见 `docs/REAL_PLATFORM_VERIFICATION.md`。
-- **未完成项（本节撰写时）**：当时 6.3 尚未接受 CI 证据，6.5 的 `make cover-browser` 因冻结滑块集成测试实际耗时超上限未通过。后续 run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) 补上了完整 Go 测试、server race、冒烟和含清理测试的三方言 `make test-multidb`。产品不计划用 Docker 运行，本机也不安装 Docker；6.3 因此改为以该 CI 的真实 MySQL 8.4 / PostgreSQL 17 为验收证据并勾完成。6.5 仍为进行中，只因为冻结滑块覆盖率测试失败且禁止改实现或阈值。
+- **未完成项（本节撰写时）**：当时 6.3 尚未接受 CI 证据，6.5 的 `make cover-browser` 因冻结滑块集成测试实际耗时超上限未通过。后续 run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) 补上了完整 Go 测试、server race、冒烟和含清理测试的三方言 `make test-multidb`。产品不计划用 Docker 运行，本机也不安装 Docker；6.3 因此改为以该 CI 的真实 MySQL 8.4 / PostgreSQL 17 为验收证据并勾完成。6.5 随后按“运行并记录结果”收口：`make cover-browser` 的失败保留为已知限制，不改冻结滑块实现、测试或 1300ms 阈值，也不把浏览器覆盖率记为通过。
 
 ### 2026-12-21 阶段 5.7/5.9 预算执行与用量面板（本地实现，未提交）
 

@@ -127,4 +127,4 @@
 3. **进程硬中断的非 SQLite 语义**：新增测试用真实 SQLite 文件关闭重开模拟重启；MySQL/PostgreSQL 连接池中断与事务未提交回滚语义未在本地专项模拟。
 4. **AI 预算的剩余缺口**：预算结算失败测试、预算计数器 30 天空闲清理、单价页面输入框已于 2026-12-21 补齐（见 ROADMAP 对应记录）。前端 jsdom 在 CI run `50770645579` 通过，本机 Node v20.18.0 仍无法运行。`PruneIdleCounters` 已改入 `TestMultiDB_`；本机 SQLite 重跑通过，CI run `50777572321` 的 `make test-multidb` 成功。结算失败的故障注入仍只支持 SQLite。
 5. **远程图片清理**：主图/规格图上传在最终创建闸门之前，失败可能留下远端孤立资源；无平台回收契约。
-6. **浏览器集成覆盖率**：`make smoke`、`make cover-browser` 等是否可运行取决于本机 Chromium/Playwright 环境，结果在发布候选报告中记录。
+6. **浏览器集成覆盖率**：补齐 Chromium 后 `make smoke` 通过。`make cover-browser` 退出码 2，冻结测试 `TestReferencePlaywrightSliderBrowserIntegration` 的实际耗时超过 1300ms；未改冻结实现或阈值，浏览器覆盖率不记为通过。

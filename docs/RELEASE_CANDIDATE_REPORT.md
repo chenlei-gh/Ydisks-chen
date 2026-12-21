@@ -90,4 +90,4 @@
 - 本地可执行的 Go、前端、lint、vet、注释、架构、OpenAPI、文档检查和覆盖率均已通过。
 - `make smoke` 在补齐 Chromium 运行时后通过；`make cover-browser` 在冻结滑块集成测试的实际耗时断言上失败（未修改冻结保护范围），不声称浏览器覆盖率通过。
 - `ci.yml` 现已在 push `main` 时触发。run `50777572321`（`a54bbf9a`）证明 Go 测试、server race、smoke 和真实 MySQL 8.4 / PostgreSQL 17 的 `make test-multidb` 通过；run `50770645579`（`15ad3618`）证明前端通过。三方言事务验证不依赖本机 Docker。
-- 在补齐真实闲鱼平台行为与 `make cover-browser` 证据前，本候选不宜对外宣称已完成真实平台验证或浏览器覆盖率验证。SQLite 文件重开和故障注入仍只覆盖 SQLite。
+- 路线图 6.5 已按“运行并记录命令结果”收口。`make cover-browser` 仍是失败记录，浏览器覆盖率不记为通过；真实闲鱼平台行为仍未验证。SQLite 文件重开和故障注入仍只覆盖 SQLite。
