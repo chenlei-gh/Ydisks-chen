@@ -20,7 +20,7 @@
 | golangci-lint | v2.12.2 |
 | `GOPROXY` | `https://goproxy.cn,direct` |
 | 数据库 | 仅本地 SQLite 文件；Docker 不可用，未连接 MySQL/PostgreSQL |
-| Chromium/Playwright | 浏览器缓存缺失：`~/Library/Caches/ms-playwright-go/1.61.1` 只有 driver（node + package），没有 Chromium/Chromium headless shell；`~/Library/Caches/ms-playwright` 无浏览器目录 |
+| Chromium/Playwright | 首次 `make smoke` 时缓存缺失；执行 `go run ./cmd/browser-install` 后 `~/Library/Caches/ms-playwright` 已具备 `chromium-1228` 与 `chromium_headless_shell-1228`（driver `1.61.1` 已在 `~/Library/Caches/ms-playwright-go`） |
 
 ## 3. 已验证（本地实际运行）
 
@@ -46,17 +46,19 @@
 | `make cover` | 0 | `total: (statements) 90.1%`（`cover.out` 为生成物，未提交） |
 | `make cover-frontend` | 0 | statements 93.23%、functions 93.39%、lines 95.95%、branches 79.42%（`frontend/coverage/` 为生成物，未提交） |
 | `python3 -m unittest discover -s scripts/ci -p 'test_*.py'` | 0 | 5 tests OK（CI 选择器脚本单测） |
+| `go run ./cmd/browser-install` | 0 | 下载 Playwright 驱动的 Chromium、Chromium headless shell 与 ffmpeg 到 `~/Library/Caches/ms-playwright` |
+| `make smoke`（补齐运行时后） | 0 | `冒烟通过`（真实二进制 + 临时 SQLite） |
 
 ## 4. 未完成或失败的本地检查
 
 | 命令 | 退出码 | 现象 | 原因 | 处理 |
 |---|---|---|---|---|
-| `make smoke` | 2 | `冒烟失败: 等待服务就绪: 1m30s 内健康检查未通过`；服务日志 `启动生命周期组件 "browser" 失败: context canceled`；退出码 1 | 本机缺少 Chromium/Playwright 浏览器运行时，服务保持默认浏览器自动化启动时无法就绪；按仓库规则不得擅自加 `-no-browser` | 未改用 `-no-browser`；已记录为环境限制，由 CI `smoke` job（安装 Playwright 驱动、Chromium 与系统依赖）覆盖 |
-| `make cover-browser` | 未运行 | — | 同上，无 Chromium | 未执行，不声称通过 |
+| `make smoke`（首次，补齐运行前） | 2 | `冒烟失败: 等待服务就绪: 1m30s 内健康检查未通过`；服务日志 `启动生命周期组件 "browser" 失败: context canceled` | 本机缺少 Chromium/Playwright 浏览器运行时 | 执行 `go run ./cmd/browser-install` 补齐运行时后重跑，已改为通过（见第 3 节） |
+| `make cover-browser` | 2 | 冻结测试 `TestReferencePlaywrightSliderBrowserIntegration` 失败（`internal/browser/token_captcha_fallback_integration_test.go:125`）：`moves=85 duration_ms=1530 vertical_span=22 overshoot=7`；第一次并行运行时 `moves=127 duration_ms=2232`，单独重跑仍超上限 | 实际耗时超出冻结断言上限 1300ms；该测试与滑块实现属于冻结保护范围，本次不改阈值、不改实现 | 保留失败记录；不声称通过 |
 
 ## 5. CI 证据边界
 
-- `main` 的 push 不触发 `ci.yml`（仅 `pull_request`、`dev` 分支 push、`workflow_dispatch`）。本次改动在当前工作区尚未形成 PR；CI 结果需在提交推送并触发 `ci.yml`（或提 PR）后补充，当前不把旧 PR 的 CI 当作本次新增测试的 CI 证据。
+- `main` 的 push 不触发 `ci.yml`（仅 `pull_request`、`dev` 分支 push、`workflow_dispatch`）。提交 `fc220c56` 推送后通过 `workflow_dispatch` 手动触发 `ci.yml`，run [`50743016380`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50743016380) 结果：判断改动范围 `success`、Go 检查 `success`、冒烟测试 `success`、MySQL/PostgreSQL 多数据库回归 `success`；React 前端检查按改动路径跳过（`skipped`）。
 - 阶段 5 七个 PR 的合并前 CI 结果已记录在 `ROADMAP.md`「2026-12-21 阶段 5 七个 PR 合并记录」，但那覆盖的是各 PR head 的内容，不包含本阶段新增的 `restart_recovery_test.go` 与契约覆盖修复。
 - 已有非质量门禁失败：`sync-wiki.yml` 在“提交并推送 Wiki”步骤 exit 128，为既有 Wiki 同步权限/配置问题，与代码质量门禁无关。
 
@@ -64,7 +66,7 @@
 
 1. **MySQL / PostgreSQL 本地实测**：本机无 Docker/可用外部数据库，阶段 6.3 的多方言结论依赖既有 CI `multidb` job（`make test-multidb`，`REQUIRE_MULTIDB=1`）；本次新增的 SQLite 文件重开测试未在 MySQL/PostgreSQL 上复跑。
 2. **真实闲鱼平台行为**：真实账号登录/续期、真实订单 WebSocket 事件、砍价/免拼/自动发货、商品发布与图片上传、滑块验证码等均未执行，见 `docs/REAL_PLATFORM_VERIFICATION.md`。
-3. **浏览器集成/冒烟**：因缺少 Chromium 未执行（见第 4 节）。
+3. **浏览器覆盖率**：补齐 Chromium 后 `make cover-browser` 实际运行，但在冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的实际耗时断言上失败（见第 4 节），故浏览器页面/CDP 覆盖率未取得通过结果。
 4. **阶段 5.7 / 5.9 遗留**：AI 预算执行、按会话调用次数/耗时限制、价格计算、用量 UI 未实现，预算耗尽测试未补齐；`ROADMAP.md` 中保持 `[~]`。
 
 ## 7. 已知限制
@@ -74,7 +76,7 @@
 - 批量上传目录过期清理由批量预检 HTTP 请求触发，不是独立定时任务。
 - 单商品发布页的跨标签页协调依赖浏览器 Web Locks（PR #22），不同浏览器/设备上相同内容不视为同一操作。
 - 人工回复写入 AI 历史与聊天消息送达状态不是同一事务，历史写入失败只告警不阻断已成功发送。
-- 本地浏览器缺运行时导致 `make smoke` / `make cover-browser` 未执行。
+- `make cover-browser` 在冻结滑块集成测试的实际耗时断言上失败，未修改冻结测试/实现；`make smoke` 在补齐 Chromium 运行时后已通过。
 
 ## 8. 迁移与回滚风险
 
@@ -86,5 +88,6 @@
 ## 9. 结论
 
 - 本地可执行的 Go、前端、lint、vet、注释、架构、OpenAPI、文档检查和覆盖率均已通过。
-- `make smoke` 与浏览器覆盖率因本机无 Chromium 未通过/未执行，MySQL/PostgreSQL 与真实平台未本地验证；这些边界已明确披露，待具备相应环境或授权后补证。
-- 在补齐上述外部环境证据前，本候选不宜对外宣称已完成真实平台或全方言发布验证。
+- `make smoke` 在补齐 Chromium 运行时后通过；`make cover-browser` 在冻结滑块集成测试的实际耗时断言上失败（未修改冻结保护范围），不声称浏览器覆盖率通过。
+- CI run `50743016380` 的 Go 检查、冒烟测试、MySQL/PostgreSQL 多数据库回归均成功；真实闲鱼平台与 MySQL/PostgreSQL 本地实测仍未执行。
+- 在补齐真实平台与浏览器覆盖率证据前，本候选不宜对外宣称已完成真实平台或全方言验证。

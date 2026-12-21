@@ -156,9 +156,9 @@
 
 - [x] 6.1 汇总自动化、库存、订单、商品发布、AI 和数据库的故障矩阵（`docs/FAULT_MATRIX.md`；每行附实际存在的测试名/路径与验证状态，真实平台与 MySQL/PostgreSQL 本地实测边界已标注）。
 - [x] 6.2 对关键持久化边界执行进程中断/重启恢复测试（`internal/db/restart_recovery_test.go` 四个真实 SQLite 文件关闭重开用例，本地通过）。
-- [ ] 6.3 在真实支持的数据库（SQLite / MySQL / PostgreSQL）上验证关键事务和并发语义；未覆盖的方言明确标注。（本地仅 SQLite 实测；MySQL/PostgreSQL 依赖 CI `multidb` job，本机无 Docker 未本地实测。）
+- [ ] 6.3 在真实支持的数据库（SQLite / MySQL / PostgreSQL）上验证关键事务和并发语义；未覆盖的方言明确标注。（本地仅 SQLite 实测；MySQL/PostgreSQL 依赖 CI `multidb` job，run `50743016380` 已成功，本机无 Docker 未本地实测。）
 - [x] 6.4 验证 worker 多实例、租约过期、旧执行者恢复、重复事件和重试竞争（复用既有 DB/adapter/automation 测试并在故障矩阵登记；本阶段新增重启恢复用例补强租约与旧执行者边界）。
-- [~] 6.5 运行 Go、前端、lint、vet、构建和 CI 检查；记录命令、环境、退出码和日志摘要（本地 Go/前端/vet/lint/构建/覆盖率/契约检查通过；`make smoke` 因本机缺 Chromium 未通过，`make cover-browser` 未运行；本次改动尚未推送触发 CI，见 2026-12-21 阶段 6 记录）。
+- [~] 6.5 运行 Go、前端、lint、vet、构建和 CI 检查；记录命令、环境、退出码和日志摘要（本地 Go/前端/vet/lint/构建/覆盖率/契约检查通过；补齐 Chromium 后 `make smoke` 通过；`make cover-browser` 在冻结滑块集成测试实际耗时断言上失败未通过；CI run `50743016380` 的 Go/冒烟/多数据库 job 成功，见 2026-12-21 阶段 6 记录）。
 - [x] 6.6 形成发布候选报告：已验证、未验证、已知限制、迁移/回滚风险（`docs/RELEASE_CANDIDATE_REPORT.md`）。
 - [x] 6.7 需要平台真实验证的项目单独列出前置条件；未获得明确授权或安全测试环境时不执行真实交易操作（`docs/REAL_PLATFORM_VERIFICATION.md`；未执行任何真实交易/账号/商品操作）。
 
@@ -398,9 +398,9 @@
 - **6.2 重启恢复测试（本地 SQLite 实测通过）**：`TestSQLiteFileReopenAutomationRunRecovery`（运行检查点、加密发货凭证、旧 attempt fencing、旧代次续租/终态写入失败）、`TestSQLiteFileReopenDeferredTaskLease`（租约过期重领、旧 claimVersion 被拒、完成删除）、`TestSQLiteFileReopenPublishRecovery`（`remote_started` 无 ItemID 行转 `uncertain_remote`、已有 ItemID 保留、旧 worker token 被拒；单商品 `started` 保持、重复 `MarkStarted` 拒绝、`MarkUnknown` 隔离、`unknown` 不可重开）、`TestSQLiteFileReopenChatManualHandoff`（`manual` 模式跨重开仍拒绝自动 claim，恢复 `auto` 后成功）。命令：`go test ./internal/db -run 'TestSQLiteFileReopen' -count=1 -v`，4/4 PASS。
 - **6.5 本地验证结果（macOS 27.0.1 arm64，Go 1.26.4，Node v24.11.1，golangci-lint v2.12.2，`GOPROXY=https://goproxy.cn,direct`）**：
   - 通过（退出码 0）：`gofmt -l .`（无输出）、`go vet ./...`、`golangci-lint run ./...`（0 issues）、`go run ./tools/commentlint -mode check -root .`、`go run ./tools/architecturecheck`、`go run ./tools/docscheck`、`make api-check`、`go test ./... -count=1`、`make test-server-race`、`npm --prefix frontend run comments:check`、`npm --prefix frontend run api:check`、`npm --prefix frontend run typecheck`、`npm --prefix frontend test`（135 文件 / 830 测试）、`npm --prefix frontend run build`（`internal/webui/static` 无变更）、`go build ./cmd/server`、`make cover`（语句覆盖率 90.1%）、`make cover-frontend`（statements 93.23% / functions 93.39% / lines 95.95% / branches 79.42%）、`python3 -m unittest discover -s scripts/ci -p 'test_*.py'`（5 tests OK）。
-  - 未通过：`make smoke` 退出码 2，现象 `等待服务就绪: 1m30s 内健康检查未通过`，服务日志 `启动生命周期组件 "browser" 失败: context canceled`；原因是本机 `~/Library/Caches/ms-playwright-go/1.61.1` 仅有 driver，`~/Library/Caches/ms-playwright` 无 Chromium/headless shell。按仓库规则未擅自加 `-no-browser`。
-  - 未运行：`make cover-browser`（缺少 Chromium）。
-- **6.3 数据库验证边界**：本机无 Docker/MySQL/PostgreSQL，三方言结论依赖既有 CI `multidb` job 的记录；本次新增的 SQLite 文件重开测试仅 SQLite 实测，未在 MySQL/PostgreSQL 复跑。
-- **CI 状态**：本次改动位于本地工作区；`main` push 不触发 `ci.yml`，阶段 6 的本地结果尚未形成本次 commit 的 PR/CI run 证据，需提交推送并触发 `ci.yml` 后补充。已有 `sync-wiki.yml` 失败仍为既有非质量门禁问题。
+  - 首次 `make smoke` 退出码 2，现象 `等待服务就绪: 1m30s 内健康检查未通过`，服务日志 `启动生命周期组件 "browser" 失败: context canceled`；原因是本机 `~/Library/Caches/ms-playwright-go/1.61.1` 仅有 driver，`~/Library/Caches/ms-playwright` 无 Chromium/headless shell。按仓库规则未擅自加 `-no-browser`；执行 `go run ./cmd/browser-install` 补齐 `chromium-1228`/`chromium_headless_shell-1228` 后重跑 `make smoke` 退出码 0（`冒烟通过`）。
+  - `make cover-browser` 在补齐 Chromium 后运行，退出码 2：冻结测试 `TestReferencePlaywrightSliderBrowserIntegration`（`internal/browser/token_captcha_fallback_integration_test.go:125`）失败，首跑 `moves=127 duration_ms=2232 vertical_span=22 overshoot=10`，单独重跑 `moves=85 duration_ms=1530 vertical_span=22 overshoot=7`，均仅 `durationMS > 1300` 条件不满足；该测试及滑块实现属冻结保护范围，未修改阈值或实现，不记录为通过。
+- **6.3 数据库验证边界**：本机无 Docker/MySQL/PostgreSQL，本地仅 SQLite 实测；新增 SQLite 文件重开测试未在 MySQL/PostgreSQL 复跑，多方言结论依赖 CI `multidb` job。
+- **CI 状态**：`main` push 不触发 `ci.yml`；提交 `fc220c56` 推送后通过 `workflow_dispatch` 手动触发 run [`50743016380`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50743016380)，最终 `completed success`：判断改动范围、Go 检查、冒烟测试、MySQL/PostgreSQL 多数据库回归均成功，React 前端检查按改动路径跳过。已有 `sync-wiki.yml` 失败仍为既有非质量门禁问题。
 - **真实平台**：未执行任何真实账号/订单/商品发布/滑块操作，前置条件见 `docs/REAL_PLATFORM_VERIFICATION.md`。
-- **未完成项**：6.3 本地多方言实测、6.5 冒烟/浏览器覆盖率与本次 CI 证据仍待补；5.7/5.9 保持 `[~]`。
+- **未完成项**：6.3 本地多方言实测未做（仅 CI `multidb` 证据）、6.5 `make cover-browser` 因冻结滑块集成测试实际耗时超上限未通过；5.7/5.9 保持 `[~]`。
