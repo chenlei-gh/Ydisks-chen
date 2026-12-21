@@ -46,6 +46,7 @@ func TestOpenAPISuccessContractCoverage(t *testing.T) {
 		{name: "versioned-settings-cards-notifications", run: TestVersionedSettingsCardNotificationRoutesPreserveLegacyContracts},
 		{name: "versioned-item-batches", run: TestVersionedItemBatchRoutesPreserveLegacyContracts},
 		{name: "versioned-chat-tasks", run: TestVersionedChatTaskRoutesPreserveLegacyContracts},
+		{name: "chat-handoff", run: TestChatSessionReplyModeEndpoint},
 		{name: "versioned-replies", run: TestVersionedReplyRoutesPreserveLegacyContracts},
 		{name: "versioned-reply-typed-item-ids", run: TestVersionedReplyTypedListExposesItemIDs},
 		{name: "versioned-remaining", run: TestVersionedRemainingRoutesPreserveLegacyContracts},
