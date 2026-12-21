@@ -38,6 +38,8 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
   const handleBargainRoundsChange = (event: React.ChangeEvent<HTMLInputElement>) => updateSettings({ max_bargain_rounds: parseInt(event.target.value, 10) || 1 });
   // handleMaxCompletionTokensChange 更新账号级最大输出 Token 数；0 表示不设置应用层上限。
   const handleMaxCompletionTokensChange = (event: React.ChangeEvent<HTMLInputElement>) => updateSettings({ max_completion_tokens: Math.max(0, parseInt(event.target.value, 10) || 0) });
+  // handleBudgetChange 生成更新指定预算字段的回调；负数归零，所有预算 0 均表示不限制。
+  const handleBudgetChange = (field: 'max_calls_per_chat' | 'max_calls_per_message' | 'max_duration_ms_per_chat' | 'max_duration_ms_per_message') => (event: React.ChangeEvent<HTMLInputElement>) => updateSettings({ [field]: Math.max(0, parseInt(event.target.value, 10) || 0) });
   // handlePromptChange 更新自定义 AI 提示词。
   const handlePromptChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => updateSettings({ custom_prompts: event.target.value });
   // handleModeChange 更新账号 AI 工作模式。
@@ -90,6 +92,17 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
           <div className="border-t border-gray-200 pt-6">
             <h3 className="text-lg font-bold text-gray-900 mb-3">模型输出限制</h3>
             <div className="max-w-xs"><label className="block text-sm font-bold text-gray-700 mb-2">最大输出 Token 数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_completion_tokens ?? 0} onChange={handleMaxCompletionTokensChange} className="w-full ios-input px-4 py-3 rounded-xl" /><p className="text-xs text-gray-500 mt-1">设为 0 表示不设置应用层上限，实际输出由模型服务商决定。不同模型可能有各自的限制。</p></div>
+          </div>
+
+          <div className="border-t border-gray-200 pt-6">
+            <h3 className="text-lg font-bold text-gray-900 mb-4">调用预算</h3>
+            <p className="text-xs text-gray-500 mb-4">限制 AI 在单个会话或单条消息上的调用次数与累计耗时，防止异常消息持续消耗模型费用。所有值设为 0 表示不限制；预算耗尽后该消息将回退到默认回复。</p>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div><label className="block text-sm font-bold text-gray-700 mb-2">单会话最多调用次数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_calls_per_chat ?? 0} onChange={handleBudgetChange('max_calls_per_chat')} className="w-full ios-input px-4 py-3 rounded-xl" aria-label="单会话最多调用次数" /><p className="text-xs text-gray-500 mt-1">同一买家会话内允许的模型调用总次数</p></div>
+              <div><label className="block text-sm font-bold text-gray-700 mb-2">单条消息最多调用次数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_calls_per_message ?? 0} onChange={handleBudgetChange('max_calls_per_message')} className="w-full ios-input px-4 py-3 rounded-xl" aria-label="单条消息最多调用次数" /><p className="text-xs text-gray-500 mt-1">同一买家消息含重试在内允许的调用次数</p></div>
+              <div><label className="block text-sm font-bold text-gray-700 mb-2">单会话累计耗时上限 (毫秒)</label><input type="number" inputMode="numeric" min="0" step="100" value={settings.max_duration_ms_per_chat ?? 0} onChange={handleBudgetChange('max_duration_ms_per_chat')} className="w-full ios-input px-4 py-3 rounded-xl" aria-label="单会话累计耗时上限" /><p className="text-xs text-gray-500 mt-1">同一买家会话内模型调用的累计时长，例如 60000 表示 60 秒</p></div>
+              <div><label className="block text-sm font-bold text-gray-700 mb-2">单条消息累计耗时上限 (毫秒)</label><input type="number" inputMode="numeric" min="0" step="100" value={settings.max_duration_ms_per_message ?? 0} onChange={handleBudgetChange('max_duration_ms_per_message')} className="w-full ios-input px-4 py-3 rounded-xl" aria-label="单条消息累计耗时上限" /><p className="text-xs text-gray-500 mt-1">同一买家消息含重试在内的累计时长</p></div>
+            </div>
           </div>
 
           <div><label className="block text-sm font-bold text-gray-700 mb-2">{settings.ai_mode === 'full_service' ? '店铺客服规则（可选）' : '自定义提示词（可选）'}</label><textarea value={settings.custom_prompts} onChange={handlePromptChange} placeholder={settings.ai_mode === 'full_service' ? '例如：现货商品 24 小时内发货；不确定的问题请引导买家联系人工客服。' : '例如：回复时保持礼貌专业，使用简洁的语言。'} className="w-full ios-input px-4 py-3 rounded-xl h-40 resize-none" /></div>

@@ -1,4 +1,4 @@
-import type { OperationResponse,SystemSettings } from './models';
+import type { AIUsageReport,OperationResponse,SystemSettings } from './models';
 import { contractClient, runContractRequest } from '../../../shared/api-contract/client';
 import { normalizeSystemSettingsUpdate,SENSITIVE_SYSTEM_SETTING_KEYS } from '../../../shared/api-contract/settings';
 import { type RequestControlOptions } from '../../../shared/http/client';
@@ -100,3 +100,19 @@ export const testAIConnection = async (baseURL: string, apiKey: string, model: s
 /** 在保存登录凭据前读取当前会话状态。 */
 export const verifySession = async (options?: RequestControlOptions): Promise<SettingsSessionStatusResponse> =>
   runContractRequest(/* signal 是本次设置页会话校验请求的超时与取消控制信号。 */ signal => contractClient.GET('/api/v1/session', { signal }), options);
+
+/** 查询当前用户账号在指定日期范围内的聚合 AI 用量与估算费用；两端日期都省略时服务端默认最近 7 天。 */
+export const getAIUsage = async (startDate: string, endDate: string, options?: RequestControlOptions): Promise<AIUsageReport> => {
+  // query 是只包含非空日期的查询参数，空值不下发以触发服务端默认窗口。
+  const query: {
+    /** 查询起始日期；空值不下发。 */
+    start_date?: string;
+    /** 查询结束日期；空值不下发。 */
+    end_date?: string;
+  } = {};
+  if (startDate) query.start_date = startDate;
+  if (endDate) query.end_date = endDate;
+  // response 是 OpenAPI 约束的用量报告，字段结构与 UI 模型一致，无需额外归一。
+  const response = await runContractRequest(/* signal 是本次用量查询的超时与取消控制信号。 */ signal => contractClient.GET('/api/v1/settings/ai-usage', { params: { query }, signal }), options);
+  return { ...response, items: Array.isArray(response.items) ? response.items : [] };
+};

@@ -16,6 +16,7 @@ import { DEFAULT_AI_API_URL,LOG_LEVELS } from '../constants';
 import { useNotificationSoundPreference } from '../../../../shared/browser/notificationSound';
 import { useSettings } from '../hooks';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
+import { AIUsagePanel } from '../components/AIUsagePanel';
 
 // Settings 展示系统配置、AI 模型和登录凭据编辑页面。
 const Settings: React.FC = () => {
@@ -286,6 +287,8 @@ const Settings: React.FC = () => {
               </div>
             </div>
           </section>
+
+          <AIUsagePanel />
         </div>
 
         {/* Right Column */}

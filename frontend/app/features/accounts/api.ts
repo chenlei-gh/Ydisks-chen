@@ -348,6 +348,10 @@ export const updateAccountAISettings = async (cookieId: string, settings: Partia
     max_discount_amount: settings.max_discount_amount ?? 100,
     max_bargain_rounds: settings.max_bargain_rounds ?? 3,
     max_completion_tokens: settings.max_completion_tokens ?? 0,
+    max_calls_per_chat: settings.max_calls_per_chat ?? 0,
+    max_calls_per_message: settings.max_calls_per_message ?? 0,
+    max_duration_ms_per_chat: settings.max_duration_ms_per_chat ?? 0,
+    max_duration_ms_per_message: settings.max_duration_ms_per_message ?? 0,
     custom_prompts: settings.custom_prompts ?? '',
     ai_mode: settings.ai_mode ?? 'bargain_only'
   };

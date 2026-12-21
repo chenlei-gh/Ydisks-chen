@@ -63,6 +63,72 @@ export interface AIModelsResponse {
   models: string[];
 }
 
+/** AI 用量估算费用；金额单位为微元（万元的百万分之一），单价未配置时各项为 0。 */
+export interface AIUsageCost {
+  /** 输入 Token 的估算费用（微元）。 */
+  prompt_micros: number;
+  /** 输出 Token 的估算费用（微元）。 */
+  completion_micros: number;
+  /** 输入与输出费用之和（微元）。 */
+  total_micros: number;
+}
+
+/** 一条按日、模型和任务类型聚合的 AI 用量明细。 */
+export interface AIUsageItem {
+  /** 聚合日期（YYYY-MM-DD）。 */
+  date: string;
+  /** 模型服务商标识。 */
+  provider: string;
+  /** 实际调用的模型名称。 */
+  model: string;
+  /** 任务类型：text 或 vision。 */
+  task_type: string;
+  /** 模型调用总次数。 */
+  calls: number;
+  /** 失败的调用次数。 */
+  failed_calls: number;
+  /** 输入 Token 总数。 */
+  prompt_tokens: number;
+  /** 输出 Token 总数。 */
+  completion_tokens: number;
+  /** 输入与输出 Token 之和。 */
+  total_tokens: number;
+  /** 累计模型耗时（毫秒）。 */
+  duration_ms: number;
+  /** 该分组的估算费用。 */
+  cost: AIUsageCost;
+}
+
+/** 查询窗口内全部用量明细的汇总。 */
+export interface AIUsageTotals {
+  /** 模型调用总次数。 */
+  calls: number;
+  /** 失败的调用次数。 */
+  failed_calls: number;
+  /** 输入 Token 总数。 */
+  prompt_tokens: number;
+  /** 输出 Token 总数。 */
+  completion_tokens: number;
+  /** 输入与输出 Token 之和。 */
+  total_tokens: number;
+  /** 累计模型耗时（毫秒）。 */
+  duration_ms: number;
+}
+
+/** 一次 AI 用量查询的完整结果：明细、汇总、估算费用与实际查询窗口。 */
+export interface AIUsageReport {
+  /** 用量明细；无数据时为空数组。 */
+  items: AIUsageItem[];
+  /** 全部明细的汇总。 */
+  totals: AIUsageTotals;
+  /** 全部明细的估算费用合计。 */
+  total_cost: AIUsageCost;
+  /** 实际查询的起始日期（YYYY-MM-DD）。 */
+  start_date: string;
+  /** 实际查询的结束日期（YYYY-MM-DD）。 */
+  end_date: string;
+}
+
 /** 简单资源创建接口的数值主键响应。 */
 /** 由当前 feature adapter 归一后的 MutationIDResponse UI 模型；不直接暴露 HTTP DTO。 */
 export interface MutationIDResponse {

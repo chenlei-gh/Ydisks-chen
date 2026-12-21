@@ -30,6 +30,10 @@ const aiSettingsFixture: AIReplySettings = {
   max_discount_amount: 100,
   max_bargain_rounds: 3,
   max_completion_tokens: 0,
+  max_calls_per_chat: 0,
+  max_calls_per_message: 0,
+  max_duration_ms_per_chat: 0,
+  max_duration_ms_per_message: 0,
   custom_prompts: '',
   ai_mode: 'bargain_only',
 };
