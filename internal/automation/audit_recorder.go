@@ -37,6 +37,9 @@ const (
 	auditRetention = 90 * 24 * time.Hour
 	// auditPruneInterval 是两次保留期清理之间的最短间隔，清理只访问本地数据库。
 	auditPruneInterval = 24 * time.Hour
+	// aiBudgetRetention 是 AI 预算计数器的空闲保留时长：超过此时间没有任何预留或结算的作用域会被删除。
+	// 该时长远大于单条买家消息的处理周期，因此被删除的只会是长期不活跃的会话或早已处理完的消息。
+	aiBudgetRetention = 30 * 24 * time.Hour
 )
 
 // auditEvent 描述一次待记录的自动化行为；字段均不得包含卡密正文、消息正文或任何凭证。
@@ -169,10 +172,25 @@ func (s *Scheduler) pruneAuditEvents(ctx context.Context) {
 	// removed、pruneErr 保存本次删除的记录数及错误。
 	removed, pruneErr := s.center.store.Automation.PruneAuditEvents(ctx, now.Add(-auditRetention).Unix())
 	if pruneErr != nil {
+		// 审计清理失败只记录告警，不阻断随后的预算计数器清理：两者相互独立，没有先后依赖。
 		s.center.logger.Warn("清理过期自动化审计事件失败", "err", pruneErr)
+	} else if removed > 0 {
+		s.center.logger.Info("已清理过期自动化审计事件", "count", removed)
+	}
+	s.pruneAIBudgetCounters(ctx, now)
+}
+
+// pruneAIBudgetCounters 删除空闲超过保留期的 AI 预算计数器，与审计清理共用同一次触发判断，不额外引入定时器。
+// 它只在调度循环 goroutine 内被调用，只访问本地数据库，不产生任何平台请求。
+// 结算失败会在计数器上永久留下在途预留；这类行因带有预留不会被本方法删除，其预算占用需要人工处理。
+func (s *Scheduler) pruneAIBudgetCounters(ctx context.Context, now time.Time) {
+	// removed、pruneErr 保存本次删除的计数器行数及错误。
+	removed, pruneErr := s.center.store.AIBudget.PruneIdleCounters(ctx, now.Add(-aiBudgetRetention).Unix())
+	if pruneErr != nil {
+		s.center.logger.Warn("清理空闲 AI 预算计数器失败", "err", pruneErr)
 		return
 	}
 	if removed > 0 {
-		s.center.logger.Info("已清理过期自动化审计事件", "count", removed)
+		s.center.logger.Info("已清理空闲 AI 预算计数器", "count", removed)
 	}
 }

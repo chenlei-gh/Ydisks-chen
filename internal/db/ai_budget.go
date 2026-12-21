@@ -235,6 +235,26 @@ func (b *AIBudget) Counters(ctx context.Context, cookieID string, scopes []AIBud
 	return result, nil
 }
 
+// PruneIdleCounters 删除最后活动时间早于 before（Unix 秒）的空闲预算计数器并返回删除行数，用于控制表体增长。
+// 只删除没有任何在途预留的行：有在途预留的作用域可能对应尚未结束的请求，不得被清理重置预算。
+// 空闲会话的计数被删除后，该会话再次收到消息时会重新获得完整预算；活跃会话不受影响。
+func (b *AIBudget) PruneIdleCounters(ctx context.Context, before int64) (int64, error) {
+	if b == nil || b.DB == nil {
+		return 0, errors.New("AI 预算存储未初始化")
+	}
+	// result、execErr 保存删除结果及执行错误。
+	result, execErr := b.DB.ExecContext(ctx, `DELETE FROM ai_budget_counters WHERE updated_at_unix<? AND reserved_ms<=0`, before)
+	if execErr != nil {
+		return 0, execErr
+	}
+	// removed 是实际删除的行数；读取失败时按 0 处理，删除本身已经生效。
+	removed, rowsErr := result.RowsAffected()
+	if rowsErr != nil {
+		return 0, rowsErr
+	}
+	return removed, nil
+}
+
 // insertIgnoreSQL 返回三方言兼容的预算计数器"不存在则创建"语句。
 func (b *AIBudget) insertIgnoreSQL() string {
 	return dialectInsertIgnorePrefix(b.Dialect) + ` INTO ai_budget_counters (cookie_id,scope_type,scope_id,calls,duration_ms,reserved_ms,updated_at_unix)

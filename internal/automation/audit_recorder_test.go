@@ -356,6 +356,54 @@ func TestAuditSummaryAndTruncation(t *testing.T) {
 	}
 }
 
+// TestSchedulerPrunesIdleAIBudgetCountersWithAuditSweep 验证审计清理节拍同时删除空闲 AI 预算计数器，
+// 且审计清理失败不会阻断预算计数器清理。
+func TestSchedulerPrunesIdleAIBudgetCountersWithAuditSweep(t *testing.T) {
+	// store、cleanup 是隔离的测试数据库及其清理函数。
+	store, cleanup := newAutomationTestStore(t)
+	defer cleanup()
+	// ctx 是测试根上下文。
+	ctx := context.Background()
+	// now 是写入测试计数器使用的当前时间。
+	now := time.Now().UTC()
+	// err 是为测试账号直接写入一条空闲预算计数行的错误；该行无预留且早于保留期，应被清理。
+	if _, err := store.DB.ExecContext(ctx, `INSERT INTO ai_budget_counters (cookie_id,scope_type,scope_id,calls,duration_ms,reserved_ms,updated_at_unix) VALUES (?,?,?,?,?,?,?)`,
+		"cid", string(db.AIBudgetScopeMessage), "msg-idle", 1, 10, 0, now.Add(-aiBudgetRetention-time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	// err 是写入一条活跃预算计数行的错误；该行晚于保留期，必须保留。
+	if _, err := store.DB.ExecContext(ctx, `INSERT INTO ai_budget_counters (cookie_id,scope_type,scope_id,calls,duration_ms,reserved_ms,updated_at_unix) VALUES (?,?,?,?,?,?,?)`,
+		"cid", string(db.AIBudgetScopeMessage), "msg-active", 1, 10, 0, now.Add(-time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	// scheduler 是被测调度器。
+	scheduler := NewScheduler(New(store, testSenderProvider{sender: &testSender{}}, nil))
+	// 删除审计事件表，使审计清理必然失败，用于验证它不会阻断随后的预算计数器清理。
+	// 该表与本测试无关，删除后不再恢复。
+	if _, err := store.DB.ExecContext(ctx, `DROP TABLE automation_audit_events`); err != nil {
+		t.Fatal(err)
+	}
+	scheduler.pruneAuditEvents(ctx)
+	// idle 是清理后空闲预算计数行的剩余数量，应为 0。
+	var idle int
+	// err 是统计空闲预算计数行剩余数量的错误。
+	if err := store.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_budget_counters WHERE scope_id=?`, "msg-idle").Scan(&idle); err != nil {
+		t.Fatal(err)
+	}
+	if idle != 0 {
+		t.Fatalf("审计清理失败不得阻断预算计数器清理, 空闲行剩余=%d", idle)
+	}
+	// active 是清理后活跃预算计数行的剩余数量，应为 1。
+	var active int
+	// err 是统计活跃预算计数行剩余数量的错误。
+	if err := store.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_budget_counters WHERE scope_id=?`, "msg-active").Scan(&active); err != nil {
+		t.Fatal(err)
+	}
+	if active != 1 {
+		t.Fatalf("活跃预算计数器必须保留, 剩余=%d", active)
+	}
+}
+
 // TestSchedulerPrunesExpiredAuditEventsDaily 验证调度器清理超过保留期的审计事件，且一天内不重复清理。
 func TestSchedulerPrunesExpiredAuditEventsDaily(t *testing.T) {
 	// store、cleanup 是隔离的测试数据库及其清理函数。

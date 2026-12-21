@@ -235,6 +235,143 @@ func TestAIBudgetConcurrentReserveNeverExceedsHardLimit(t *testing.T) {
 	}
 }
 
+// TestAIBudgetPruneIdleCountersKeepsActiveAndReservedRows 验证清理只删除空闲且无在途预留的计数器，活跃行与带预留的行必须保留。
+func TestAIBudgetPruneIdleCountersKeepsActiveAndReservedRows(t *testing.T) {
+	// target 是当前数据库方言对应的测试资源集合。
+	for _, target := range allTestTargets(t) {
+		// target 是当前子测试独立持有的数据库测试资源副本。
+		target := target
+		t.Run(target.name, func(t *testing.T) {
+			defer target.cleanup()
+			// ctx 是当前预算测试使用的请求上下文。
+			ctx := context.Background()
+			// cookieID 是产生预算消耗的测试账号。
+			cookieID := newAIBudgetTestAccount(t, target, "budget_prune")
+			// chatScope 是三个用例共用的会话作用域。
+			chatScope := AIBudgetScope{ScopeType: AIBudgetScopeChat, ScopeID: "chat-prune"}
+			// idleMessage 是将被标记为空闲且已结算的消息作用域，应被删除。
+			idleMessage := AIBudgetScope{ScopeType: AIBudgetScopeMessage, ScopeID: "msg-idle"}
+			// reservedMessage 是将被标记为空闲但仍带在途预留的消息作用域，必须保留。
+			reservedMessage := AIBudgetScope{ScopeType: AIBudgetScopeMessage, ScopeID: "msg-reserved"}
+			// activeMessage 是最近更新的消息作用域，必须保留。
+			activeMessage := AIBudgetScope{ScopeType: AIBudgetScopeMessage, ScopeID: "msg-active"}
+			// 三次预留各自占用一个消息作用域，并且不设上限以便全部成功。
+			for _, message := range []AIBudgetScope{idleMessage, reservedMessage, activeMessage} { // message 是当前要创建计数行的消息作用域。
+				// reservation 是为当前消息作用域创建计数行的预留结果。
+				reservation, err := target.store.AIBudget.Reserve(ctx, cookieID, chatScope, message, AIBudgetLimits{})
+				if err != nil {
+					t.Fatalf("reserve %s: %v", message.ScopeID, err)
+				}
+				// idleMessage 结算后释放预留；reservedMessage 故意不结算以模拟在途请求；activeMessage 也结算。
+				if message.ScopeID != reservedMessage.ScopeID {
+					// err 是结算当前消息作用域预留的错误；结算失败会使后续“空闲”判定失去前提。
+					if err := target.store.AIBudget.Settle(ctx, cookieID, *reservation, 10); err != nil {
+						t.Fatalf("settle %s: %v", message.ScopeID, err)
+					}
+				}
+			}
+			// cutoff 是保留期分界线：早于此时间且无预留的行为空闲，应被删除。
+			cutoff := time.Now().UTC().Add(-24 * time.Hour).Unix()
+			// 把 idleMessage 与 reservedMessage 的最后活动时间改到分界线之前，模拟长期无活动。
+			if _, err := target.store.DB.ExecContext(ctx, `UPDATE ai_budget_counters SET updated_at_unix=? WHERE cookie_id=? AND scope_id IN (?,?)`, cutoff-1, cookieID, idleMessage.ScopeID, reservedMessage.ScopeID); err != nil {
+				t.Fatal(err)
+			}
+			// removed、err 是清理返回的删除行数及错误；只应删掉 idleMessage 一行。
+			removed, err := target.store.AIBudget.PruneIdleCounters(ctx, cutoff)
+			if err != nil {
+				t.Fatalf("prune: %v", err)
+			}
+			if removed != 1 {
+				t.Fatalf("prune must remove exactly the idle settled row, removed=%d", removed)
+			}
+			// Counters 按作用域类型聚合，同一类型的多行会相互覆盖，因此逐行查询存在性来核对保留范围。
+			for _, message := range []AIBudgetScope{idleMessage, reservedMessage, activeMessage} { // message 是当前核对存在性的消息作用域。
+				// count 是该作用域清理后剩余的行数。
+				var count int
+				// err 是逐行统计当前消息作用域剩余行数的错误。
+				if err := target.store.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_budget_counters WHERE cookie_id=? AND scope_type=? AND scope_id=?`, cookieID, string(message.ScopeType), message.ScopeID).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				// want 是该作用域期望的剩余行数：仅 idleMessage 应为 0。
+				want := 1
+				if message.ScopeID == idleMessage.ScopeID {
+					want = 0
+				}
+				if count != want {
+					t.Fatalf("scope %s: want %d row(s), got %d", message.ScopeID, want, count)
+				}
+			}
+		})
+	}
+}
+
+// TestAIBudgetSettleFailureKeepsReservationFailClosed 验证结算失败时预留不会丢失：事务整体回滚，在途耗时保留，
+// 耗时预算保持被占用，后续预留被拒绝而不是被放行。该场景只在 SQLite 上验证，因为故障注入框架仅支持 SQLite。
+func TestAIBudgetSettleFailureKeepsReservationFailClosed(t *testing.T) {
+	// template 是已迁移的空库模板，供故障注入存储复制。
+	template := faultTemplate(t)
+	// store、state、cleanup 是本测试独占的故障注入存储、故障倒计时与清理函数。
+	store, state, cleanup := openFaultStore(t, template)
+	defer cleanup()
+	// ctx 是当前测试使用的请求上下文。
+	ctx := context.Background()
+	// suffix 保证测试用户名在模板库中唯一。
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	// created、err 分别表示测试用户是否创建成功及创建错误。
+	if created, err := store.Users.Create(ctx, "budget_settle_"+suffix, "budget_settle_"+suffix+"@example.invalid", "test-password"); err != nil || !created {
+		t.Fatalf("create budget owner: created=%v err=%v", created, err)
+	}
+	// owner、err 分别保存刚创建的测试用户及查询错误。
+	owner, err := store.Users.GetByUsername(ctx, "budget_settle_"+suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// cookieID 是产生预算消耗的测试账号。
+	cookieID := "budget_settle_" + suffix
+	// err 是把测试账号写入 Cookie 表失败的原因。
+	if err := store.Cookies.Save(ctx, cookieID, "test-cookie", owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	// chatScope、messageScope 是当前测试使用的会话与消息作用域。
+	chatScope, messageScope := budgetTestScopes()
+	// limits 规定会话累计耗时上限为 500 毫秒，使在途预留足以占满预算。
+	limits := AIBudgetLimits{MaxDurationMSPerChat: 500}
+	// reservation 是首次预留结果，必须成功；此后故障才布防。
+	reservation, err := store.AIBudget.Reserve(ctx, cookieID, chatScope, messageScope, limits)
+	if err != nil {
+		t.Fatalf("first reserve: %v", err)
+	}
+	// Settle 的数据库操作顺序固定为：开启事务、更新会话作用域、更新消息作用域、提交事务。
+	// 在第 4 次操作（提交）注入失败，才能验证整个结算事务回滚而不是半途生效。
+	state.remaining.Store(4)
+	// settleErr 是注入提交失败后结算返回的错误，必须非 nil 以便调用方记录告警。
+	settleErr := store.AIBudget.Settle(ctx, cookieID, *reservation, 100)
+	if settleErr == nil {
+		t.Fatal("settle must fail when the commit is injected to fail")
+	}
+	if !state.fired.Load() {
+		t.Fatal("fault must fire on the settle commit")
+	}
+	// state 在结算失败后解除布防，避免影响后续断言用的查询。
+	state.remaining.Store(0)
+	// counters 保存结算失败后的预算计数，用于验证预留被保留而非被静默丢弃。
+	counters, err := store.AIBudget.Counters(ctx, cookieID, []AIBudgetScope{chatScope, messageScope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 预留耗时必须原样保留，已结算耗时必须仍为 0。
+	if counters[AIBudgetScopeChat].ReservedMS != 500 || counters[AIBudgetScopeChat].DurationMS != 0 {
+		t.Fatalf("failed settle must keep reservation: reserved=%d duration=%d", counters[AIBudgetScopeChat].ReservedMS, counters[AIBudgetScopeChat].DurationMS)
+	}
+	if counters[AIBudgetScopeMessage].ReservedMS != 500 || counters[AIBudgetScopeMessage].DurationMS != 0 {
+		t.Fatalf("failed settle must keep message reservation: reserved=%d duration=%d", counters[AIBudgetScopeMessage].ReservedMS, counters[AIBudgetScopeMessage].DurationMS)
+	}
+	// 在途预留占满 500 毫秒预算后，后续预留必须被拒绝（fail-closed），不能因为结算失败而放行。
+	if _, err := store.AIBudget.Reserve(ctx, cookieID, chatScope, AIBudgetScope{ScopeType: AIBudgetScopeMessage, ScopeID: "msg-after-failure"}, limits); !errors.Is(err, ErrAIBudgetExceeded) {
+		t.Fatalf("reserve after failed settle want ErrAIBudgetExceeded, got %v", err)
+	}
+}
+
 // TestAIBudgetRejectsMissingScopeAndAccount 验证缺少账号或作用域标识时拒绝预留，避免绕过硬上限。
 func TestAIBudgetRejectsMissingScopeAndAccount(t *testing.T) {
 	// target 是当前数据库方言对应的测试资源集合。

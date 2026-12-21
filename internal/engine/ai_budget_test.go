@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -413,6 +414,89 @@ func TestAIBudgetSettlesOnceOnEOFAndClose(t *testing.T) {
 	}
 	if settleCalls.Load() != 1 {
 		t.Fatalf("settle must be called exactly once, got %d", settleCalls.Load())
+	}
+}
+
+// captureWarnHandler 收集到达的日志记录，供断言结算失败告警的内容与敏感信息边界。
+type captureWarnHandler struct {
+	// records 保存已捕获的日志记录；slog按顺序串行调用，测试内无并发写入。
+	records []slog.Record
+}
+
+// Enabled 对所有级别返回 true，确保待断言的 Warn 日志不会被提前过滤。
+func (h *captureWarnHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+// Handle 把日志记录追加到捕获列表。
+func (h *captureWarnHandler) Handle(_ context.Context, r slog.Record) error {
+	h.records = append(h.records, r)
+	return nil
+}
+
+// WithAttrs 返回自身；测试不关心派生属性，保留原始记录即可。
+func (h *captureWarnHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+// WithGroup 返回自身；测试不关心属性分组。
+func (h *captureWarnHandler) WithGroup(string) slog.Handler { return h }
+
+// TestAIBudgetSettleFailureLogsWarningWithoutSecrets 验证预算结算失败时引擎记录一条不含敏感信息的告警，且不会 panic。
+// 结算失败本身已在 db 层验证为 fail-closed；这里只覆盖引擎对失败的处置方式。
+func TestAIBudgetSettleFailureLogsWarningWithoutSecrets(t *testing.T) {
+	// srv 是不会被实际请求的模拟模型服务，仅用于构造完整的账号 AI 配置。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	t.Cleanup(srv.Close)
+	// store、cleanup 是带耗时预算的测试环境。
+	store, cleanup := newAIBudgetStore(t, srv.URL, ", max_duration_ms_per_chat", []any{60_000})
+	defer cleanup()
+	// ctx 是当前测试使用的上下文。
+	ctx := context.Background()
+	// cfg 是账号的完整 AI 设置，用于构造预算钩子。
+	cfg, err := store.AIReply.Get(ctx, "cid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// handler 捕获引擎日志，以便断言告警内容。
+	handler := &captureWarnHandler{}
+	// hook 是被测的预算钩子，使用捕获型日志器。
+	hook := newAIBudgetHook(store, slog.New(handler), "cid", cfg, budgetChatMsg("chat1", "msg-1", "能便宜点吗"))
+	if hook == nil {
+		t.Fatal("budget hook must be built when limits are set")
+	}
+	// settle 是成功预留后得到的结算函数；预留本身必须在数据库可用时完成。
+	settle, err := hook.BeforeAttempt(ctx)
+	if err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	// 关闭数据库连接池，使随后的结算必然失败且不会挂起。
+	if err := store.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// 结算失败不得 panic；失败原因由告警体现。
+	settle(100)
+	if len(handler.records) != 1 {
+		t.Fatalf("settle failure must log exactly one warning, got %d", len(handler.records))
+	}
+	// record 是捕获到的唯一日志记录。
+	record := handler.records[0]
+	if record.Level != slog.LevelWarn {
+		t.Fatalf("settle failure must be logged at Warn, got %v", record.Level)
+	}
+	// attrMap 收集日志属性，用于核对账号字段存在且不含密钥。
+	attrMap := map[string]string{}
+	record.Attrs(func(a slog.Attr) bool {
+		attrMap[a.Key] = a.Value.String()
+		return true
+	})
+	if attrMap["account"] != "cid" {
+		t.Fatalf("warning must identify the account, attrs=%v", attrMap)
+	}
+	if attrMap["error"] == "" {
+		t.Fatal("warning must carry the settle error")
+	}
+	// 日志中绝不能出现账号的 AI API Key；它已由 newAIBudgetStore 写入系统设置。
+	for _, value := range attrMap {
+		if strings.Contains(value, "sk-test") {
+			t.Fatalf("warning must not leak the AI API key: %q", value)
+		}
 	}
 }
 
