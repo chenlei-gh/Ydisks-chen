@@ -25,6 +25,8 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   Rules: 81 * 1024,
   // DeliveryTemplates 页面承载模板 CRUD 编辑器。
   DeliveryTemplates: 12 * 1024,
+  // ResaleLedger 页面承载采购台账列表、状态筛选、成本参数面板与 15 个字段的采购单编辑器，实际约 23.0 KiB，24 KiB 预算容纳该功能并保留少量余量。
+  ResaleLedger: 24 * 1024,
   Notifications: 45 * 1024,
   Chat: 50 * 1024,
   // RuntimeLogs 页面承载运行日志过滤与日志流展示。

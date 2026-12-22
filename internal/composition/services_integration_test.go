@@ -55,12 +55,14 @@ func buildTestServices(t *testing.T, provideChat bool) builtServices {
 	accountDeps, accountErr := adapter.NewAccountDependencies(store)
 	// itemDeps、itemErr 是下方语句引入的测试值，承载被测调用的结果或夹具，仅在当前测试内使用。
 	itemDeps, itemErr := adapter.NewItemDependencies(store)
+	// resaleDeps、resaleErr 是转卖采购台账的仓储适配器工厂及其构造错误。
+	resaleDeps, resaleErr := adapter.NewResaleDependencies(store)
 	// automationDeps、automationErr 是下方语句引入的测试值，承载被测调用的结果或夹具，仅在当前测试内使用。
 	automationDeps, automationErr := adapter.NewAutomationDependencies(store)
 	// miscDeps、miscErr 是下方语句引入的测试值，承载被测调用的结果或夹具，仅在当前测试内使用。
 	miscDeps, miscErr := adapter.NewMiscDependencies(store)
 	// err 保存下方被测调用返回的错误，用于断言该路径按预期成功或失败。
-	for _, err := range []error{orderErr, accountErr, itemErr, automationErr, miscErr} {
+	for _, err := range []error{orderErr, accountErr, itemErr, resaleErr, automationErr, miscErr} {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +92,7 @@ func buildTestServices(t *testing.T, provideChat bool) builtServices {
 	coordinator := lifecycle.NewCoordinator()
 	// dependencies 是传给组合根的完整依赖集合。
 	dependencies := Dependencies{
-		OrderDependencies: orderDeps, AccountDependencies: accountDeps, ItemDependencies: itemDeps,
+		OrderDependencies: orderDeps, AccountDependencies: accountDeps, ItemDependencies: itemDeps, ResaleDependencies: resaleDeps,
 		ChatDependencies: chatDeps, AutomationDependencies: automationDeps, TransportApplications: transport,
 		OrderReconciliationRecovery: recovery, Manager: bundle.Manager, Automation: bundle.Automation, OrderDetails: bundle.OrderDetails,
 		Notifier: bundle.Notifier, Chat: bundle.Chat, Logger: logger,

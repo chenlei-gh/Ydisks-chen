@@ -151,8 +151,16 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 	// quote 是仅在商家开启真实改价且模型结构化报价通过校验时返回的执行提案。
 	var quote *AIPriceQuoteProposal
 	if isBargain {
-		// minimumPrice 用于本次流程后续判断的minimumPrice
-		minimumPrice := minimumAllowedPrice(itemPrice, cfg.MaxDiscountPercent, cfg.MaxDiscountAmount, withinBargainLimit)
+		// discountMinimum 是仅按账号折扣上限算出的原始最低价；超过砍价轮次时等于商品标价。
+		discountMinimum := minimumAllowedPrice(itemPrice, cfg.MaxDiscountPercent, cfg.MaxDiscountAmount, withinBargainLimit)
+		// floorPrice 是该上架商品关联采购单冻结的成本底价（元）；没有关联采购单时为 0，底价不生效。
+		floorPrice := 0.0
+		// 商品标价读取失败时保持底价不生效，避免为标价未知的商品开启原本关闭的报价扫描。
+		if itemPrice > 0 {
+			floorPrice = a.costFloorPrice(ctx, m.ItemID)
+		}
+		// minimumPrice 是本轮议价的最终下界，取折扣最低价与成本底价中较大者，保证报价不跌破成本。
+		minimumPrice := math.Max(discountMinimum, floorPrice)
 		// markerUnsafe 表示结构化报价突破最低价或高于商品标价，必须和正文越界同样拦截。
 		markerUnsafe := markerOK && (markerPrice+0.0001 < minimumPrice || markerPrice > itemPrice+0.0001)
 		if // offered、unsafe 用于本次流程后续判断的offered、unsafe
@@ -160,7 +168,7 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 			if markerUnsafe {
 				offered = markerPrice
 			}
-			a.logger.Warn("AI 报价超过折扣边界，使用安全回复", "offered", offered, "minimum", minimumPrice)
+			a.logger.Warn("AI 报价低于允许最低价，使用安全回复", "offered", offered, "minimum", minimumPrice)
 			if minimumPrice >= itemPrice || !withinBargainLimit {
 				reply = "抱歉，当前价格已经是最低价，暂时不能再优惠了。"
 			} else {
@@ -369,6 +377,28 @@ func (a *AIReplierImpl) itemInfo(ctx context.Context, itemID string) (title stri
 		desc = "暂无商品描述"
 	}
 	return
+}
+
+// costFloorPrice 读取当前上架商品关联采购单冻结的成本底价，并换算为元金额。
+// 底价只在存在关联采购单且取值大于零时生效；查不到、读取失败或底价为零时返回 0，
+// 调用方据此保持接入前的折扣边界行为不变。该读取只访问本地采购台账，不发起任何平台请求。
+func (a *AIReplierImpl) costFloorPrice(ctx context.Context, itemID string) float64 {
+	if a.store == nil || a.store.ResalePurchases == nil || a.cookieID == "" || itemID == "" {
+		return 0
+	}
+	// floorCents、err 保存按上架账号与商品标识反查到的冻结底价（单位为分）与读取错误。
+	floorCents, err := a.store.ResalePurchases.FloorByListedItem(ctx, a.cookieID, itemID)
+	if err != nil {
+		// 没有关联采购单是存量商品的常态，不记录告警；其他读取失败需要留痕以便排查。
+		if !errors.Is(err, db.ErrNotFound) {
+			a.logger.Warn("读取转卖成本底价失败，本次议价不收紧下界", "item", itemID, "reason", err)
+		}
+		return 0
+	}
+	if floorCents <= 0 {
+		return 0
+	}
+	return float64(floorCents) / 100
 }
 
 // buildSystemPrompt 构造 system 提示词，并把商品专属资料限制在不可覆盖系统规则的数据区。

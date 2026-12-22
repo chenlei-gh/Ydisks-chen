@@ -110,6 +110,11 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 	if itemErr != nil {
 		return Runtime{}, fmt.Errorf("构造商品基础设施依赖失败: %w", itemErr)
 	}
+	// resaleDependencies、resaleErr 分别是转卖采购台账的仓储适配器及其构造错误。
+	resaleDependencies, resaleErr := adapter.NewResaleDependencies(infrastructure.Store)
+	if resaleErr != nil {
+		return Runtime{}, fmt.Errorf("构造转卖基础设施依赖失败: %w", resaleErr)
+	}
 	// automationDependencies、automationErr 分别是自动化应用服务的仓储适配器及其构造错误。
 	automationDependencies, automationErr := adapter.NewAutomationDependencies(infrastructure.Store)
 	if automationErr != nil {
@@ -180,7 +185,7 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 	})
 	// services、buildErr 分别是完成装配的应用服务集合及其构造错误。
 	services, buildErr := composition.New(composition.Dependencies{
-		OrderDependencies: orderDependencies, AccountDependencies: accountDependencies, ItemDependencies: itemDependencies,
+		OrderDependencies: orderDependencies, AccountDependencies: accountDependencies, ItemDependencies: itemDependencies, ResaleDependencies: resaleDependencies,
 		ChatDependencies: chatDependencies, AutomationDependencies: automationDependencies, TransportApplications: transportApplications,
 		OrderReconciliationRecovery: orderReconciliationRecovery, Manager: runtimeBundle.Manager, Automation: runtimeBundle.Automation, OrderDetails: runtimeBundle.OrderDetails,
 		Notifier: runtimeBundle.Notifier, Chat: runtimeBundle.Chat, ChatApplication: runtimeBundle.ChatApplication, Logger: infrastructure.Logger,

@@ -71,6 +71,7 @@ const canonicalPageEntrypoints = [
   'app/features/logs/pages/RuntimeLogs.tsx',
   'app/features/notifications/pages/Notifications.tsx',
   'app/features/orders/pages/OrderList.tsx',
+  'app/features/resale/pages/ResaleLedger.tsx',
   'app/features/rules/pages/Rules.tsx',
   'app/features/sales/pages/SalesStats.tsx',
   'app/features/session/pages/SessionGate.tsx',

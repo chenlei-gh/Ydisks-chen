@@ -1333,6 +1333,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/purchases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出采购台账 */
+        get: operations["getApiV1ResalePurchases"];
+        put?: never;
+        /** 创建采购单并按成本参数冻结底价 */
+        post: operations["postApiV1ResalePurchases"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询采购单 */
+        get: operations["getApiV1ResalePurchasesBypurchase_id"];
+        /** 覆盖采购单并重算底价 */
+        put: operations["putApiV1ResalePurchasesBypurchase_id"];
+        post?: never;
+        /** 删除采购单 */
+        delete: operations["deleteApiV1ResalePurchasesBypurchase_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/cost-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询成本参数 */
+        get: operations["getApiV1ResaleCostSettings"];
+        /** 保存成本参数 */
+        put: operations["putApiV1ResaleCostSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/publish-batches": {
         parameters: {
             query?: never;
@@ -4055,6 +4110,105 @@ export interface components {
             cookie_ids: string[];
             location?: components["schemas"]["LibraryTemplateLocation"];
             publish_interval_seconds?: number;
+        };
+        ResalePurchase: {
+            /** Format: int64 */
+            id: number;
+            source_item_id: string;
+            source_url: string;
+            title: string;
+            category: string;
+            condition_note: string;
+            accessories: string;
+            /** @description 元，两位小数 */
+            buy_price: string;
+            /** @description 元，两位小数 */
+            buy_shipping: string;
+            /** @description 元，两位小数；0.00 表示沿用成本参数默认值 */
+            sell_shipping: string;
+            /** @description 元，两位小数；0.00 表示沿用成本参数默认值 */
+            target_profit: string;
+            /** @description 元，两位小数；0.00 表示尚未校准 */
+            expected_price: string;
+            /** @description 服务端冻结的最低售价，元，两位小数 */
+            floor_price: string;
+            /** @enum {string} */
+            status: "pending_inspect" | "inspected" | "listed" | "sold" | "returned" | "abandoned";
+            listed_cookie_id: string;
+            listed_item_id: string;
+            /** Format: int64 */
+            bought_at: number;
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
+        ResalePurchaseRequest: {
+            source_item_id: string;
+            source_url: string;
+            title: string;
+            category: string;
+            condition_note: string;
+            accessories: string;
+            /**
+             * @description 元，两位小数
+             * @example 10.00
+             */
+            buy_price: string;
+            /**
+             * @description 元，两位小数
+             * @example 10.00
+             */
+            buy_shipping: string;
+            /**
+             * @description 元，两位小数；空串或 0.00 表示沿用成本参数默认值
+             * @example 10.00
+             */
+            sell_shipping: string;
+            /**
+             * @description 元，两位小数；空串或 0.00 表示沿用成本参数默认值
+             * @example 10.00
+             */
+            target_profit: string;
+            /**
+             * @description 元，两位小数；空串表示尚未校准
+             * @example 10.00
+             */
+            expected_price: string;
+            /** @enum {string} */
+            status: "pending_inspect" | "inspected" | "listed" | "sold" | "returned" | "abandoned";
+            listed_cookie_id: string;
+            listed_item_id: string;
+            /** Format: int64 */
+            bought_at: number;
+        };
+        ResaleCostSettings: {
+            /** @description 万分比，100 表示 1% */
+            platform_fee_bps: number;
+            /** @description 万分比，100 表示 1% */
+            return_loss_bps: number;
+            /** @description 元，两位小数 */
+            default_sell_shipping: string;
+            /** @description 元，两位小数 */
+            default_target_profit: string;
+            /** Format: int64 */
+            updated_at: number;
+        };
+        ResaleCostSettingsRequest: {
+            /** @description 万分比，100 表示 1% */
+            platform_fee_bps: number;
+            /** @description 万分比，100 表示 1% */
+            return_loss_bps: number;
+            /**
+             * @description 元，两位小数
+             * @example 10.00
+             */
+            default_sell_shipping: string;
+            /**
+             * @description 元，两位小数
+             * @example 10.00
+             */
+            default_target_profit: string;
         };
         ErrorResponse: {
             code: string;
@@ -11092,6 +11246,382 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResalePurchases: {
+        parameters: {
+            query?: {
+                status?: "pending_inspect" | "inspected" | "listed" | "sold" | "returned" | "abandoned";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResalePurchase"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResalePurchaseRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResalePurchase"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResalePurchasesBypurchase_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResalePurchase"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ResalePurchasesBypurchase_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResalePurchaseRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResalePurchase"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    deleteApiV1ResalePurchasesBypurchase_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleCostSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleCostSettings"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ResaleCostSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleCostSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleCostSettings"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

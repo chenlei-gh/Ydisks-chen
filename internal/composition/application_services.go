@@ -31,6 +31,7 @@ import (
 	logsapp "xianyu-go/internal/application/logs"
 	notificationsapp "xianyu-go/internal/application/notifications"
 	orderapp "xianyu-go/internal/application/orders"
+	resaleapp "xianyu-go/internal/application/resale"
 	settingsapp "xianyu-go/internal/application/settings"
 	"xianyu-go/internal/automation"
 	"xianyu-go/internal/chat"
@@ -134,6 +135,8 @@ type Services struct {
 	itemGreetings *itemgreetingapp.Service
 	// library 是本地资源库（图片库、商品模板、模板发布预检）应用服务。
 	library *libraryapp.Service
+	// resale 是转卖采购台账、成本参数与底价查询应用服务集合。
+	resale *resaleapp.ServiceSet
 	// keywords 是关键词规则与指定商品回复应用服务。
 	keywords *keywordsapp.Service
 	// settings 是系统、用户和账号 AI 设置应用服务。
@@ -161,6 +164,8 @@ type Dependencies struct {
 	AccountDependencies *adapter.AccountDependencies
 	// ItemDependencies 创建商品同步、发布和批量 worker 用例的适配器。
 	ItemDependencies *adapter.ItemDependencies
+	// ResaleDependencies 创建转卖采购台账与成本参数用例的持久化适配器。
+	ResaleDependencies *adapter.ResaleDependencies
 	// ChatDependencies 创建聊天发送应用服务。
 	ChatDependencies *adapter.ChatDependencies
 	// ChatApplication 是组合根预先装配的消息页面聊天应用服务；生产自动回复与人工消息共用它。
@@ -353,7 +358,9 @@ type TransportPorts struct {
 	DefaultReplies         *defaultreplyapp.Service
 	ItemGreetings          *itemgreetingapp.Service
 	// Library 是本地资源库应用服务。
-	Library  *libraryapp.Service
+	Library *libraryapp.Service
+	// Resale 是转卖采购台账与成本参数应用服务集合。
+	Resale   *resaleapp.ServiceSet
 	Keywords *keywordsapp.Service
 	Settings *settingsapp.Service
 	Admin    *adminapp.Service
@@ -379,13 +386,13 @@ func (services *Services) TransportPorts() TransportPorts {
 		UncertainNotifications: services.uncertainNotifications, NotificationChannels: services.notificationChannels,
 		Analytics: services.analytics, AutomationIssues: services.automationIssues, AutomationAudit: services.automationAudit, AutomationRules: services.automationRules, DeliveryTemplates: services.deliveryTemplates,
 		Cards: services.cards, APICardTester: services.apiCardTester, PublishAutomationRules: services.publishAutomationRules, DefaultReplies: services.defaultReplies, ItemGreetings: services.itemGreetings, Library: services.library,
-		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs,
+		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale,
 	}
 }
 
 // New 由进程组合根装配全部应用服务，并在启动前拒绝半初始化依赖。
 func New(dependencies Dependencies) (*Services, error) {
-	if dependencies.OrderDependencies == nil || dependencies.AccountDependencies == nil || dependencies.ItemDependencies == nil || dependencies.ChatDependencies == nil || dependencies.AutomationDependencies == nil || dependencies.TransportApplications == nil || dependencies.OrderReconciliationRecovery == nil || dependencies.Manager == nil || dependencies.MTopClient == nil || dependencies.LongLoginClient == nil || dependencies.QRLogin == nil || dependencies.UpdateRunningCookie == nil || dependencies.LifecycleContext == nil {
+	if dependencies.OrderDependencies == nil || dependencies.AccountDependencies == nil || dependencies.ItemDependencies == nil || dependencies.ResaleDependencies == nil || dependencies.ChatDependencies == nil || dependencies.AutomationDependencies == nil || dependencies.TransportApplications == nil || dependencies.OrderReconciliationRecovery == nil || dependencies.Manager == nil || dependencies.MTopClient == nil || dependencies.LongLoginClient == nil || dependencies.QRLogin == nil || dependencies.UpdateRunningCookie == nil || dependencies.LifecycleContext == nil {
 		return nil, fmt.Errorf("应用服务组合依赖不完整")
 	}
 	// transportValidationErr 表示组合根预构造的 transport-facing 服务集合是否存在半初始化字段。
@@ -397,117 +404,37 @@ func New(dependencies Dependencies) (*Services, error) {
 	if orderBuildErr != nil {
 		return nil, orderBuildErr
 	}
-	// accountProfile 保存账号资料刷新用例的构造结果。
-	// accountRepository 提供账号登录、资料摘要和删除共用的数据库适配器。
-	accountRepository := dependencies.AccountDependencies.NewAccountLoginRepository()
-	// platformCredentials 将账号凭证读取限制在消费者定义的只读应用端口。
-	platformCredentials, platformCredentialsErr := accountapp.NewPlatformCredentialService(accountRepository)
-	if platformCredentialsErr != nil {
-		return nil, fmt.Errorf("构造平台凭证服务失败: %w", platformCredentialsErr)
-	}
-	// cookieWriterFactory 将明文 Cookie 封装在 adapter 的请求范围实例中，Server 不持有凭证仓储。
-	cookieWriterFactory := func(cookies string) accountapp.CookieWriter {
-		return adapter.NewAccountCookieWriter(accountRepository, platformCredentials, cookies, dependencies.Logger)
-	}
-	// cookieUpdaterFactory 将既有账号的明文 Cookie 封装在 adapter 的请求范围实例中。
-	cookieUpdaterFactory := func(cookies string) accountapp.CookieUpdater {
-		return adapter.NewAccountCookieWriter(accountRepository, platformCredentials, cookies, dependencies.Logger)
+	// accountServices、accountBuildErr 分别是账号域应用服务集合及其构造错误。
+	accountServices, accountBuildErr := buildAccountServices(dependencies)
+	if accountBuildErr != nil {
+		return nil, accountBuildErr
 	}
 	// sessionRecovery 统一适配平台 Session 失效分类、诊断日志和账号运行时恢复。
 	sessionRecovery := dependencies.SessionRecovery
-	// accountProfile 由应用层服务编排平台资料刷新与非敏感摘要持久化。
-	accountProfile, profileErr := accountapp.NewProfileService(accountRepository, adapter.NewAccountProfilePort(accountRepository, dependencies.MTopClient, dependencies.UpdateRunningCookie, sessionRecovery, dependencies.Logger))
-	if profileErr != nil {
-		return nil, fmt.Errorf("构造账号资料服务失败: %w", profileErr)
-	}
-	// accountLongLogin 由适配器承载平台调用、Cookie 快照合并和凭证写回。
-	accountLongLogin, longLoginErr := accountapp.NewLongLoginService(
-		accountRepository,
-		adapter.NewLongLoginAdapter(accountRepository, dependencies.LongLoginClient, dependencies.UpdateRunningCookie, dependencies.Logger),
-	)
-	if longLoginErr != nil {
-		return nil, fmt.Errorf("构造账号长登录服务失败: %w", longLoginErr)
-	}
-	// settingsRuntime 将运行时启停绑定到协调器 Context，避免把请求 Context 错误当成账号实例生命周期。
-	settingsRuntime := accountapp.SettingsRuntime(settingsRuntimeTransport{manager: dependencies.Manager, lifecycleContext: dependencies.LifecycleContext})
-	// accountSettings、accountSettingsErr 保存账号设置应用服务及其装配错误。
-	accountSettings, accountSettingsErr := accountapp.NewSettingsService(dependencies.AccountDependencies.NewAccountSettingsRepository(), settingsRuntime)
-	if accountSettingsErr != nil {
-		return nil, fmt.Errorf("构造账号设置服务失败: %w", accountSettingsErr)
-	}
-	// accountSummaryRepository 保存普通用户与管理员共用的摘要查询适配器。
-	accountSummaryRepository := dependencies.AccountDependencies.NewAccountSummaryRepository()
-	// accountSummaries、accountSummariesErr 保存账号摘要应用服务及其装配错误。
-	accountSummaries, accountSummariesErr := accountapp.NewSummaryService(accountSummaryRepository, accountSummaryRepository)
-	if accountSummariesErr != nil {
-		return nil, fmt.Errorf("构造账号摘要服务失败: %w", accountSummariesErr)
-	}
-	// credentialWake 负责将凭证恢复后的任务唤醒写入收口到适配器。
 	// automationDependencies 提供自动化、默认回复和关键词用例的显式适配器工厂。
 	automationDependencies := dependencies.AutomationDependencies
-	if automationDependencies == nil {
-		return nil, fmt.Errorf("自动化专用依赖未装配")
-	}
-	// credentialWake、credentialWakeErr 保存凭证恢复后的自动化唤醒应用服务及装配错误。
-	credentialWake, credentialWakeErr := automationapp.NewCredentialWakeService(automationDependencies.NewAutomationCredentialWakeRepository())
-	if credentialWakeErr != nil {
-		return nil, fmt.Errorf("构造凭证恢复唤醒服务失败: %w", credentialWakeErr)
-	}
-	// accountRuntime 将 Manager 与凭证恢复后的自动化唤醒收口到账号应用端口。
-	accountRuntime := accountapp.NewRuntimeService(adapter.NewAccountRuntimePort(dependencies.Manager), credentialWake)
-	// loginSuccess 负责登录成功后的资料刷新和启用账号运行时重启，避免 Server 持有业务编排。
-	loginSuccess := accountapp.NewLoginSuccessService(accountRepository, accountProfile, accountRepository, accountRuntime, func(message string, err error) {
-		if dependencies.Logger != nil {
-			dependencies.Logger.Warn(message, "err", err)
-		}
-	})
-	// loginAudit 负责登录方式、账号启用和审计日志写入，生命周期适配器只组合应用端口。
-	loginAudit := accountapp.NewLoginAuditService(dependencies.AccountDependencies.NewAccountLoginAuditRepository())
-	// loginLifecycle 将手动登录与扫码登录的成功后续动作收口到 adapter，不再反向持有 Server。
-	loginLifecycle := adapter.NewAccountLoginLifecycle(loginAudit, loginSuccess, dependencies.Logger)
-	// deleteRuntime 是可选的账号运行时端口；显式保持 nil，避免把 nil *Manager 装入非空接口后触发 panic。
-	var deleteRuntime accountapp.DeleteRuntime
-	if dependencies.Manager != nil {
-		deleteRuntime = dependencies.Manager
-	}
-	// accountDelete 是账号删除用例的构造结果，运行时端口可为空以兼容无 Manager 的测试 Server。
-	accountDelete, deleteErr := accountapp.NewDeleteService(accountRepository, deleteRuntime)
-	if deleteErr != nil {
-		return nil, fmt.Errorf("构造账号删除服务失败: %w", deleteErr)
-	}
 	// batchServices、batchServicesErr 分别是批量发布服务集合及其组合期错误。
 	batchServices, batchServicesErr := buildItemBatchServices(dependencies, sessionRecovery, automationDependencies)
 	if batchServicesErr != nil {
 		return nil, batchServicesErr
 	}
-	// accountLoginCreate 是手动 Cookie 登录应用服务的构造结果。
-	accountLoginCreate, accountLoginCreateErr := accountapp.NewLoginService(loginLifecycle)
-	if accountLoginCreateErr != nil {
-		return nil, fmt.Errorf("构造账号登录创建服务失败: %w", accountLoginCreateErr)
-	}
-	// accountQRLogin 是扫码成功凭证持久化应用服务的构造结果；零值测试 Server 暂不装配数据库端口。
-	var accountQRLogin *accountapp.QRLoginService
-	if dependencies.AccountDependencies != nil {
-		// accountQRLoginErr 保存扫码应用服务装配失败原因。
-		var accountQRLoginErr error
-		accountQRLogin, accountQRLoginErr = accountapp.NewQRLoginService(dependencies.AccountDependencies.NewQRLoginRepository(), loginLifecycle)
-		if accountQRLoginErr != nil {
-			return nil, fmt.Errorf("构造扫码登录服务失败: %w", accountQRLoginErr)
-		}
-	}
-	// qrSessionRegistry 将扫码会话所有权、过期回收和幂等结果放在应用边界内。
-	qrSessionRegistry := accountapp.NewQRLoginSessionRegistry()
 	// catalogServices、libraryService、catalogErr 分别是商品目录服务集合、本地资源库服务及其组合期错误。
 	catalogServices, libraryService, catalogErr := buildCatalogAndLibrary(dependencies, sessionRecovery, batchServices.preview)
 	if catalogErr != nil {
 		return nil, catalogErr
 	}
+	// resaleService、resaleErr 分别是转卖采购台账服务集合及其构造错误。
+	resaleService, resaleErr := buildResaleService(dependencies)
+	if resaleErr != nil {
+		return nil, resaleErr
+	}
 	// services 是完成构造后只读注入 Server 的应用服务集合。
 	services := &Services{
 		library:                     libraryService,
+		resale:                      resaleService,
 		lifecycleContext:            dependencies.LifecycleContext,
 		qrLogin:                     dependencies.QRLogin,
-		platformCredentials:         platformCredentials,
+		platformCredentials:         accountServices.platformCredentials,
 		orders:                      orderServices,
 		orderRefreshJobs:            orderRefreshJobs,
 		orderReconciliationRecovery: dependencies.OrderReconciliationRecovery,
@@ -526,18 +453,18 @@ func New(dependencies Dependencies) (*Services, error) {
 		itemCatalog:            catalogServices.catalog,
 		itemCatalogMutation:    catalogServices.mutation,
 		itemAISettings:         catalogServices.aiSettings,
-		accountLogin:           &accountLoginService{cookieWriterFactory: cookieWriterFactory, cookieUpdaterFactory: cookieUpdaterFactory, sessionPort: accountRepository, createApplication: accountLoginCreate, qrApplication: accountQRLogin, qrSessions: qrSessionRegistry},
+		accountLogin:           accountServices.accountLogin,
 		authentication:         nil,
-		loginAudit:             loginAudit,
+		loginAudit:             accountServices.loginAudit,
 		passwordLogin:          accountapp.NewPasswordLoginService(),
-		accountDelete:          accountDelete,
-		accountProfile:         accountProfile,
-		accountLongLogin:       accountLongLogin,
-		accountSettings:        accountSettings,
-		accountRuntime:         accountRuntime,
-		accountSummaries:       accountSummaries,
+		accountDelete:          accountServices.accountDelete,
+		accountProfile:         accountServices.accountProfile,
+		accountLongLogin:       accountServices.accountLongLogin,
+		accountSettings:        accountServices.accountSettings,
+		accountRuntime:         accountServices.accountRuntime,
+		accountSummaries:       accountServices.accountSummaries,
 		accountTasks:           dependencies.TransportApplications.AccountTasks,
-		credentialWake:         credentialWake,
+		credentialWake:         accountServices.credentialWake,
 		chat:                   buildChatApplication(dependencies),
 		uncertainNotifications: dependencies.TransportApplications.UncertainNotifications,
 		notificationChannels:   dependencies.TransportApplications.NotificationChannels,

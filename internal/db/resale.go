@@ -1,0 +1,260 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
+
+// ResalePurchase 对应 resale_purchases，记录使用者自己付款买入的每一件货。
+// 金额列一律以「分」为单位的整数保存；本层不做任何算术，只原样读写。
+type ResalePurchase struct {
+	// ID 是采购单主键，新建前为 0。
+	ID int64
+	// UserID 是采购单所属用户；买入是人工行为，因此按用户归属而不是按账号归属。
+	UserID int64
+	// SourceItemID 是原卖家商品标识，闲鱼商品 ID 可能为空串表示无法获取。
+	SourceItemID string
+	// SourceURL 是原商品链接，仅作为人工核对依据，不参与任何自动化流程。
+	SourceURL string
+	// Title 是买入时记录的商品标题。
+	Title string
+	// Category 是类目文本，供后续按类目统计毛利使用。
+	Category string
+	// ConditionNote 是成色备注，例如「屏幕无划痕，电池健康度 87%」。
+	ConditionNote string
+	// Accessories 是配件清单文本，例如「原装充电器、包装盒」。
+	Accessories string
+	// BuyPriceCents 是买入价，单位为分，不含运费。
+	BuyPriceCents int64
+	// BuyShippingCents 是买入运费，单位为分。
+	BuyShippingCents int64
+	// SellShippingCents 是卖出运费，单位为分；0 表示沿用成本参数里的默认值。
+	SellShippingCents int64
+	// TargetProfitCents 是目标毛利，单位为分；0 表示沿用成本参数里的默认值。
+	TargetProfitCents int64
+	// ExpectedPriceCents 是预期售价，单位为分；0 表示尚未校准。
+	ExpectedPriceCents int64
+	// FloorPriceCents 是入库时按底价公式算好并冻结的最低售价，单位为分；议价不得跌破它。
+	FloorPriceCents int64
+	// Status 是采购单状态，取值见 resalePurchaseStatuses。
+	Status string
+	// ListedCookieID 是上架账号标识，未上架时为空串。
+	ListedCookieID string
+	// ListedItemID 是上架后的平台商品标识，未上架时为空串；AI 议价靠它反查底价。
+	ListedItemID string
+	// BoughtAtUnix 是买入时间（Unix 秒），0 表示未填写。
+	BoughtAtUnix int64
+	// CreatedAtUnix 是记录创建时间（Unix 秒）。
+	CreatedAtUnix int64
+	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
+	UpdatedAtUnix int64
+}
+
+// ResaleCostSettings 对应 resale_cost_settings，每个用户一行。
+// 比例列以「万分比」整数保存，避免浮点入库漂移。
+type ResaleCostSettings struct {
+	// UserID 是参数所属用户，同时是主键。
+	UserID int64
+	// PlatformFeeBps 是平台服务费率，单位为万分比（100 表示 1%）。
+	PlatformFeeBps int
+	// ReturnLossBps 是退货损耗率，单位为万分比（100 表示 1%）。
+	ReturnLossBps int
+	// DefaultSellShippingCents 是默认卖出运费，单位为分。
+	DefaultSellShippingCents int64
+	// DefaultTargetProfitCents 是默认目标毛利，单位为分。
+	DefaultTargetProfitCents int64
+	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
+	UpdatedAtUnix int64
+}
+
+// ResalePurchases 是采购台账的数据库访问入口。
+type ResalePurchases struct {
+	// DB 是共享数据库连接池。
+	DB *sql.DB
+	// Dialect 是当前数据库方言，用于获取自增主键。
+	Dialect Dialect
+}
+
+// resalePurchaseColumns 是读取采购单时统一使用的列清单。
+const resalePurchaseColumns = `id,user_id,source_item_id,source_url,title,category,condition_note,accessories,` +
+	`buy_price_cents,buy_shipping_cents,sell_shipping_cents,target_profit_cents,expected_price_cents,floor_price_cents,` +
+	`status,listed_cookie_id,listed_item_id,bought_at_unix,created_at_unix,updated_at_unix`
+
+// scanResalePurchase 把一行查询结果读入采购单模型。
+func scanResalePurchase(scanner interface{ Scan(...any) error }) (ResalePurchase, error) {
+	// purchase 保存当前扫描出的采购单。
+	var purchase ResalePurchase
+	// err 保存扫描错误。
+	err := scanner.Scan(&purchase.ID, &purchase.UserID, &purchase.SourceItemID, &purchase.SourceURL, &purchase.Title,
+		&purchase.Category, &purchase.ConditionNote, &purchase.Accessories,
+		&purchase.BuyPriceCents, &purchase.BuyShippingCents, &purchase.SellShippingCents, &purchase.TargetProfitCents,
+		&purchase.ExpectedPriceCents, &purchase.FloorPriceCents,
+		&purchase.Status, &purchase.ListedCookieID, &purchase.ListedItemID,
+		&purchase.BoughtAtUnix, &purchase.CreatedAtUnix, &purchase.UpdatedAtUnix)
+	return purchase, err
+}
+
+// List 返回用户名下的采购单；status 非空时只返回该状态，按买入时间倒序。
+func (r *ResalePurchases) List(ctx context.Context, userID int64, status string) ([]ResalePurchase, error) {
+	// query 是按状态可选过滤的列表查询；参数按追加顺序绑定。
+	query := `SELECT ` + resalePurchaseColumns + ` FROM resale_purchases WHERE user_id=?`
+	// args 保存按顺序绑定的查询参数。
+	args := []any{userID}
+	if status != "" {
+		query += ` AND status=?`
+		args = append(args, status)
+	}
+	query += ` ORDER BY bought_at_unix DESC, id DESC`
+	// rows、err 保存列表查询结果。
+	rows, err := r.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	// purchases 保存读取到的采购单。
+	purchases := []ResalePurchase{}
+	for rows.Next() {
+		// purchase、scanErr 保存当前行及其扫描错误。
+		purchase, scanErr := scanResalePurchase(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		purchases = append(purchases, purchase)
+	}
+	return purchases, rows.Err()
+}
+
+// Get 按用户隔离读取单条采购单；不存在或不属于该用户时返回 ErrNotFound。
+func (r *ResalePurchases) Get(ctx context.Context, userID, id int64) (*ResalePurchase, error) {
+	// purchase、err 保存查询结果。
+	purchase, err := scanResalePurchase(r.DB.QueryRowContext(ctx,
+		`SELECT `+resalePurchaseColumns+` FROM resale_purchases WHERE id=? AND user_id=?`, id, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &purchase, nil
+}
+
+// Create 写入新采购单并返回主键；写入前由调用方完成校验与底价冻结。
+func (r *ResalePurchases) Create(ctx context.Context, purchase ResalePurchase) (int64, error) {
+	// id、err 保存新记录主键及写入错误。
+	id, err := insertReturningID(ctx, r.DB, r.Dialect,
+		`INSERT INTO resale_purchases (user_id, source_item_id, source_url, title, category, condition_note, accessories,
+		 buy_price_cents, buy_shipping_cents, sell_shipping_cents, target_profit_cents, expected_price_cents, floor_price_cents,
+		 status, listed_cookie_id, listed_item_id, bought_at_unix, created_at_unix, updated_at_unix)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		purchase.UserID, purchase.SourceItemID, purchase.SourceURL, purchase.Title, purchase.Category,
+		purchase.ConditionNote, purchase.Accessories,
+		purchase.BuyPriceCents, purchase.BuyShippingCents, purchase.SellShippingCents, purchase.TargetProfitCents,
+		purchase.ExpectedPriceCents, purchase.FloorPriceCents,
+		purchase.Status, purchase.ListedCookieID, purchase.ListedItemID,
+		purchase.BoughtAtUnix, purchase.CreatedAtUnix, purchase.UpdatedAtUnix)
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// Update 覆盖用户名下的采购单；记录不存在或不属于该用户时返回 ErrNotFound。
+func (r *ResalePurchases) Update(ctx context.Context, purchase ResalePurchase) error {
+	// res、err 保存更新结果。
+	res, err := r.DB.ExecContext(ctx,
+		`UPDATE resale_purchases SET source_item_id=?, source_url=?, title=?, category=?, condition_note=?, accessories=?,
+		 buy_price_cents=?, buy_shipping_cents=?, sell_shipping_cents=?, target_profit_cents=?, expected_price_cents=?, floor_price_cents=?,
+		 status=?, listed_cookie_id=?, listed_item_id=?, bought_at_unix=?, updated_at_unix=?
+		 WHERE id=? AND user_id=?`,
+		purchase.SourceItemID, purchase.SourceURL, purchase.Title, purchase.Category, purchase.ConditionNote, purchase.Accessories,
+		purchase.BuyPriceCents, purchase.BuyShippingCents, purchase.SellShippingCents, purchase.TargetProfitCents,
+		purchase.ExpectedPriceCents, purchase.FloorPriceCents,
+		purchase.Status, purchase.ListedCookieID, purchase.ListedItemID, purchase.BoughtAtUnix, purchase.UpdatedAtUnix,
+		purchase.ID, purchase.UserID)
+	if err != nil {
+		return err
+	}
+	// affected 保存受影响行数，用于识别不存在或不属于该用户的记录。
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Delete 删除用户名下的采购单；记录不存在或不属于该用户时返回 ErrNotFound。
+func (r *ResalePurchases) Delete(ctx context.Context, userID, id int64) error {
+	// res、err 保存删除结果。
+	res, err := r.DB.ExecContext(ctx, `DELETE FROM resale_purchases WHERE id=? AND user_id=?`, id, userID)
+	if err != nil {
+		return err
+	}
+	// affected 保存受影响行数，用于识别不存在或不属于该用户的记录。
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// FloorByListedItem 按上架账号与平台商品标识读取冻结底价，供 AI 议价守住成本下限。
+// 未找到对应采购单时返回 ErrNotFound，调用方据此保持原有折扣边界行为不变。
+func (r *ResalePurchases) FloorByListedItem(ctx context.Context, cookieID, itemID string) (int64, error) {
+	// floorCents 保存查询到的冻结底价，单位为分。
+	var floorCents int64
+	// err 保存查询错误。
+	err := r.DB.QueryRowContext(ctx,
+		`SELECT floor_price_cents FROM resale_purchases WHERE listed_cookie_id=? AND listed_item_id=? ORDER BY id DESC LIMIT 1`,
+		cookieID, itemID).Scan(&floorCents)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	return floorCents, nil
+}
+
+// ResaleCostSettingsStore 是成本参数的数据库访问入口。
+type ResaleCostSettingsStore struct {
+	// DB 是共享数据库连接池。
+	DB *sql.DB
+	// Dialect 是当前数据库方言，用于生成 UPSERT 子句。
+	Dialect Dialect
+}
+
+// Get 读取用户成本参数；用户尚未保存过参数时返回 ErrNotFound，由应用层回落到零值默认。
+func (s *ResaleCostSettingsStore) Get(ctx context.Context, userID int64) (*ResaleCostSettings, error) {
+	// settings 保存查询结果。
+	var settings ResaleCostSettings
+	// err 保存查询错误。
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT user_id, platform_fee_bps, return_loss_bps, default_sell_shipping_cents, default_target_profit_cents, updated_at_unix
+		 FROM resale_cost_settings WHERE user_id=?`, userID).Scan(
+		&settings.UserID, &settings.PlatformFeeBps, &settings.ReturnLossBps,
+		&settings.DefaultSellShippingCents, &settings.DefaultTargetProfitCents, &settings.UpdatedAtUnix)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &settings, nil
+}
+
+// Upsert 按用户写入或覆盖成本参数；费率之和的合法性由应用层在调用前校验。
+func (s *ResaleCostSettingsStore) Upsert(ctx context.Context, settings ResaleCostSettings) error {
+	// err 保存写入错误。
+	_, err := s.DB.ExecContext(ctx,
+		`INSERT INTO resale_cost_settings
+		 (user_id, platform_fee_bps, return_loss_bps, default_sell_shipping_cents, default_target_profit_cents, updated_at_unix)
+		 VALUES (?,?,?,?,?,?)`+dialectUpsert(s.Dialect, []string{"user_id"}, map[string]string{
+			"platform_fee_bps":            "EXCLUDED.platform_fee_bps",
+			"return_loss_bps":             "EXCLUDED.return_loss_bps",
+			"default_sell_shipping_cents": "EXCLUDED.default_sell_shipping_cents",
+			"default_target_profit_cents": "EXCLUDED.default_target_profit_cents",
+			"updated_at_unix":             "EXCLUDED.updated_at_unix",
+		}),
+		settings.UserID, settings.PlatformFeeBps, settings.ReturnLossBps,
+		settings.DefaultSellShippingCents, settings.DefaultTargetProfitCents, settings.UpdatedAtUnix)
+	return err
+}

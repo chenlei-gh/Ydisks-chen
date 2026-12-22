@@ -48,10 +48,14 @@ type Store struct {
 	PublishBatches *ItemPublishBatches
 	// SinglePublishOperations 保存单商品发布的远端请求检查点，未知结果不得自动重发。
 	SinglePublishOperations *SinglePublishOperations
-	Tokens                  *AccountTokens
-	Renewal                 *RenewalStore
-	LoginLogs               *AccountLoginLogs
-	RiskLogs                *RiskControlLogs
+	// ResalePurchases 保存转卖工作台的采购台账，含冻结的成本底价。
+	ResalePurchases *ResalePurchases
+	// ResaleCosts 保存转卖工作台的成本参数（平台费率、退货损耗、默认运费与毛利）。
+	ResaleCosts *ResaleCostSettingsStore
+	Tokens      *AccountTokens
+	Renewal     *RenewalStore
+	LoginLogs   *AccountLoginLogs
+	RiskLogs    *RiskControlLogs
 	// SecurityAudit 保存敏感配置访问审计记录。
 	SecurityAudit *SecurityAuditLogs
 	Chats         *ChatStore
@@ -118,6 +122,8 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		WSMessages:              &WSMessageStore{DB: db},
 		PublishBatches:          &ItemPublishBatches{DB: db},
 		SinglePublishOperations: &SinglePublishOperations{DB: db},
+		ResalePurchases:         &ResalePurchases{DB: db, Dialect: dialect},
+		ResaleCosts:             &ResaleCostSettingsStore{DB: db, Dialect: dialect},
 		Tokens:                  &AccountTokens{DB: db, Dialect: dialect, codec: codec},
 		Renewal:                 &RenewalStore{DB: db, Dialect: dialect},
 		LoginLogs:               &AccountLoginLogs{DB: db},
