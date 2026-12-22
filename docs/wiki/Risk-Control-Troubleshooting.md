@@ -2,7 +2,9 @@
 
 [中文](风控处理.zh-CN) | English
 
-If an account card shows the "verification required" (需要验证) badge with "Xianyu requires security verification; re-scanning does not help — after passing risk control on the Xianyu web version, copy the Cookie from the token request and paste it into the account settings" (the on-card text is in Chinese: 闲鱼要求安全验证；重新扫码无效，请在网页版闲鱼通过风控后，复制 token 请求中的 Cookie 粘贴到账号设置), or "API renewal updated the credential, reconnecting…", or order sync fails with `PERMISSION_EXCEPTION::无权限访问`, it is almost always the same thing: **Xianyu has flagged that account's login credential (the Cookie) as risky.**
+If an account card shows the "verification required" (需要验证) badge with "Xianyu requires security verification; re-scanning does not help — after passing risk control on the Xianyu web version, copy the Cookie from the token request and paste it into the account settings" (the on-card text is in Chinese: 闲鱼要求安全验证；重新扫码无效，请在网页版闲鱼通过风控后，复制 token 请求中的 Cookie 粘贴到账号设置), or "API renewal updated the credential, reconnecting…", it is almost always the same thing: **Xianyu has flagged that account's login credential (the Cookie) as risky.**
+
+`PERMISSION_EXCEPTION::无权限访问` during order sync is not automatically risk control. A personal account that has not opened a Yu Xiaopu (fish shop) gets the same error from the seller-workbench order API. Other MTOP calls succeeding in the same minute does not prove that the order API is allowed. Treat that case as described under "Order sync shows PERMISSION_EXCEPTION"; do not re-scan as if the Cookie were risk-flagged.
 
 That is the platform's decision, not a bug. The program cannot do face or slider verification for you. What you can do is pass the verification in a browser yourself, then hand the program the Cookie that has passed.
 
@@ -51,7 +53,11 @@ Wait a moment; when the account turns online it is recovered.
 
 ## Order sync shows PERMISSION_EXCEPTION
 
-It means the order-detail interface of this Cookie is flagged. On the web version go to "My Xianyu", open any product or order and pass any verification it shows. Then copy the Cookie again as above, paste it back into the account and re-run the sync. Upgrading to a recent version is also recommended.
+Split this into "no fish shop" and "credential risk control". They are not the same failure.
+
+**Personal account without a Yu Xiaopu:** `mtop.taobao.idle.trade.merchant.sold.get` returns `PERMISSION_EXCEPTION::无权限访问`. That is not risk control, and replacing the Cookie or scanning again does not grant the seller-workbench API. The program falls back to the personal sold-order API and syncs only the latest page (at most 10 orders). That page is not a complete history snapshot, so local older orders are not deleted. Opening a Yu Xiaopu is required to pull the full history.
+
+**Credential risk control:** `RGV587` or `FAIL_SYS_USER_VALIDATE` means the login credential itself is flagged. That path does not fall back to the personal sold-order API. Pass verification on the Xianyu web version, then paste the verified Cookie as described above. Do not treat risk control as a missing fish shop, and do not keep retrying the sync.
 
 ## How to avoid it
 

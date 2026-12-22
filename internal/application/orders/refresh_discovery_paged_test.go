@@ -31,12 +31,14 @@ type pagedRuntime struct {
 	failAfter error
 	// betweenPages 在每页提交成功后被调用，index 为刚提交页的下标，用于模拟页间的外部变化。
 	betweenPages func(index int)
+	// partialSnapshot 为真时表示本次只拿到不完整快照，订单可落库，但禁止按缺失订单软删本地历史。
+	partialSnapshot bool
 }
 
 // FetchSoldOrdersPaged 按脚本逐页调用 handler；handler 报错立即终止。
 func (r *pagedRuntime) FetchSoldOrdersPaged(ctx context.Context, _ *PlatformRuntimeData, handler RefreshSoldPageHandler) (RefreshSoldFetchResult, error) {
-	// final 与真实运行时一致，携带最后一页的累计 Cookie 状态。
-	final := RefreshSoldFetchResult{}
+	// final 与真实运行时一致，从开始就标记本次是否只是不完整快照，并携带最后一页的累计 Cookie 状态。
+	final := RefreshSoldFetchResult{PartialSnapshot: r.partialSnapshot}
 	// index、page 是当前提交的页下标和内容。
 	for index, page := range r.pages {
 		final.CookieUpdate = page.CookieUpdate
@@ -128,6 +130,22 @@ func TestPagedDiscoveryCancellationKeepsPriorPages(t *testing.T) {
 	discovered, _, _, err := service.discoverAccount(ctx, 7, "cookie-1")
 	if !errors.Is(err, context.Canceled) || discovered != 1 || repository.deleteCalls != 0 || repository.orders["o2"] != nil {
 		t.Fatalf("取消应保留第一页并跳过清理: discovered=%d err=%v deletes=%d orders=%v", discovered, err, repository.deleteCalls, repository.orders)
+	}
+}
+
+// TestPagedDiscoveryPartialSnapshotKeepsOrdersButSkipsMissingCleanup 验证个人号通用接口的不完整快照会落库，但不会按缺失订单软删本地历史。
+func TestPagedDiscoveryPartialSnapshotKeepsOrdersButSkipsMissingCleanup(t *testing.T) {
+	// service、repository、runtime 是被测刷新服务、记录清理次数的仓储，以及只返回一页的脚本化运行时。
+	service, repository, runtime := newPagedFixture(pageOf("recent-order"))
+	runtime.partialSnapshot = true
+	repository.soldDeleteCount = 9
+	// result、err 保存不完整快照的刷新结果；账号级成功时 err 必须为空。
+	result, err := service.Refresh(context.Background(), 7, "cookie-1", "")
+	if err != nil || result.PartialFailure || result.Summary.Discovered != 1 || result.Summary.SoftDeleted != 0 {
+		t.Fatalf("不完整快照应落库且不报告清理: result=%+v err=%v", result, err)
+	}
+	if repository.deleteCalls != 0 || repository.orders["recent-order"] == nil {
+		t.Fatalf("不完整快照禁止缺失清理: deletes=%d orders=%v", repository.deleteCalls, repository.orders)
 	}
 }
 

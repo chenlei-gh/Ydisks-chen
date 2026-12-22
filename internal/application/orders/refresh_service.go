@@ -75,6 +75,9 @@ type RefreshSoldFetchResult struct {
 	Orders []RefreshSoldOrder
 	// CookieUpdate 是请求期间观察到的 Cookie 会话变化。
 	CookieUpdate RefreshCookieUpdate
+	// PartialSnapshot 表示本次读到的订单不是平台完整快照。
+	// 个人号无卖家工作台权限、只能回退通用已售接口第一页时为真；此时禁止按缺失订单软删除本地记录。
+	PartialSnapshot bool
 }
 
 // RefreshCookieUpdate 描述平台请求观察到的 Cookie Jar 更新。
@@ -521,9 +524,9 @@ func (s *RefreshService) discoverAccount(ctx context.Context, userID int64, cook
 		}
 		return state.discovered, state.updated, result, discoveryErr
 	}
-	// writeErr 保存已隔离归属冲突；存在冲突时不得清理缺失订单。
+	// writeErr 保存已隔离归属冲突；存在冲突或只拿到不完整快照时不得清理缺失订单。
 	writeErr := state.blockedErr
-	if writeErr == nil {
+	if writeErr == nil && !fetchResult.PartialSnapshot {
 		// deleted、deleteErr 保存完整快照成功处理后的缺失清理结果，有冲突或写入失败时不清理。
 		deleted, deleteErr := s.repository.SoftDeleteMissingOrders(ctx, cookieID, state.activeIDs)
 		result.SoftDeleted = deleted

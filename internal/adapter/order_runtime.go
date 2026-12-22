@@ -347,6 +347,36 @@ func (r *OrderRuntime) fetchSoldOrders(ctx context.Context, detail *orderapp.Pla
 		}
 		// page、callErr 保存当前订单列表页及错误。
 		page, callErr := fetcher.FetchSoldOrdersPage(requestCtx, detail.Value, pageNumber, 30)
+		// partialSnapshot 表示本次只拿到个人号通用接口的第 1 页，不是卖家工作台完整快照。
+		partialSnapshot := false
+		if callErr != nil && pageNumber == 1 && mtop.IsMerchantPermissionDeniedErr(callErr) {
+			// fallbackFetcher、fallbackAvailable 表示当前客户端能否改走通用已售接口；不能时保留原来的无权限错误。
+			_, fallbackAvailable := client.(mtop.StandardSoldOrderFetcher)
+			if !fallbackAvailable {
+				return orderapp.RefreshSoldFetchResult{Orders: orders, CookieUpdate: orderCookieUpdate(detail, session)}, callErr
+			}
+			// standardSellerID、standardIdentityErr 在发出回退请求前按通用接口的 Cookie 作用域确认身份。
+			standardSellerID, standardIdentityErr := soldOrderSellerIDForEndpoint(standardSoldOrdersEndpoint(client), detail.Value, session)
+			if standardIdentityErr != nil {
+				return orderapp.RefreshSoldFetchResult{Orders: orders, CookieUpdate: orderCookieUpdate(detail, session)}, standardIdentityErr
+			}
+			if sellerID != "" && standardSellerID != "" && sellerID != standardSellerID {
+				return orderapp.RefreshSoldFetchResult{Orders: orders, CookieUpdate: orderCookieUpdate(detail, session)}, errors.New("订单列表分页请求身份发生变化")
+			}
+			// fallbackPage、fallbackErr、handled 保存通用已售接口第 1 页、其错误，以及回退是否已实际发出。
+			fallbackPage, fallbackErr, handled := fetchStandardSoldOrdersFallback(requestCtx, client, detail.Value)
+			if !handled {
+				return orderapp.RefreshSoldFetchResult{Orders: orders, CookieUpdate: orderCookieUpdate(detail, session)}, callErr
+			}
+			if fallbackErr != nil {
+				return orderapp.RefreshSoldFetchResult{Orders: orders, CookieUpdate: orderCookieUpdate(detail, session)}, fallbackErr
+			}
+			sellerID = standardSellerID
+			identityComplete = standardSellerID != ""
+			page = fallbackPage
+			partialSnapshot = true
+			callErr = nil
+		}
 		if callErr != nil {
 			return orderapp.RefreshSoldFetchResult{Orders: orders, CookieUpdate: orderCookieUpdate(detail, session)}, callErr
 		}
@@ -373,13 +403,14 @@ func (r *OrderRuntime) fetchSoldOrders(ctx context.Context, detail *orderapp.Pla
 		if onPage != nil {
 			// handlerErr 是调用方提交本页的错误；非空时终止后续分页，已提交页由调用方保留。
 			if handlerErr := onPage(ctx, orderapp.RefreshSoldPage{SellerID: pageSellerID, Orders: pageOrders, CookieUpdate: orderCookieUpdate(detail, session)}); handlerErr != nil {
-				return orderapp.RefreshSoldFetchResult{SellerID: pageSellerID, CookieUpdate: orderCookieUpdate(detail, session)}, handlerErr
+				return orderapp.RefreshSoldFetchResult{SellerID: pageSellerID, CookieUpdate: orderCookieUpdate(detail, session), PartialSnapshot: partialSnapshot}, handlerErr
 			}
 		} else {
 			orders = append(orders, pageOrders...)
 		}
-		if !page.NextPage {
-			return orderapp.RefreshSoldFetchResult{SellerID: pageSellerID, Orders: orders, CookieUpdate: orderCookieUpdate(detail, session)}, nil
+		// 个人号回退只保留通用接口第 1 页，即使平台仍报告有下一页也不继续请求，并标成不完整快照。
+		if partialSnapshot || !page.NextPage {
+			return orderapp.RefreshSoldFetchResult{SellerID: pageSellerID, Orders: orders, CookieUpdate: orderCookieUpdate(detail, session), PartialSnapshot: partialSnapshot}, nil
 		}
 	}
 	return orderapp.RefreshSoldFetchResult{Orders: orders, CookieUpdate: orderCookieUpdate(detail, session)}, fmt.Errorf("订单列表达到 %d 页上限但 nextPage 为真，分页不完整", orderRuntimeMaxSoldOrderPages)
@@ -396,12 +427,43 @@ func (r *OrderRuntime) RefreshChatConversations(ctx context.Context, cookieID st
 // soldOrderRequestSellerID 从 client 本次已售请求对应的 session 读取非敏感 unb，fallback 仅用于检查旧扁平凭证冲突。
 // 完整 Jar 必须按实际端点筛选，不能以 State 的 /im 视图或 fallback 冒充实际请求身份；错误不含 UID 或凭证。
 func soldOrderRequestSellerID(client mtop.Client, fallback string, session *mtop.CookieSession) (string, error) {
-	// endpoint 与标准已售客户端采用相同默认值，替身遵循同一平台请求契约。
+	// endpoint 与卖家工作台已售客户端采用相同默认值，替身遵循同一平台请求契约。
 	endpoint := mtop.SoldOrdersAPI
 	// configured、ok 识别实际客户端的可配置端点，确保本地或代理地址使用自身 Cookie 作用域。
 	if configured, ok := client.(*mtop.ClientImpl); ok && configured != nil && configured.SoldOrdersURL != "" {
 		endpoint = configured.SoldOrdersURL
 	}
+	return soldOrderSellerIDForEndpoint(endpoint, fallback, session)
+}
+
+// fetchStandardSoldOrdersFallback 在卖家工作台明确无权限时，用 client 请求通用已售接口的第 1 页。
+// ctx 带有本次同步的 Cookie 会话和取消信号；cookies 是仅用于请求的兼容凭证。
+// 客户端不实现回退能力时 handled 为 false，调用方必须原样返回卖家工作台错误；已实现时只请求 10 条，不继续翻页。
+func fetchStandardSoldOrdersFallback(ctx context.Context, client mtop.Client, cookies string) (*mtop.SoldOrdersPage, error, bool) {
+	// fetcher、available 保存通用已售接口实现及其是否可用；测试替身未实现该能力时不得误回退。
+	fetcher, available := client.(mtop.StandardSoldOrderFetcher)
+	if !available {
+		return nil, nil, false
+	}
+	// page、err 保存通用接口第 1 页及错误；页大小固定为平台的 10 条。
+	page, err := fetcher.FetchStandardSoldOrdersPage(ctx, cookies, 1, 10)
+	return page, err, true
+}
+
+// standardSoldOrdersEndpoint 返回 client 实际使用的通用已售端点，供 Cookie 作用域与请求保持一致。
+func standardSoldOrdersEndpoint(client mtop.Client) string {
+	// endpoint 默认是官方通用已售地址；本地测试覆盖地址优先。
+	endpoint := mtop.SoldOrdersStandardAPI
+	// configured、ok 识别可覆盖端点的真实客户端，替身不改变默认作用域。
+	if configured, ok := client.(*mtop.ClientImpl); ok && configured != nil && configured.SoldOrdersStandardURL != "" {
+		endpoint = configured.SoldOrdersStandardURL
+	}
+	return endpoint
+}
+
+// soldOrderSellerIDForEndpoint 按 endpoint 的 Cookie 作用域从 session 读取非敏感 unb，fallback 只用于发现扁平凭证冲突。
+// 错误不含 UID 或凭证；调用方必须传入本次实际请求地址。
+func soldOrderSellerIDForEndpoint(endpoint, fallback string, session *mtop.CookieSession) (string, error) {
 	// requestCookies、snapshot 保存会话平面值及完整 Jar；凭证只在当前函数内用于身份提取，禁止输出。
 	requestCookies, snapshot, _ := session.State()
 	if snapshot != nil {
