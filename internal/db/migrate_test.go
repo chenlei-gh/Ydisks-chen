@@ -200,8 +200,8 @@ func TestMigrate_ExistingAutomationRunsReceiveEmptyDeliveryProof(t *testing.T) {
 	}
 	// finalVersion、versionErr 验证升级已包含当前全部迁移，不能仅证明旧 delivery_proof 列存在。
 	finalVersion, versionErr := goose.GetDBVersion(rawDB)
-	if versionErr != nil || finalVersion != 65 {
-		t.Fatalf("final migration version=%d err=%v", finalVersion, versionErr)
+	if versionErr != nil || finalVersion != latestMigrationVersion(t, DialectSQLite) {
+		t.Fatalf("final migration version=%d want=%d err=%v", finalVersion, latestMigrationVersion(t, DialectSQLite), versionErr)
 	}
 	if !tableExists(t, rawDB, "order_ownership_repairs") {
 		t.Fatal("升级后必须创建订单归属修正审计表")
@@ -292,13 +292,15 @@ func TestMigrate_UpgradesDatabaseWithMainChatVersions(t *testing.T) {
 	if !columnExists(t, rawDB, "automation_rule_actions", "delivery_template_id") {
 		t.Fatal("automation_rule_actions should reference delivery templates")
 	}
-	// finalVersion、versionErr 验证迁移账本已推进到当前最新的 00065，或记录读取失败。
+	// finalVersion、versionErr 验证迁移账本已推进到当前最新版本，或记录读取失败。
 	finalVersion, versionErr := goose.GetDBVersion(rawDB)
 	if versionErr != nil {
 		t.Fatalf("read final migration version: %v", versionErr)
 	}
-	if finalVersion != 65 {
-		t.Fatalf("final migration version=%d, want 65", finalVersion)
+	// wantVersion 是当前嵌入迁移目录中的最大编号；断言跟随目录动态推进，避免每加一条迁移就改一遍数字。
+	wantVersion := latestMigrationVersion(t, DialectSQLite)
+	if finalVersion != wantVersion {
+		t.Fatalf("final migration version=%d, want %d", finalVersion, wantVersion)
 	}
 	if !columnExists(t, rawDB, "keywords", "keyword_expressions") || !columnExists(t, rawDB, "keywords", "match_type") {
 		t.Fatal("keywords should include expression collection and match type columns")
@@ -449,10 +451,10 @@ func TestLatestMigrationsDownUpSQLite(t *testing.T) {
 			t.Fatalf("column missing after re-up: %s.%s", c.table, c.col)
 		}
 	}
-	// finalVersion、versionErr 验证完整回滚后重新升级仍到达最新迁移 00065（转卖台账迁移）。
+	// finalVersion、versionErr 验证完整回滚后重新升级仍到达当前最新迁移版本。
 	finalVersion, versionErr := goose.GetDBVersion(d)
-	if versionErr != nil || finalVersion != 65 {
-		t.Fatalf("final migration version=%d err=%v", finalVersion, versionErr)
+	if versionErr != nil || finalVersion != latestMigrationVersion(t, DialectSQLite) {
+		t.Fatalf("final migration version=%d want=%d err=%v", finalVersion, latestMigrationVersion(t, DialectSQLite), versionErr)
 	}
 	// val 用于本次流程后续判断的val
 	var val string

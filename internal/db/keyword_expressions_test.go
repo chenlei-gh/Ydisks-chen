@@ -270,10 +270,13 @@ func TestMultiDBKeywordExpressionsMigration(t *testing.T) {
 				t.Fatalf("set goose dialect: %v", dialectErr)
 			}
 			goose.SetBaseFS(migrationsFS)
+			// latest 是当前方言嵌入迁移目录中的最大编号；初始版本与回退后的重升级目标都以它为准，
+			// 避免每新增一条迁移就要改一遍本测试里的硬编码版本号。
+			latest := latestMigrationVersion(t, target.dialect)
 			// version、versionErr 保存回退前的迁移版本及读取错误。
 			version, versionErr := goose.GetDBVersion(target.store.DB)
-			if versionErr != nil || version != 65 {
-				t.Fatalf("initial migration version=%d err=%v", version, versionErr)
+			if versionErr != nil || version != latest {
+				t.Fatalf("initial migration version=%d want=%d err=%v", version, latest, versionErr)
 			}
 			// downErr 保存回退关键词表达式迁移的错误。
 			if downErr := goose.DownTo(target.store.DB, "migrations/"+subdir, 53); downErr != nil {
@@ -283,7 +286,7 @@ func TestMultiDBKeywordExpressionsMigration(t *testing.T) {
 				t.Fatal("keyword expression columns should be absent after down to 00053")
 			}
 			// upErr 保存重新应用后续数据库迁移的错误。
-			if upErr := goose.UpTo(target.store.DB, "migrations/"+subdir, 65); upErr != nil {
+			if upErr := goose.UpTo(target.store.DB, "migrations/"+subdir, latest); upErr != nil {
 				t.Fatalf("up keyword expression migration: %v", upErr)
 			}
 			if !columnExistsForDialect(t, target.store.DB, target.dialect, "keywords", "keyword_expressions") || !columnExistsForDialect(t, target.store.DB, target.dialect, "keywords", "match_type") {
@@ -291,8 +294,8 @@ func TestMultiDBKeywordExpressionsMigration(t *testing.T) {
 			}
 			// finalVersion、finalVersionErr 保存重新升级后的最新迁移版本及读取错误。
 			finalVersion, finalVersionErr := goose.GetDBVersion(target.store.DB)
-			if finalVersionErr != nil || finalVersion != 65 {
-				t.Fatalf("final migration version=%d err=%v", finalVersion, finalVersionErr)
+			if finalVersionErr != nil || finalVersion != latest {
+				t.Fatalf("final migration version=%d want=%d err=%v", finalVersion, latest, finalVersionErr)
 			}
 		})
 	}

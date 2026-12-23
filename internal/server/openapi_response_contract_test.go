@@ -66,6 +66,8 @@ func TestOpenAPISuccessContractCoverage(t *testing.T) {
 		{name: "item-greetings", run: TestItemGreetingHandlersContract},
 		{name: "library", run: TestLibraryHandlersContract},
 		{name: "resale", run: TestResaleHandlersContract},
+		{name: "resale-market", run: TestResaleMarketHandlersContract},
+		{name: "resale-candidates", run: TestResaleCandidateHandlersContract},
 		{name: "ai-usage", run: TestAIUsageHandlerReturnsAggregatedUsage},
 		{name: "automation-audit-events", run: TestAutomationAuditEventsEndpoint},
 	}

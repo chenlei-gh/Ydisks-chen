@@ -52,10 +52,14 @@ type Store struct {
 	ResalePurchases *ResalePurchases
 	// ResaleCosts 保存转卖工作台的成本参数（平台费率、退货损耗、默认运费与毛利）。
 	ResaleCosts *ResaleCostSettingsStore
-	Tokens      *AccountTokens
-	Renewal     *RenewalStore
-	LoginLogs   *AccountLoginLogs
-	RiskLogs    *RiskControlLogs
+	// ResaleMarket 保存转卖工作台的行情样本，用于校准预期售价。
+	ResaleMarket *ResaleMarketSamples
+	// ResaleCandidates 保存转卖工作台的选品池候选，含 AI 解析结果原文。
+	ResaleCandidates *ResaleCandidates
+	Tokens           *AccountTokens
+	Renewal          *RenewalStore
+	LoginLogs        *AccountLoginLogs
+	RiskLogs         *RiskControlLogs
 	// SecurityAudit 保存敏感配置访问审计记录。
 	SecurityAudit *SecurityAuditLogs
 	Chats         *ChatStore
@@ -124,6 +128,8 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		SinglePublishOperations: &SinglePublishOperations{DB: db},
 		ResalePurchases:         &ResalePurchases{DB: db, Dialect: dialect},
 		ResaleCosts:             &ResaleCostSettingsStore{DB: db, Dialect: dialect},
+		ResaleMarket:            &ResaleMarketSamples{DB: db, Dialect: dialect},
+		ResaleCandidates:        &ResaleCandidates{DB: db, Dialect: dialect},
 		Tokens:                  &AccountTokens{DB: db, Dialect: dialect, codec: codec},
 		Renewal:                 &RenewalStore{DB: db, Dialect: dialect},
 		LoginLogs:               &AccountLoginLogs{DB: db},

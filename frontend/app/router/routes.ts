@@ -1,5 +1,5 @@
 /** AppRoute 表示认证后可通过浏览器地址直接访问的业务页面。 */
-export type AppRoute = 'dashboard' | 'accounts' | 'chat' | 'orders' | 'sales' | 'cards' | 'items' | 'rules' | 'delivery-templates' | 'library' | 'resale' | 'notifications' | 'logs' | 'settings';
+export type AppRoute = 'dashboard' | 'accounts' | 'chat' | 'orders' | 'sales' | 'cards' | 'items' | 'rules' | 'delivery-templates' | 'library' | 'resale' | 'resale-market' | 'resale-candidates' | 'notifications' | 'logs' | 'settings';
 
 /** routeByPath 保存浏览器地址到业务路由标识的唯一映射，避免页面各自解析 URL。 */
 export const routeByPath: Readonly<Record<string, AppRoute>> = {
@@ -14,6 +14,8 @@ export const routeByPath: Readonly<Record<string, AppRoute>> = {
   '/app/delivery-templates': 'delivery-templates',
   '/app/library': 'library',
   '/app/resale': 'resale',
+  '/app/resale-market': 'resale-market',
+  '/app/resale-candidates': 'resale-candidates',
   '/app/notifications': 'notifications',
   '/app/logs': 'logs',
   '/app/settings': 'settings',

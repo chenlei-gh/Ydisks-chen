@@ -1,0 +1,253 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  addResaleCandidate,
+  deleteResaleCandidate,
+  listResaleCandidates,
+  screenResaleCandidate,
+  updateResaleCandidateDecision,
+} from '../api';
+import type { ResaleCandidate, ResaleScreeningResult } from '../types';
+import ResaleCandidates from './ResaleCandidates';
+
+vi.mock('../api', /* resaleCandidatesApiMockFactory 提供选品池页面所需的全部接口替身。 */ () => ({
+  addResaleCandidate: vi.fn(),
+  deleteResaleCandidate: vi.fn(),
+  listResaleCandidates: vi.fn(),
+  screenResaleCandidate: vi.fn(),
+  updateResaleCandidateDecision: vi.fn(),
+}));
+
+// listMock 是候选列表请求的可控替身。
+const listMock = vi.mocked(listResaleCandidates);
+// addMock 是候选录入请求的可控替身。
+const addMock = vi.mocked(addResaleCandidate);
+// decisionMock 是结论保存请求的可控替身。
+const decisionMock = vi.mocked(updateResaleCandidateDecision);
+// removeMock 是候选删除请求的可控替身。
+const removeMock = vi.mocked(deleteResaleCandidate);
+// screenMock 是四层筛选请求的可控替身。
+const screenMock = vi.mocked(screenResaleCandidate);
+
+// parsedCandidate 是解析完整且置信标记齐全的候选。
+const parsedCandidate: ResaleCandidate = {
+  id: 8, rawText: 'iPad Pro 11 256G 几乎全新 原装充电器 1200 包邮',
+  parsed: {
+    category: '平板电脑', brand: 'Apple', model: 'iPad Pro 11', condition: '几乎全新', accessories: '原装充电器',
+    freeShipping: true, askPrice: '1200.00', askShipping: '0.00', sourceItemId: 'src-9', sourceUrl: 'https://example.invalid/item/9',
+    confidence: { brand: 'high', askPriceYuan: 'medium' }, notes: ['需人工核对成色'],
+  },
+  decision: '', createdAt: 1, updatedAt: 2,
+};
+
+// degradedCandidate 是解析降级的候选：要价无法识别、置信为空、notes 标注降级原因。
+const degradedCandidate: ResaleCandidate = {
+  id: 9, rawText: '一段无法解析的原文',
+  parsed: {
+    category: '', brand: '', model: '', condition: '', accessories: '',
+    freeShipping: false, askPrice: '0.00', askShipping: '0.00', sourceItemId: '', sourceUrl: '',
+    confidence: {}, notes: ['AI 解析失败：模型不可用', '未配置 AI，需人工填写字段'],
+  },
+  decision: '', createdAt: 1, updatedAt: 2,
+};
+
+// screening 是校准成功且结论为建议买的四层留痕。
+const screening: ResaleScreeningResult = {
+  decision: 'buy',
+  layers: [
+    { layer: 'hard_filter', passed: true, reason: '类目在白名单内', value: '0.00' },
+    { layer: 'max_bid', passed: false, reason: '最高可出价无法覆盖成本', value: '-12.50' },
+  ],
+  expectedPrice: '1999.00', calibrated: true, maxBid: '1500.00', estimatedProfit: '320.00',
+  profitPerDay: '40.00', pressureDays: 8, warnings: ['预期售价已按关键词「iPad Pro 11」的行情校准'],
+};
+
+// uncalibratedScreening 是未校准且流动性未知的筛选结论，用于验证未知值不会被渲染成确定结论。
+const uncalibratedScreening: ResaleScreeningResult = {
+  decision: 'watch',
+  layers: [{ layer: 'liquidity', passed: true, reason: '流动性未知', value: '0.00' }],
+  expectedPrice: '0.00', calibrated: false, maxBid: '0.00', estimatedProfit: '-12.50',
+  profitPerDay: '0.00', pressureDays: 0, warnings: [],
+};
+
+// alertSpy 记录页面通过 alert 提示的用户可见校验与失败信息。
+let alertSpy: ReturnType<typeof vi.spyOn>;
+
+describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品池首屏、录入校验、结论、筛选、删除与失败提示。 */ () => {
+  beforeEach(/* 当前回调重置接口替身与浏览器提示拦截。 */ () => {
+    listMock.mockResolvedValue([parsedCandidate, degradedCandidate]);
+    addMock.mockResolvedValue(parsedCandidate);
+    decisionMock.mockResolvedValue();
+    removeMock.mockResolvedValue();
+    screenMock.mockResolvedValue(screening);
+    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 拦截页面提示，避免 jsdom 未实现弹窗报错。 */ () => undefined);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+  });
+
+  afterEach(/* 当前回调清理页面 DOM、替身与提示拦截。 */ () => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+  });
+
+  test('首屏加载成功后展示解析字段、置信标记与待核对提示', /* 当前回调验证原文是唯一事实来源且解析结果只作辅助。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByText('选品池')).toBeTruthy();
+    expect(screen.getByText('Apple iPad Pro 11')).toBeTruthy();
+    expect(screen.getByText('¥1200.00')).toBeTruthy();
+    expect(screen.getByText('卖家标注包邮')).toBeTruthy();
+    expect(screen.getByText('解析置信：品牌：高、要价：中')).toBeTruthy();
+    expect(screen.getByText('⚠ 需人工核对成色')).toBeTruthy();
+  });
+
+  test('解析降级的候选展示无法识别与降级原因而不是零元要价', /* 当前回调验证降级录入不会被误读为免费或包邮。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByText('未识别品牌 未识别型号')).toBeTruthy();
+    expect(screen.getByText('未能识别')).toBeTruthy();
+    expect(screen.getByText('未标注包邮（需人工核对）')).toBeTruthy();
+    expect(screen.getByText('⚠ AI 解析失败：模型不可用')).toBeTruthy();
+    expect(screen.getByText('⚠ 未配置 AI，需人工填写字段')).toBeTruthy();
+  });
+
+  test('原文为空或超长时拦截录入并提示用户', /* 当前回调验证必填与上限校验在发起请求前完成。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
+    expect(alertSpy).toHaveBeenCalledWith('请粘贴卖家的标题、描述或聊天记录');
+    expect(addMock).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('卖家原文'), { target: { value: 'a'.repeat(20001) } });
+    fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
+    expect(alertSpy).toHaveBeenCalledWith('原文超过 20000 字符上限，请删减后再提交');
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  test('录入成功后提交去除首尾空白的原文并清空输入', /* 当前回调验证原文按服务端口径归一且不重复提交。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('卖家原文'), { target: { value: '  iPad Pro 11 几乎全新  ' } });
+    fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
+
+    await waitFor(/* addAssertion 等待录入请求完成。 */ () => expect(addMock).toHaveBeenCalledTimes(1));
+    expect(addMock).toHaveBeenCalledWith('iPad Pro 11 几乎全新', expect.anything());
+    await waitFor(/* clearAssertion 等待输入框清空。 */ () => expect((screen.getByLabelText('卖家原文') as HTMLTextAreaElement).value).toBe(''));
+    expect(listMock).toHaveBeenCalledTimes(2);
+  });
+
+  test('录入失败时保留原文并提示原因', /* 当前回调验证服务端校验错误不会静默清空用户输入。 */ async () => {
+    addMock.mockRejectedValueOnce(new Error('原文不能为空'));
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('卖家原文'), { target: { value: 'iPad Pro 11' } });
+    fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
+
+    await waitFor(/* alertAssertion 等待录入失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('录入候选失败：原文不能为空'));
+    expect((screen.getByLabelText('卖家原文') as HTMLTextAreaElement).value).toBe('iPad Pro 11');
+  });
+
+  test('筛选成功后展示四层留痕、负值金额与校准来源警示', /* 当前回调验证留痕完整可核对且负值保留符号。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '四层筛选' })[0]);
+    await waitFor(/* screenAssertion 等待筛选请求完成。 */ () => expect(screenMock).toHaveBeenCalledWith(8, expect.anything()));
+
+    expect(screen.getByText('四层筛选结论：建议买')).toBeTruthy();
+    expect(screen.getByText('¥1999.00')).toBeTruthy();
+    expect(screen.getByText('¥1500.00')).toBeTruthy();
+    expect(screen.getByText('¥320.00')).toBeTruthy();
+    expect(screen.getByText('8 天')).toBeTruthy();
+    expect(screen.getByText('日均毛利：¥40.00/天')).toBeTruthy();
+    expect(screen.getByText('硬过滤')).toBeTruthy();
+    // maxBidLabels 是同名文本「最高可出价」的两处渲染：面板字段名与 max_bid 层徽标，按 DOM 顺序区分。
+    const maxBidLabels = screen.getAllByText('最高可出价');
+    expect(maxBidLabels).toHaveLength(2);
+    expect(maxBidLabels.map(/* node 是其中一处渲染节点。 */ node => node.tagName)).toEqual(['DT', 'SPAN']);
+    expect(screen.getByText('类目在白名单内（¥0.00）')).toBeTruthy();
+    expect(screen.getByText('最高可出价无法覆盖成本（-¥12.50）')).toBeTruthy();
+    expect(screen.getByText('⚠ 预期售价已按关键词「iPad Pro 11」的行情校准')).toBeTruthy();
+  });
+
+  test('未校准且流动性未知时展示未校准与无法估算', /* 当前回调验证未知值不会被渲染成真实定价或零压货成本。 */ async () => {
+    screenMock.mockResolvedValue(uncalibratedScreening);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '四层筛选' })[0]);
+    await waitFor(/* screenAssertion 等待筛选请求完成。 */ () => expect(screenMock).toHaveBeenCalledWith(8, expect.anything()));
+
+    expect(screen.getByText('四层筛选结论：观察')).toBeTruthy();
+    expect(screen.getByText('未校准')).toBeTruthy();
+    expect(screen.getByText('流动性未知')).toBeTruthy();
+    expect(screen.getByText('日均毛利：无法估算')).toBeTruthy();
+    expect(screen.getByText('-¥12.50')).toBeTruthy();
+  });
+
+  test('筛选失败时提示原因且不展示留痕', /* 当前回调验证失败不会渲染出空白的筛选面板。 */ async () => {
+    screenMock.mockRejectedValueOnce(new Error('候选商品不存在'));
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '四层筛选' })[0]);
+    await waitFor(/* alertAssertion 等待筛选失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('筛选候选失败：候选商品不存在'));
+    expect(screen.queryByText('四层筛选结论：建议买')).toBeNull();
+  });
+
+  test('切换结论把选择值下推服务端而不是本地改写', /* 当前回调验证结论由服务端保存。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getAllByLabelText('筛选结论')[0], { target: { value: 'watch' } });
+    await waitFor(/* decisionAssertion 等待结论保存请求完成。 */ () => expect(decisionMock).toHaveBeenCalledWith(8, 'watch', expect.anything()));
+    expect(listMock).toHaveBeenCalledTimes(2);
+  });
+
+  test('结论保存失败时提示原因', /* 当前回调验证服务端校验错误可展示给用户。 */ async () => {
+    decisionMock.mockRejectedValueOnce(new Error('结论取值非法'));
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getAllByLabelText('筛选结论')[0], { target: { value: 'pass' } });
+    await waitFor(/* alertAssertion 等待结论保存失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('保存结论失败：结论取值非法'));
+  });
+
+  test('删除候选需要确认后才发起删除请求', /* 当前回调验证取消确认不会删除任何记录。 */ async () => {
+    // confirmSpy 拦截删除确认框，用于断言取消时不会发起删除请求。
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    expect(confirmSpy).toHaveBeenCalledWith('确定删除这条候选吗？删除后无法恢复。');
+    expect(removeMock).not.toHaveBeenCalled();
+
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    await waitFor(/* deleteAssertion 等待确认后的删除请求完成。 */ () => expect(removeMock).toHaveBeenCalledWith(8, expect.anything()));
+  });
+
+  test('候选列表为空时展示空态占位而不是空白页面', /* 当前回调验证空列表不会被当成加载失败。 */ async () => {
+    listMock.mockResolvedValue([]);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    await waitFor(/* emptyAssertion 等待空态占位出现。 */ () => expect(screen.getByText('选品池还是空的，先粘贴一条卖家原文试试。')).toBeTruthy());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('候选列表加载失败时展示错误横幅而不是静默空白', /* 当前回调验证首屏失败可被用户看到。 */ async () => {
+    listMock.mockRejectedValueOnce(new Error('网络错误'));
+    render(<ResaleCandidates />);
+
+    await waitFor(/* errorAssertion 等待错误横幅出现。 */ () => expect(screen.getByRole('alert').textContent).toContain('网络错误'));
+    expect(screen.getByText('选品池还是空的，先粘贴一条卖家原文试试。')).toBeTruthy();
+  });
+});

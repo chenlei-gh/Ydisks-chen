@@ -95,10 +95,25 @@
 - 新增 `mtop.taobao.idlemtopsearch.pc.search` 端点，走 `mtop.NewClient()` 与账号级节流器，后台标记后间隔不低于 5 秒。
 - 仅手动触发：一次一个关键词、一页 30 条，不自动翻页、不定时轮询。
 - 遇到验证码、风控（`RGV587`/`IsRiskVerificationErr`）、会话失效或 Token 耗尽立即终止本次，不自动重试、不定时重放。
-- 结果落库为行情样本，可算同类目、同关键词的成交价中位数与在售分布，用于校准预期售价。
+- 结果落库为行情样本，可算同关键词的成交价中位数与在售分布，用于校准预期售价；类目统计只供人工查看分布，**不参与定价**（见 §3.2.1）。
 - 选品池：候选录入（粘贴文本与图片），AI 解析类目、品牌型号、成色、配件、是否包邮，输出结构化字段与置信标记。
-- 四层筛选：硬过滤（类目白名单、金额上限、品牌词、需资质类目、虚拟与服务类）→ 估预期售价（历史中位数 × 成色系数，未校准要标记）→ 算最高可出价 → 看流动性（本账号同类历史成交天数）。
+- 四层筛选：硬过滤（类目白名单、金额上限、品牌词、需资质类目、虚拟与服务类）→ 估预期售价（同关键词行情中位数 × 成色系数，未校准要标记）→ 算最高可出价 → 看流动性（本账号同类历史成交天数）。
 - 输出建议买 / 观察 / 不买，按「毛利 ÷ 压货天数」排序，每条保留计算留痕。
+
+#### 3.2.1 校准连接键：关键词，不是类目（2026-12-22 修正）
+
+第二批实现初期曾按「解析类目」查行情统计，实测证明该口径恒不命中且业务上错误，本批次改为按关键词校准：
+
+- 命名空间对不上：候选类目来自 AI 对原文的自由归类，样本类目来自平台字段，SQL 是 `WHERE category=?` 精确匹配；AI 输出「数码」而平台给「手机数码>手机」时永远查不到样本。
+- 粒度太粗：「手机」的在售中位数不等于某款手机的售价。用类目中位数当预期售价会产出**自信的错误价格**，再反解出错误的最高可出价，比诚实的「未校准」危险得多。
+
+现行口径：
+
+- 校准按关键词：关键词是样本落库时的事实（使用者亲手搜的词），天然是同类可比商品。候选解析结果只有型号非空时才推出关键词（`品牌 + 型号`、`品牌+型号`、纯型号，最多 3 个拼写）；型号为空时直接走未校准。
+- 行情读取是本地查询、不产生平台请求，因此多探几个拼写没有频率代价；命中第一个有样本的关键词即停。
+- 命中行情时把校准来源关键词写进警示：使用者必须知道预期售价是拿哪一次搜索的行情算出来的。
+- 类目只用于展示与人工筛选：样本 `category` 仍然解析并落库，`GET /api/v1/resale/market/categories` 与 `?category=` 统计保留，但筛选不再读它们。
+- 运费解析在协议层完成（`mtop` 包内，整数算术）：`MarketSearchItem.ShippingCents` 由运费文本解析，包邮强制为 0；解析不出金额时保持 0 且**不代表包邮**，是否包邮以 `FreeShipping` 为准。
 
 边界：AI 只做结构化解析、算术与图文一致性提示；不判断真伪、不判断真实成色、不替代验货。
 
@@ -157,7 +172,7 @@
 ### 4.3 数据库
 
 - 每个迁移保持 SQLite、MySQL、PostgreSQL 编号与最终 schema 对齐。
-- 当前最新迁移为 `00064`（`ai_budget_controls`），新迁移从 `00065` 起。
+- 当前最新迁移为 `00067`（`resale_candidates`），新迁移从 `00068` 起。
 - 不向上层暴露新的裸 `*sql.DB`；加窄仓储方法或显式 Unit of Work。
 - SQL 行结构、持久化模型、领域模型、HTTP DTO 不得合并成一个便利类型。
 - 数据库行为变更需 SQLite 聚焦测试，可用时补 MySQL/PostgreSQL 回归或 `cmd/dbverify` 证据。
@@ -248,7 +263,7 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 批次 | 状态 | 最终提交 | 证据 |
 | --- | --- | --- | --- |
 | 第一批 采购台账与成本底价 | 已完成 | 第一批：采购台账与成本底价 | 见 §6.1 |
-| 第二批 手动行情搜索与选品池 | 未开始 | — | — |
+| 第二批 手动行情搜索与选品池 | 已完成 | 第二批：手动行情搜索与选品池 | 见 §6.2 |
 | 第三批 验货门禁、上架草稿与发货单号门禁 | 未开始 | — | — |
 | 第四批 毛利核算、压货提醒与退货对账 | 未开始 | — | — |
 
@@ -279,6 +294,32 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 - 在 `origin/main`（`258825fd`）的独立只读 worktree 上复现同一失败（`duration_ms=1552`）。
 - 失败文件 `internal/browser/token_captcha_fallback_integration_test.go` 属 `docs/slider-captcha-frozen-spec.md` 冻结范围，**本批次不得修改**；第一批零平台请求、不涉及浏览器路径，该失败不影响第一批验收。
 
+### 6.2 第二批验证证据（2026-12-23 实测）
+
+以下命令全部在 macOS arm64、`go1.26.4`、`node v24.24.0` 上实际执行并通过。
+
+| 命令 | 结果 |
+| --- | --- |
+| `make check` | 全绿：fmt、architecture、api-check、docs-check、vet、golangci-lint 0 issues、`go test ./...` 全部 ok、commentlint（Go + 前端）双通过 |
+| `make cover` | 通过；Go 语句总覆盖率 90.2%；`internal/application/resale` 99.1%、`internal/server` 96.5%、`internal/xianyu/mtop` 92.7%、`internal/adapter` 92.1%、`internal/db` 91.4% |
+| `make cover-frontend` | 通过；143 文件 / 941 测试；语句 93.44%、分支 79.65%、函数 93.74%、行 96.03%；`app/features/resale` 的 `api.ts` 100% / 93.54% / 100% / 100%、`hooks.ts` 97.32% / 77.7% / 100% / 97.8%、`format.ts` 98.3% / 98.21% / 100% / 100% |
+| `make smoke` | 通过（真实二进制启动、健康检查、初始化、登录、核心列表、前端首页、优雅退出） |
+| `make test-server-race` | 通过；`ok xianyu-go/internal/server 5.623s` |
+| `go test ./internal/db -run TestMultiDB_TargetMatrix -v` | 通过；sqlite PASS，mysql 与 postgres 因未配置 `TEST_MYSQL_URL` / `TEST_POSTGRES_URL` 而 SKIP |
+| `git diff --check` | 无空白错误（exit=0） |
+
+覆盖率声明：Go 语句 90.2%（`make cover`，未使用 `RUN_BROWSER_INTEGRATION=1`），前端语句 93.44%（`make cover-frontend`）。真实账号/外部平台例外：本批次新增的行情搜索全部走注入的平台替身完成，**零真实平台请求**；协议层令牌轮换、官方令牌刷新、风控中止与会话失效分支均以内存传输与本地 `httptest` 服务覆盖，不需要真实账号或私有平台状态。
+
+本批次新增生产代码的聚焦补测（本轮完成）：
+
+- `internal/xianyu/mtop/market_search_transport_test.go`（新增）：覆盖上下文 Cookie 会话优先、令牌轮换后重试间隔被取消、官方令牌刷新失败、刷新后重试间隔被取消、令牌重试耗尽、空端点回落官方地址、端点无法解析、传输层失败、响应体读取失败、非 2xx 分类与超大热度值共 11 个用例。
+- `internal/server/resale_dto_normalization_test.go`（新增）：覆盖解析结果与筛选结论两个 DTO 转换函数的 nil 集合归一化与原值保留。
+- `internal/server/resale_handlers_error_mapping_test.go`（新增）：覆盖 11 个转卖 Handler 的缺会话 401、路径主键非法与请求体损坏与必填关键词缺失的 400、5 个只读端点在数据库不可用时的 500，以及解析结果损坏时列表整体失败且不回显原文。
+
+补测后 `resale_candidate_dto.go`、`resale_candidate_handlers.go`、`resale_market_handlers.go`、`resale_market_dto.go` 全部函数 100%，`market_search.go` 除 §7 列出的三处判定不可达分支外全部覆盖。
+
+`make cover-browser`（使用 `RUN_BROWSER_INTEGRATION=1`）本轮**未重跑**：§6.1 记录的既有环境性失败仍在（冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的 `duration_ms` 超过上限 1300），且本批次 `internal/browser` 零改动。
+
 ## 7. 遗留与风险
 
 | 项 | 说明 |
@@ -288,5 +329,9 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 选品仍需人工发现 | 无全站商品列表接口，候选来源是使用者逛到后粘贴，或会话内商品查询 |
 | 验货无法自动化 | 图片判断不了屏幕坏点、电池衰减、拆修史；验货清单只能卡流程，不能替代人 |
 | 物流成本未实测 | 卖出运费与服务费率需使用者按实际类目填写，系统不内置费率 |
-| 预期售价依赖历史成交 | 新类目无历史数据时需手动填预期售价并标记「未校准」 |
+| 预期售价依赖历史成交 | 无同关键词行情时标记「未校准」，不使用类目行情顶替（见 §3.2.1） |
+| 平台类目字段未实测 | 样本 `category` 的平台字段名（`categoryName`/`catName`/`category` 等）目前是推断，需真实账号抓包核实；该字段只影响展示与人工筛选，不影响定价校准 |
+| 平台运费字段未实测 | 运费文本形态（`freight`/`shippingFee` 等）同样是推断；解析不出金额时运费保持 0 且不当作包邮，需人工核对 |
+| 流动性恒为未知 | 第二批没有同类历史成交数据源，`ScreenCandidate` 一律传零值 `LiquidityStats`，所有候选都走「流动性未知」路径；数据源要到第四批才能补齐 |
+| 判定不可达的分支 | `market_search.go` L189-191（`json.Marshal` 失败：载荷只含 `string`/`int`/`map[string]any{string}`，不可能序列化失败）、L468-470 与 L478-480（`strconv.ParseInt` 失败：前者有 `marketDigitsOnly` 与 12 位上限前置守卫，后者 `padded` 不超过 2 位）、`application/resale/market.go` L140 与 L268（默认 clock 闭包，仅生产构造路径，测试一律注入 `service.now`）；以上五处不做无意义测试 |
 | 卖出端周转未解决 | 收得再便宜，卖不出去就是库存；压货提醒只提示，不自动改价 |

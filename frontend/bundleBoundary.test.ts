@@ -27,6 +27,10 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   DeliveryTemplates: 12 * 1024,
   // ResaleLedger 页面承载采购台账列表、状态筛选、成本参数面板与 15 个字段的采购单编辑器，实际约 23.0 KiB，24 KiB 预算容纳该功能并保留少量余量。
   ResaleLedger: 24 * 1024,
+  // ResaleMarket 页面承载账号选择、关键词搜索与行情样本/统计展示，实际约 6.65 KiB，8 KiB 预算容纳该功能并保留少量余量。
+  ResaleMarket: 8 * 1024,
+  // ResaleCandidates 页面承载原文录入、候选卡片、结论选择与四层筛选留痕面板，实际约 8.21 KiB，10 KiB 预算容纳该功能并保留少量余量。
+  ResaleCandidates: 10 * 1024,
   Notifications: 45 * 1024,
   Chat: 50 * 1024,
   // RuntimeLogs 页面承载运行日志过滤与日志流展示。

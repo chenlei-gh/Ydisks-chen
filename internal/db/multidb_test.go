@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1888,6 +1889,40 @@ func migrationTestSubdir(t *testing.T, dialect Dialect) (string, string) {
 		t.Fatalf("unknown dialect: %s", dialect)
 		return "", ""
 	}
+}
+
+// latestMigrationVersion 返回指定方言嵌入迁移目录中编号最大的迁移版本。
+// 该版本号随每批新增迁移自然推进，测试断言必须以它为基准，避免每加一条迁移就要改一遍硬编码数字。
+// 读取失败说明嵌入目录缺失或文件名不合规，属于必须立即暴露的测试基础设施错误。
+func latestMigrationVersion(t *testing.T, dialect Dialect) int64 {
+	t.Helper()
+	// subdir 是当前方言对应的嵌入迁移子目录；只关心目录名，不需要 Goose 方言名。
+	subdir, _ := migrationTestSubdir(t, dialect)
+	// entries 是迁移子目录下的全部文件名；读取失败说明嵌入资源缺失。
+	entries, readErr := fs.ReadDir(migrationsFS, "migrations/"+subdir)
+	if readErr != nil {
+		t.Fatalf("读取迁移目录 %s 失败: %v", subdir, readErr)
+	}
+	// latest 记录已解析出的最大迁移编号；0 表示目录内没有任何合法迁移文件。
+	var latest int64
+	// entry 是目录中的一个文件名；非 .sql 文件与无法解析编号的文件都不参与取最大版本。
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		// version 是从文件名数字前缀解析出的迁移编号；解析失败视为该文件不是迁移脚本，直接跳过。
+		version, parseErr := goose.NumericComponent(entry.Name())
+		if parseErr != nil {
+			continue
+		}
+		if version > latest {
+			latest = version
+		}
+	}
+	if latest == 0 {
+		t.Fatalf("迁移目录 %s 中没有可解析的迁移文件", subdir)
+	}
+	return latest
 }
 
 // columnExistsForDialect 封装columnExistsForDialect业务协调。

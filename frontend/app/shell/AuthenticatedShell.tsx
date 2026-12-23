@@ -72,6 +72,10 @@ const AutomationAuditPanel = lazy(/* 规则日志面板随规则页签按需加�
 const DeliveryTemplates = lazy(/* DeliveryTemplates 页面按路由激活时加载。 */ () => import('../features/delivery-templates/pages/DeliveryTemplates'));
 // ResaleLedger 是按需加载的采购台账页面，避免首屏载入转卖台账与成本参数代码。
 const ResaleLedger = lazy(/* ResaleLedger 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleLedger'));
+// ResaleMarket 是按需加载的行情搜索页面，避免未访问时载入账号选项与样本展示代码。
+const ResaleMarket = lazy(/* ResaleMarket 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleMarket'));
+// ResaleCandidates 是按需加载的选品池页面，避免未访问时载入原文录入与四层筛选留痕代码。
+const ResaleCandidates = lazy(/* ResaleCandidates 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleCandidates'));
 // Notifications 是按需加载的通知页面，避免首屏载入通知配置代码。
 const Notifications = lazy(/* Notifications 页面按路由激活时加载。 */ () => import('../features/notifications/pages/Notifications'));
 // Chat 是按需加载的聊天页面，避免未访问时载入聊天历史和 WebSocket 视图。
@@ -139,6 +143,8 @@ export const AppContent: React.FC<AppContentProps> = ({
       case 'delivery-templates': return <DeliveryTemplates libraryImageChooser={LibraryImageChooser} />;
       case 'library': return <ResourceLibrary onBatchStarted={onNavigateToItems} />;
       case 'resale': return <ResaleLedger />;
+      case 'resale-market': return <ResaleMarket />;
+      case 'resale-candidates': return <ResaleCandidates />;
       case 'notifications': return <Notifications isAdmin={isAdmin} />;
       case 'logs': return isAdmin ? <RuntimeLogs /> : <Dashboard />;
       case 'settings': return isAdmin ? <Settings /> : <Dashboard />;

@@ -142,3 +142,209 @@ export const emptyResaleCostSettingsDraft = (): ResaleCostSettingsDraft => ({
   defaultSellShipping: '0.00',
   defaultTargetProfit: '0.00',
 });
+
+/** ResaleMarketSample 是行情样本页面使用的服务端模型；金额保留服务端元字符串，卖家标识与详情链接只供人工核对。 */
+export interface ResaleMarketSample {
+  /** id 是样本主键；0 表示平台刚返回且尚未落库。 */
+  id: number;
+  /** keyword 是触发本次搜索的关键词；同一关键词只保留最近一次搜索结果。 */
+  keyword: string;
+  /** category 是平台类目文本；平台给不出时为空串。 */
+  category: string;
+  /** itemId 是平台商品标识；平台未返回时为空串。 */
+  itemId: string;
+  /** title 是商品标题；平台裁剪时允许为空。 */
+  title: string;
+  /** price 是在售价，单位为元；"0.00" 表示平台未给出价格，不得当成免费。 */
+  price: string;
+  /** shipping 是运费，单位为元；"0.00" 表示包邮或运费未知，是否包邮以 freeShipping 为准。 */
+  shipping: string;
+  /** freeShipping 表示平台是否标注包邮。 */
+  freeShipping: boolean;
+  /** wantCount 是「想要」人数，反映在售热度。 */
+  wantCount: number;
+  /** soldCount 是已售数量，反映该关键词下的成交活跃度。 */
+  soldCount: number;
+  /** conditionText 是平台成色文本，例如「全新」「几乎全新」。 */
+  conditionText: string;
+  /** sellerId 是卖家公开标识，仅供人工核对。 */
+  sellerId: string;
+  /** detailUrl 是商品详情页地址，仅供人工核对，不参与任何自动化流程。 */
+  detailUrl: string;
+  /** imageUrl 是商品主图地址。 */
+  imageUrl: string;
+  /** sampledAt 是采样时间（Unix 秒），由服务端写成本次搜索的发起时刻。 */
+  sampledAt: number;
+  /** createdAt 是样本入库时间（Unix 秒）。 */
+  createdAt: number;
+}
+
+/** ResaleMarketStats 是行情统计页面使用的服务端模型；包邮占比单位为万分比。 */
+export interface ResaleMarketStats {
+  /** sampleCount 是参与统计的样本数；0 表示暂无行情，此时任何价格都不可用于定价。 */
+  sampleCount: number;
+  /** medianPrice 是在售价中位数，单位为元；预期售价以它为基准。 */
+  medianPrice: string;
+  /** p25Price 是 25 分位价，单位为元；仅供展示与分布判断。 */
+  p25Price: string;
+  /** p75Price 是 75 分位价，单位为元；仅供展示与分布判断。 */
+  p75Price: string;
+  /** minPrice 是最低在售价，单位为元。 */
+  minPrice: string;
+  /** maxPrice 是最高在售价，单位为元。 */
+  maxPrice: string;
+  /** freeShippingRateBps 是包邮样本占比，单位为万分比（10000 表示 100%）。 */
+  freeShippingRateBps: number;
+}
+
+/** ResaleMarketSearchResult 是一次手动行情搜索的完整结果；hasMore 仅供展示，服务端永不自动翻页。 */
+export interface ResaleMarketSearchResult {
+  /** keyword 是规范化后的搜索关键词。 */
+  keyword: string;
+  /** samples 是本次搜索落库的在售商品；无结果时为空数组。 */
+  samples: ResaleMarketSample[];
+  /** stats 是落库后重新聚合的行情统计，保证与库内样本一致。 */
+  stats: ResaleMarketStats;
+  /** totalCount 是平台给出的命中总数，仅用于展示。 */
+  totalCount: number;
+  /** hasMore 表示平台是否还有后续页，仅用于展示；前端不得据此自动翻页。 */
+  hasMore: boolean;
+}
+
+/** ResaleParsedCandidate 是 AI 从整段原文拆出的结构化字段；不含任何真伪或真实成色结论。 */
+export interface ResaleParsedCandidate {
+  /** category 是类目文本，来自模型对原文的归类，不保证与平台类目一致。 */
+  category: string;
+  /** brand 是品牌文本；原文未提及时为空串。 */
+  brand: string;
+  /** model 是型号文本；原文未提及时为空串，此时筛选无法按关键词校准行情。 */
+  model: string;
+  /** condition 是成色原文摘录，只保留卖家措辞。 */
+  condition: string;
+  /** accessories 是配件清单原文摘录。 */
+  accessories: string;
+  /** freeShipping 表示卖家是否标注包邮；false 可能只是无法识别，必须人工核对。 */
+  freeShipping: boolean;
+  /** askPrice 是卖家要价，单位为元；"0.00" 表示无法识别，不代表免费。 */
+  askPrice: string;
+  /** askShipping 是卖家收取的运费，单位为元；包邮或无法识别时为 "0.00"。 */
+  askShipping: string;
+  /** sourceItemId 是文本中出现的商品标识；无法识别时为空串。 */
+  sourceItemId: string;
+  /** sourceUrl 是文本中出现的商品链接，仅供人工核对。 */
+  sourceUrl: string;
+  /** confidence 是解析字段名到置信标记的映射，取值 high / medium / low；尚未解析时为空对象。 */
+  confidence: Record<string, string>;
+  /** notes 是待人工核对提示，例如解析降级原因、字段缺失；尚未解析时为空数组。 */
+  notes: string[];
+}
+
+/** ResaleCandidateDecision 是候选的筛选结论；空串表示尚未筛选或结论已被清空。 */
+export type ResaleCandidateDecision = 'buy' | 'watch' | 'pass' | '';
+
+/** ResaleCandidate 是选品池中的一条候选；原文是唯一事实来源，解析结果只是辅助。 */
+export interface ResaleCandidate {
+  /** id 是候选主键。 */
+  id: number;
+  /** rawText 是使用者粘贴的整段原文，是候选的唯一事实来源。 */
+  rawText: string;
+  /** parsed 是 AI 解析结果；解析降级时字段保持零值并在 notes 里标注。 */
+  parsed: ResaleParsedCandidate;
+  /** decision 是最新筛选结论；未筛选时为空串。 */
+  decision: ResaleCandidateDecision;
+  /** createdAt 是记录创建时间（Unix 秒）。 */
+  createdAt: number;
+  /** updatedAt 是最近更新时间（Unix 秒）。 */
+  updatedAt: number;
+}
+
+/** ResaleScreeningLayer 是四层筛选中单层留痕；金额单位为元，可为负。 */
+export interface ResaleScreeningLayer {
+  /** layer 是层名：hard_filter / expected_price / max_bid / liquidity。 */
+  layer: string;
+  /** passed 表示该层是否通过。 */
+  passed: boolean;
+  /** reason 是可直接展示的中文判定理由。 */
+  reason: string;
+  /** value 是该层算出的关键金额，单位为元；"0.00" 表示该层未产出，负值表示连零元买入都无法覆盖成本。 */
+  value: string;
+}
+
+/** ResaleScreeningResult 是单条候选四层筛选的完整结论；calibrated 为 false 时预期售价不可信。 */
+export interface ResaleScreeningResult {
+  /** decision 是最终建议，取值 buy / watch / pass。 */
+  decision: ResaleCandidateDecision;
+  /** layers 是四层留痕，顺序固定为硬过滤、预期售价、最高可出价、流动性。 */
+  layers: ResaleScreeningLayer[];
+  /** expectedPrice 是估出的预期售价，单位为元；未校准时为 "0.00"。 */
+  expectedPrice: string;
+  /** calibrated 表示预期售价是否有行情校准；false 时页面必须显式标记未校准。 */
+  calibrated: boolean;
+  /** maxBid 是最高可出价，单位为元；无法覆盖成本时为 "0.00"。 */
+  maxBid: string;
+  /** estimatedProfit 是预估毛利，单位为元，可为负。 */
+  estimatedProfit: string;
+  /** profitPerDay 是毛利除以压货天数，单位为元/天；压货天数未知时为 "0.00"。 */
+  profitPerDay: string;
+  /** pressureDays 是预估压货天数；未知时为 0。 */
+  pressureDays: number;
+  /** warnings 是可直接展示的中文警示；无警示时为空数组。 */
+  warnings: string[];
+}
+
+/** ResaleAccountOption 是行情搜索账号下拉使用的非敏感账号摘要；不含任何凭证字段。 */
+export interface ResaleAccountOption {
+  /** id 是闲鱼账号标识，搜索请求按它指定执行账号。 */
+  id: string;
+  /** nickname 是账号昵称，用于下拉展示；平台未返回时为空串。 */
+  nickname: string;
+  /** username 是账号名，昵称为空时作为展示回退。 */
+  username: string;
+  /** enabled 表示账号当前是否启用；停用账号仍可展示但不应作为默认选择。 */
+  enabled: boolean;
+  /** hasCookie 表示账号是否已持有可用凭证；没有凭证的账号无法执行平台搜索。 */
+  hasCookie: boolean;
+}
+
+/** RESALE_DECISION_LABELS 保存筛选结论到中文标签的固定映射，供候选列表与筛选结论共用。 */
+export const RESALE_DECISION_LABELS: Readonly<Record<ResaleCandidateDecision, string>> = {
+  buy: '建议买',
+  watch: '观察',
+  pass: '不买',
+  '': '未筛选',
+};
+
+/** RESALE_DECISION_OPTIONS 保存结论选择器使用的可选结论顺序；空串表示清空结论。 */
+export const RESALE_DECISION_OPTIONS: readonly ResaleCandidateDecision[] = ['buy', 'watch', 'pass', ''];
+
+/** RESALE_SCREENING_LAYER_LABELS 保存四层筛选层名到中文标签的固定映射；未知层名由调用方回落到原始标识。 */
+export const RESALE_SCREENING_LAYER_LABELS: Readonly<Record<string, string>> = {
+  hard_filter: '硬过滤',
+  expected_price: '预期售价',
+  max_bid: '最高可出价',
+  liquidity: '流动性',
+};
+
+/** RESALE_CONFIDENCE_FIELD_LABELS 保存解析字段名到中文标签的固定映射；键名与解析提示词约定的字段名一致。 */
+export const RESALE_CONFIDENCE_FIELD_LABELS: Readonly<Record<string, string>> = {
+  category: '类目',
+  brand: '品牌',
+  model: '型号',
+  condition: '成色',
+  accessories: '配件',
+  freeShipping: '包邮',
+  askPriceYuan: '要价',
+  askShippingYuan: '运费',
+  sourceItemID: '商品标识',
+  sourceURL: '商品链接',
+};
+
+/** RESALE_CONFIDENCE_LEVEL_LABELS 保存置信标记到中文标签的固定映射；未知标记由调用方回落到原始取值。 */
+export const RESALE_CONFIDENCE_LEVEL_LABELS: Readonly<Record<string, string>> = {
+  high: '高',
+  medium: '中',
+  low: '低',
+};
+
+/** RESALE_RAW_TEXT_MAX_CHARS 是候选原文的字符上限，与服务端校验一致，用于在提交前给出可理解的提示。 */
+export const RESALE_RAW_TEXT_MAX_CHARS = 20000;

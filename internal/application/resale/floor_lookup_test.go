@@ -102,17 +102,22 @@ func TestFloorForItemKeepsDiscountBehaviourWhenUnlinked(t *testing.T) {
 	}
 }
 
-// TestNewServiceSetCombinesBothServices 验证组合入口同时暴露台账与底价查询方法。
-func TestNewServiceSetCombinesBothServices(t *testing.T) {
-	// f 保存台账夹具。
-	f := newLedgerFixture(t)
+// TestNewServiceSetCombinesEveryService 验证组合入口同时暴露五个服务的方法，且方法名互不遮蔽。
+func TestNewServiceSetCombinesEveryService(t *testing.T) {
+	// ledger 保存台账夹具；market、screening 分别保存行情与筛选夹具。
+	ledger, market, screening := newLedgerFixture(t), newMarketFixture(t), newScreeningFixture(t, nil)
+	// candidates、candidateErr 保存选品池服务与构造失败原因；parser 传 nil 表示未配置 AI 的降级形态。
+	candidates, candidateErr := NewCandidateService(newFakeCandidateRepository(), nil)
+	if candidateErr != nil {
+		t.Fatalf("NewCandidateService: %v", candidateErr)
+	}
 	// floors、lookupErr 保存底价读取端口与构造结果。
 	floors, lookupErr := NewFloorLookupService(newFakeFloorReader())
 	if lookupErr != nil {
 		t.Fatalf("NewFloorLookupService: %v", lookupErr)
 	}
 	// set 是组合后的单一入口。
-	set := NewServiceSet(f.service, floors)
+	set := NewServiceSet(ledger.service, floors, market.service, candidates, screening.service)
 	// ctx 是测试上下文。
 	ctx := context.Background()
 	// created、err 保存通过组合入口创建采购单的结果与失败原因。
@@ -123,5 +128,41 @@ func TestNewServiceSetCombinesBothServices(t *testing.T) {
 	// floorCents、ok 保存通过组合入口查询底价的结果与是否生效。
 	if floorCents, ok := set.FloorForItem(ctx, "acc1", "item-1"); ok || floorCents != 0 {
 		t.Fatalf("组合入口底价方法异常: floor=%d ok=%v", floorCents, ok)
+	}
+	// added、addErr 保存通过组合入口录入候选的结果与失败原因；未配置 AI 时必须走降级而不是报错。
+	added, addErr := set.AddCandidate(ctx, 1, "卖家标题：某品牌 X1 199 包邮")
+	if addErr != nil || added.ID == 0 || len(added.Parsed.Notes) != 1 || added.Parsed.Notes[0] != noteUnconfiguredAI {
+		t.Fatalf("组合入口候选录入异常: %+v err=%v", added, addErr)
+	}
+	// _, screenErr 保存通过组合入口筛选候选的失败原因；候选由 AddCandidate 写入筛选服务的独立仓储，
+	// 因此这里断言的是「候选不存在」这一确定性结果，用于证明 ScreenCandidate 没有被其他嵌入服务遮蔽。
+	_, screenErr := set.ScreenCandidate(ctx, 1, added.ID)
+	if !errors.Is(screenErr, ErrCandidateNotFound) {
+		t.Fatalf("组合入口筛选方法异常: %v", screenErr)
+	}
+	// _, listErr 保存通过组合入口读取行情样本的失败原因；空关键词必须被应用层校验拒绝且不触达存储层。
+	_, listErr := set.ListSamples(ctx, 1, "   ", 0)
+	if listErr == nil {
+		t.Fatal("组合入口行情样本列表异常：空关键词应被拒绝")
+	}
+	// _, searchErr 保存通过组合入口发起行情搜索的失败原因；账号标识为空必须在平台请求之前被拒绝。
+	_, searchErr := set.SearchMarket(ctx, 1, "", "耳机")
+	if searchErr == nil || market.searcher.calls != 0 {
+		t.Fatalf("组合入口行情搜索方法异常: err=%v calls=%d", searchErr, market.searcher.calls)
+	}
+}
+
+// TestNewServiceSetKeepsNilServicesUnset 验证任一服务为 nil 时对应字段保持未装配，
+// 调用方得到空指针错误而不是静默成功：组合根漏装配必须暴露，不能被误认为服务可用。
+func TestNewServiceSetKeepsNilServicesUnset(t *testing.T) {
+	// ledger 保存台账夹具；market 保存行情夹具。
+	ledger, market := newLedgerFixture(t), newMarketFixture(t)
+	// set 是只装配了台账与行情两个服务的组合入口。
+	set := NewServiceSet(ledger.service, nil, market.service, nil, nil)
+	if set.Service != ledger.service || set.MarketService != market.service {
+		t.Fatalf("已传入的服务必须原样装配: %+v", set)
+	}
+	if set.FloorLookupService != nil || set.CandidateService != nil || set.ScreeningService != nil {
+		t.Fatalf("未传入的服务必须保持未装配: %+v", set)
 	}
 }
