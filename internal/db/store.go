@@ -56,10 +56,14 @@ type Store struct {
 	ResaleMarket *ResaleMarketSamples
 	// ResaleCandidates 保存转卖工作台的选品池候选，含 AI 解析结果原文。
 	ResaleCandidates *ResaleCandidates
-	Tokens           *AccountTokens
-	Renewal          *RenewalStore
-	LoginLogs        *AccountLoginLogs
-	RiskLogs         *RiskControlLogs
+	// ResaleInspections 保存转卖工作台的验货记录；追加式，只新增不覆盖。
+	ResaleInspections *ResaleInspections
+	// ResaleDrafts 保存转卖工作台的待上架草稿。
+	ResaleDrafts *ResaleDrafts
+	Tokens       *AccountTokens
+	Renewal      *RenewalStore
+	LoginLogs    *AccountLoginLogs
+	RiskLogs     *RiskControlLogs
 	// SecurityAudit 保存敏感配置访问审计记录。
 	SecurityAudit *SecurityAuditLogs
 	Chats         *ChatStore
@@ -130,6 +134,8 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		ResaleCosts:             &ResaleCostSettingsStore{DB: db, Dialect: dialect},
 		ResaleMarket:            &ResaleMarketSamples{DB: db, Dialect: dialect},
 		ResaleCandidates:        &ResaleCandidates{DB: db, Dialect: dialect},
+		ResaleInspections:       &ResaleInspections{DB: db, Dialect: dialect},
+		ResaleDrafts:            &ResaleDrafts{DB: db, Dialect: dialect},
 		Tokens:                  &AccountTokens{DB: db, Dialect: dialect, codec: codec},
 		Renewal:                 &RenewalStore{DB: db, Dialect: dialect},
 		LoginLogs:               &AccountLoginLogs{DB: db},

@@ -1,12 +1,20 @@
 import { describe, expect, test } from 'vitest';
 import {
+  draftToEditDraft,
   formatAskPrice,
   formatBasisPoints,
   formatConfidence,
+  formatDraftLocation,
+  formatDraftOriginalPrice,
+  formatDraftPostage,
+  formatDraftStatus,
   formatExpectedYuan,
+  formatImageCount,
+  formatInspectionResult,
   formatMarketPrice,
   formatMarketShipping,
   formatMarketStats,
+  formatOptionalNote,
   formatOptionalYuan,
   formatParsedFreeShipping,
   formatPressureDays,
@@ -14,13 +22,15 @@ import {
   formatScreeningLayerLabel,
   formatScreeningValue,
   formatSignedYuan,
+  formatUnixSeconds,
+  formatUnboxed,
   formatYuan,
   fromDateTimeLocal,
   purchaseToDraft,
   settingsToDraft,
   toDateTimeLocal,
 } from './format';
-import type { ResaleMarketSample, ResaleMarketStats, ResalePurchase } from './types';
+import type { ResaleDraft, ResaleMarketSample, ResaleMarketStats, ResalePurchase } from './types';
 
 // purchase 是草稿转换测试使用的完整采购单 UI 模型。
 const purchase: ResalePurchase = {
@@ -157,5 +167,81 @@ describe('行情与候选展示格式化', /* 当前测试组验证零值与未�
     expect(formatPressureDays(0)).toBe('流动性未知');
     expect(formatProfitPerDay('3.50', 7)).toBe('¥3.50/天');
     expect(formatProfitPerDay('0.00', 0)).toBe('无法估算');
+  });
+});
+
+// draft 是草稿展示与编辑转换测试使用的完整服务端模型，发货地已选择。
+const draft: ResaleDraft = {
+  id: 21, purchaseId: 3, listedCookieId: 'cookie-1', title: '二手显示器', description: '成色良好', price: '169.00',
+  originalPrice: '199.00', quantity: 1, postageMode: 'fixed', postage: '12.00',
+  location: { area: '滨江区', city: '杭州市', divisionId: '330108', longitude: 120.2, latitude: 30.2, poiId: 'poi-1', poiName: '某小区', province: '浙江省' },
+  catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '7001', imageIds: [7, 9], status: 'draft',
+  publishedItemId: '', publishedItemUrl: '', createdAt: 1700000200, updatedAt: 1700000300,
+};
+
+describe('验货与上架草稿展示格式化', /* 当前测试组验证门禁相关状态与发货地缺失不会被渲染成可发布的样子。 */ () => {
+  test('验货结论与拆封事实使用固定中文标签且未知结论不空白', /* 当前回调验证服务端扩展取值不会渲染出空白。 */ () => {
+    expect(formatInspectionResult('pass')).toBe('通过');
+    expect(formatInspectionResult('fail')).toBe('不通过');
+    expect(formatInspectionResult('unknown')).toBe('unknown');
+    expect(formatUnboxed(true)).toBe('已拆封');
+    expect(formatUnboxed(false)).toBe('原封未拆');
+  });
+
+  test('草稿状态标签区分已上架与结果不确定', /* 当前回调验证不确定状态不会被渲染成普通文字。 */ () => {
+    expect(formatDraftStatus('draft')).toBe('草稿');
+    expect(formatDraftStatus('published')).toBe('已上架');
+    expect(formatDraftStatus('uncertain')).toBe('结果不确定');
+    expect(formatDraftStatus('future')).toBe('future');
+  });
+
+  test('包邮模式不再展示金额而固定邮费展示金额', /* 当前回调验证包邮不会被误读为仍有运费。 */ () => {
+    expect(formatDraftPostage('free', '0.00')).toBe('包邮');
+    expect(formatDraftPostage('fixed', '12.00')).toBe('固定邮费 ¥12.00');
+  });
+
+  test('不展示原价的零值与空串不会被渲染成免费', /* 当前回调验证 0.00 原价不会被误读为免费。 */ () => {
+    expect(formatDraftOriginalPrice('199.00')).toBe('¥199.00');
+    expect(formatDraftOriginalPrice('0.00')).toBe('不展示原价');
+    expect(formatDraftOriginalPrice('')).toBe('不展示原价');
+  });
+
+  test('未选择发货地时给出可操作提示而不是空白', /* 当前回调验证 null 不会被渲染成全空发货地。 */ () => {
+    expect(formatDraftLocation(draft.location)).toBe('浙江省 杭州市 滨江区 某小区');
+    expect(formatDraftLocation(null)).toBe('尚未选择发货地');
+    expect(formatDraftLocation({ ...draft.location!, area: '', city: '', poiName: '' })).toBe('浙江省');
+    expect(formatDraftLocation({ ...draft.location!, province: '', city: '', area: '', poiName: '' })).toBe('发货地信息不完整');
+  });
+
+  test('实拍图张数为零时明确提示发布前还缺实拍图', /* 当前回调验证零张不会被渲染成可发布状态。 */ () => {
+    expect(formatImageCount(2)).toBe('2 张实拍图');
+    expect(formatImageCount(0)).toBe('尚无实拍图');
+  });
+
+  test('Unix 秒展示为本地时间且零值与非法值不渲染成 1970 年', /* 当前回调验证未填写时间不会被误读为真实时间。 */ () => {
+    // seconds 是本地时间 2026-01-02T03:04 对应的 Unix 秒。
+    const seconds = Math.floor(new Date(2026, 0, 2, 3, 4).getTime() / 1000);
+    expect(formatUnixSeconds(seconds)).toBe('2026-01-02 03:04');
+    expect(formatUnixSeconds(0)).toBe('未填写');
+    expect(formatUnixSeconds(Number.NaN)).toBe('未填写');
+  });
+
+  test('空白备注回落到调用方给定的兜底文案', /* 当前回调验证空白备注不会渲染成空行。 */ () => {
+    expect(formatOptionalNote('边框轻微磕痕', '无')).toBe('边框轻微磕痕');
+    expect(formatOptionalNote('   ', '无')).toBe('无');
+    expect(formatOptionalNote('', '未发现瑕疵')).toBe('未发现瑕疵');
+  });
+
+  test('草稿转编辑草稿保留发货地与金额且不引入状态与发布结果', /* 当前回调验证编辑草稿不携带服务端事实字段。 */ () => {
+    expect(draftToEditDraft(draft)).toEqual({
+      listedCookieId: 'cookie-1', title: '二手显示器', description: '成色良好', price: '169.00', originalPrice: '199.00',
+      quantity: 1, postageMode: 'fixed', postage: '12.00', location: draft.location,
+      catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '7001', imageIds: [7, 9],
+    });
+    // editDraft 是转换后的编辑草稿，用于证明它不持有状态与发布结果字段。
+    const editDraft = draftToEditDraft(draft);
+    expect(editDraft).not.toHaveProperty('status');
+    expect(editDraft).not.toHaveProperty('publishedItemId');
+    expect(draftToEditDraft({ ...draft, location: null }).location).toBeNull();
   });
 });

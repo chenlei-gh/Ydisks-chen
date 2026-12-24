@@ -76,6 +76,14 @@ const ResaleLedger = lazy(/* ResaleLedger 页面按路由激活时加载。 */ (
 const ResaleMarket = lazy(/* ResaleMarket 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleMarket'));
 // ResaleCandidates 是按需加载的选品池页面，避免未访问时载入原文录入与四层筛选留痕代码。
 const ResaleCandidates = lazy(/* ResaleCandidates 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleCandidates'));
+// ResaleInspections 是按需加载的验货记录页面，避免未访问时载入验货编辑器与实拍图选择代码。
+const ResaleInspections = lazy(/* ResaleInspections 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleInspections'));
+// ResaleDrafts 是按需加载的上架草稿页面，避免未访问时载入类目推荐与发布门禁代码。
+const ResaleDrafts = lazy(/* ResaleDrafts 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleDrafts'));
+// LibraryImageIDPicker 供验货页与上架草稿页多选图片库实拍图，仅在打开选择器时加载。
+const LibraryImageIDPicker = lazy(/* 多选图片库选择器随转卖页面路由按需加载。 */ () => import('../features/library/components/LibraryImageIDPicker'));
+// ResaleLocationPicker 供上架草稿页选择发货地，仅在打开选择器时加载。
+const ResaleLocationPicker = lazy(/* 发货地选择器随上架草稿页路由按需加载。 */ () => import('../features/items/components/ResaleLocationPicker'));
 // Notifications 是按需加载的通知页面，避免首屏载入通知配置代码。
 const Notifications = lazy(/* Notifications 页面按路由激活时加载。 */ () => import('../features/notifications/pages/Notifications'));
 // Chat 是按需加载的聊天页面，避免未访问时载入聊天历史和 WebSocket 视图。
@@ -145,6 +153,8 @@ export const AppContent: React.FC<AppContentProps> = ({
       case 'resale': return <ResaleLedger />;
       case 'resale-market': return <ResaleMarket />;
       case 'resale-candidates': return <ResaleCandidates />;
+      case 'resale-inspections': return <ResaleInspections libraryImageIDPicker={LibraryImageIDPicker} />;
+      case 'resale-drafts': return <ResaleDrafts libraryImageIDPicker={LibraryImageIDPicker} resaleLocationPicker={ResaleLocationPicker} />;
       case 'notifications': return <Notifications isAdmin={isAdmin} />;
       case 'logs': return isAdmin ? <RuntimeLogs /> : <Dashboard />;
       case 'settings': return isAdmin ? <Settings /> : <Dashboard />;

@@ -10,27 +10,41 @@ vi.mock('../../../shared/api-contract/client', /* contractModuleFactory 提供�
   runContractRequest: /* executeMock 直接执行请求回调。 */ async (/* execute 是适配器构造的请求动作。 */ execute: (signal: AbortSignal) => Promise<{ /** data 是成功响应体。 */ data?: unknown }>) => (await execute(new AbortController().signal)).data,
 }));
 
+import { ApiError } from '../../../shared/http/client';
 import {
   addResaleCandidate,
+  addResaleInspection,
+  createResaleDraft,
   createResalePurchase,
   deleteResaleCandidate,
+  deleteResaleDraft,
   deleteResalePurchase,
+  getLatestResaleInspection,
   getResaleCandidate,
   getResaleCostSettings,
+  getResaleDraft,
   getResaleMarketCategoryStats,
   getResaleMarketKeywordStats,
   getResalePurchase,
   listResaleAccountOptions,
   listResaleCandidates,
+  listResaleDrafts,
+  listResaleInspections,
   listResaleMarketCategories,
   listResaleMarketSamples,
   listResalePurchases,
+  publishResaleDraft,
+  recommendDraftCategory,
   saveResaleCostSettings,
   screenResaleCandidate,
   searchResaleMarket,
   toAccountOption,
   toCandidate,
   toCostSettings,
+  toDraft,
+  toDraftCategory,
+  toDraftLocation,
+  toInspection,
   toMarketSample,
   toMarketSearchResult,
   toMarketStats,
@@ -39,9 +53,10 @@ import {
   toScreeningLayer,
   toScreeningResult,
   updateResaleCandidateDecision,
+  updateResaleDraft,
   updateResalePurchase,
 } from './api';
-import type { ResalePurchaseDraft } from './types';
+import type { ResaleDraftDraft, ResaleInspectionDraft, ResalePurchaseDraft } from './types';
 
 // purchaseTransport 是转换测试使用的完整采购单传输对象，金额为服务端元字符串。
 const purchaseTransport = {
@@ -299,5 +314,159 @@ describe('行情搜索与选品池 API 适配器', /* 行情与候选测试覆�
     // disabledOption 是停用且无凭证账号的转换结果，用于验证下拉可选性判断字段。
     const disabledOption = toAccountOption({ ...accountDetailTransport, id: 'cookie-2', nickname: '', username: 'other', enabled: false, has_cookie: false });
     expect(disabledOption).toEqual({ id: 'cookie-2', nickname: '', username: 'other', enabled: false, hasCookie: false });
+  });
+});
+
+// inspectionTransport 是验货记录转换测试使用的完整传输对象；该契约不含任何金额字段。
+const inspectionTransport = {
+  id: 11, purchase_id: 3, result: 'pass' as const, unboxed: true, accessories: '原装充电器', serial_no: 'SN123456',
+  flaw_note: '边框轻微磕痕', image_ids: [7, 9], inspected_at: 1700000000, created_at: 1700000100,
+};
+
+// draftLocationTransport 是草稿发货地转换测试使用的完整传输对象，八字段全部必填。
+const draftLocationTransport = {
+  area: '滨江区', city: '杭州市', division_id: '330108', longitude: 120.2, latitude: 30.2, poi_id: 'poi-1', poi_name: '某小区', province: '浙江省',
+};
+
+// draftTransport 是上架草稿转换测试使用的完整传输对象，金额为服务端元字符串。
+const draftTransport = {
+  id: 21, purchase_id: 3, listed_cookie_id: 'cookie-1', title: '二手显示器', description: '成色良好', price: '169.00',
+  original_price: '199.00', quantity: 1, postage_mode: 'fixed' as const, postage: '12.00', location: draftLocationTransport,
+  cat_id: '5001', cat_name: '数码', channel_cat_id: '6001', tb_cat_id: '7001', image_ids: [7, 9], status: 'draft' as const,
+  published_item_id: '', published_item_url: '', created_at: 1700000200, updated_at: 1700000300,
+};
+
+// inspectionDraft 是追加验货测试使用的最小合法草稿，结论已显式选定。
+const inspectionDraft: ResaleInspectionDraft = {
+  result: 'pass', unboxed: true, accessories: '原装充电器', serialNo: 'SN123456', flawNote: '', imageIds: [7, 9], inspectedAt: 0,
+};
+
+// listingDraft 是生成与覆盖草稿测试使用的最小合法草稿；发货地为 null 表示使用者尚未选择。
+const listingDraft: ResaleDraftDraft = {
+  listedCookieId: 'cookie-1', title: '二手显示器', description: '成色良好', price: '169.00', originalPrice: '', quantity: 1,
+  postageMode: 'free', postage: '0.00', location: null, catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '', imageIds: [7],
+};
+
+describe('验货门禁与上架草稿 API 适配器', /* 验货与草稿测试覆盖门禁读法、发货地 null 语义、请求体映射与平台类目推荐。 */ () => {
+  beforeEach(/* 当前回调重置契约客户端替身并提供默认响应。 */ () => {
+    vi.clearAllMocks();
+    getMock.mockResolvedValue({ data: [] });
+    postMock.mockResolvedValue({ data: draftTransport });
+    putMock.mockResolvedValue({ data: draftTransport });
+    deleteMock.mockResolvedValue({ data: { success: true } });
+  });
+
+  test('验货记录转换为 UI 模型并在图片不是数组时归一为空数组', /* 当前回调验证实拍图缺失不会让页面遍历失败。 */ () => {
+    expect(toInspection(inspectionTransport)).toEqual({
+      id: 11, purchaseId: 3, result: 'pass', unboxed: true, accessories: '原装充电器', serialNo: 'SN123456',
+      flawNote: '边框轻微磕痕', imageIds: [7, 9], inspectedAt: 1700000000, createdAt: 1700000100,
+    });
+    expect(toInspection({ ...inspectionTransport, image_ids: null as never }).imageIds).toEqual([]);
+  });
+
+  test('验货列表按采购单主键请求并在非数组响应时归一为空列表', /* 当前回调验证空记录不会被渲染成错误。 */ async () => {
+    getMock.mockResolvedValue({ data: [inspectionTransport] });
+    expect(await listResaleInspections(3)).toEqual([toInspection(inspectionTransport)]);
+    expect(getMock).toHaveBeenCalledWith('/api/v1/resale/purchases/{purchase_id}/inspections', expect.objectContaining({ params: { path: { purchase_id: 3 } } }));
+    getMock.mockResolvedValue({ data: null });
+    expect(await listResaleInspections(3)).toEqual([]);
+  });
+
+  test('最新验货记录在 404 时返回 null 而不是抛出', /* 当前回调验证「尚无记录或采购单不存在」都按没有可用通过结论处理。 */ async () => {
+    getMock.mockResolvedValue({ data: inspectionTransport });
+    expect((await getLatestResaleInspection(3))?.id).toBe(11);
+    getMock.mockRejectedValue(new ApiError(404, { code: 'not_found', message: '该采购单尚无验货记录' }));
+    expect(await getLatestResaleInspection(3)).toBeNull();
+  });
+
+  test('最新验货记录在非 404 失败时原样抛出', /* 当前回调验证服务端故障不会被误当成「尚未验货」而静默放行。 */ async () => {
+    getMock.mockRejectedValue(new ApiError(500, { code: 'internal', message: '查询最新验货记录失败' }));
+    await expect(getLatestResaleInspection(3)).rejects.toThrow('查询最新验货记录失败');
+  });
+
+  test('追加验货提交完整请求体且结论未选择时拒绝提交', /* 当前回调验证空结论绝不静默写成任何结论。 */ async () => {
+    postMock.mockResolvedValue({ data: inspectionTransport });
+    expect((await addResaleInspection(3, inspectionDraft)).result).toBe('pass');
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/purchases/{purchase_id}/inspections', expect.objectContaining({
+      params: { path: { purchase_id: 3 } },
+      body: { result: 'pass', unboxed: true, accessories: '原装充电器', serial_no: 'SN123456', flaw_note: '', image_ids: [7, 9], inspected_at: 0 },
+    }));
+    expect(postMock).toHaveBeenCalledTimes(1);
+    await expect(addResaleInspection(3, { ...inspectionDraft, result: '' })).rejects.toThrow('请先选择验货结论');
+    expect(postMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('草稿发货地在响应为 null 或缺失时保留 null', /* 当前回调验证未选择发货地不会被伪造成全空发货地。 */ () => {
+    expect(toDraftLocation(draftLocationTransport)).toEqual({
+      area: '滨江区', city: '杭州市', divisionId: '330108', longitude: 120.2, latitude: 30.2, poiId: 'poi-1', poiName: '某小区', province: '浙江省',
+    });
+    expect(toDraftLocation(null)).toBeNull();
+    expect(toDraftLocation(undefined)).toBeNull();
+  });
+
+  test('草稿转换为 UI 模型并保留金额字符串与 null 发货地', /* 当前回调验证金额不换算且发货地缺失语义不丢失。 */ () => {
+    expect(toDraft(draftTransport)).toEqual({
+      id: 21, purchaseId: 3, listedCookieId: 'cookie-1', title: '二手显示器', description: '成色良好', price: '169.00',
+      originalPrice: '199.00', quantity: 1, postageMode: 'fixed', postage: '12.00',
+      location: { area: '滨江区', city: '杭州市', divisionId: '330108', longitude: 120.2, latitude: 30.2, poiId: 'poi-1', poiName: '某小区', province: '浙江省' },
+      catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '7001', imageIds: [7, 9], status: 'draft',
+      publishedItemId: '', publishedItemUrl: '', createdAt: 1700000200, updatedAt: 1700000300,
+    });
+    expect(toDraft({ ...draftTransport, location: null, image_ids: null as never })).toMatchObject({ location: null, imageIds: [] });
+  });
+
+  test('草稿列表请求不携带任何参数并在非数组响应时归一为空列表', /* 当前回调验证该端点在生成契约里没有 path 与 query。 */ async () => {
+    getMock.mockResolvedValue({ data: [draftTransport] });
+    expect(await listResaleDrafts()).toEqual([toDraft(draftTransport)]);
+    expect(getMock).toHaveBeenCalledWith('/api/v1/resale/drafts', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(getMock.mock.calls[0][1]).not.toHaveProperty('params');
+    getMock.mockResolvedValue({ data: null });
+    expect(await listResaleDrafts()).toEqual([]);
+  });
+
+  test('生成草稿在未选择发货地时整体省略该字段', /* 当前回调验证省略与全空发货地在服务端语义不同。 */ async () => {
+    await createResaleDraft(3, listingDraft);
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/purchases/{purchase_id}/drafts', expect.objectContaining({ params: { path: { purchase_id: 3 } } }));
+    // body 是生成草稿提交的实际请求体。
+    const body = postMock.mock.calls[0][1].body;
+    expect(body).not.toHaveProperty('location');
+    expect(body).toMatchObject({ listed_cookie_id: 'cookie-1', title: '二手显示器', price: '169.00', quantity: 1, postage_mode: 'free', postage: '0.00', cat_id: '5001', cat_name: '数码', channel_cat_id: '6001', image_ids: [7] });
+  });
+
+  test('已选择发货地时提交完整八字段', /* 当前回调验证发货地不会被拆成可选字段而漏项。 */ async () => {
+    await createResaleDraft(3, { ...listingDraft, location: toDraftLocation(draftLocationTransport) });
+    expect(postMock.mock.calls[0][1].body.location).toEqual(draftLocationTransport);
+  });
+
+  test('覆盖草稿按主键提交并显式携带标题', /* 当前回调验证编辑端口没有写稿兜底，标题必须随请求提交。 */ async () => {
+    await updateResaleDraft(21, listingDraft);
+    expect(putMock).toHaveBeenCalledWith('/api/v1/resale/drafts/{draft_id}', expect.objectContaining({ params: { path: { draft_id: 21 } }, body: expect.objectContaining({ title: '二手显示器' }) }));
+  });
+
+  test('单条读取与删除按数字主键请求', /* 当前回调验证路径参数使用生成契约的数字类型。 */ async () => {
+    getMock.mockResolvedValue({ data: draftTransport });
+    expect((await getResaleDraft(21)).title).toBe('二手显示器');
+    expect(getMock).toHaveBeenCalledWith('/api/v1/resale/drafts/{draft_id}', expect.objectContaining({ params: { path: { draft_id: 21 } } }));
+    expect(await deleteResaleDraft(21)).toBeUndefined();
+    expect(deleteMock).toHaveBeenCalledWith('/api/v1/resale/drafts/{draft_id}', expect.objectContaining({ params: { path: { draft_id: 21 } } }));
+  });
+
+  test('发布草稿不携带请求体', /* 当前回调验证发布内容只能来自已落库草稿，前端无法在发布时临时改价。 */ async () => {
+    expect((await publishResaleDraft(21)).id).toBe(21);
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/drafts/{draft_id}/publish', expect.objectContaining({ params: { path: { draft_id: 21 } } }));
+    expect(postMock.mock.calls[0][1]).not.toHaveProperty('body');
+  });
+
+  test('类目推荐在频道类目缺失时归一为空串', /* 当前回调验证草稿校验要求频道类目必填，页面必须能识别缺失并要求手填。 */ () => {
+    expect(toDraftCategory({ cat_id: '5001', cat_name: '数码', channel_cat_id: '6001', tb_cat_id: '7001' })).toEqual({ catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '7001' });
+    expect(toDraftCategory({ cat_id: '5001', cat_name: '数码' })).toEqual({ catId: '5001', catName: '数码', channelCatId: '', tbCatId: '' });
+  });
+
+  test('类目推荐提交账号与关键词且在 success 为 false 时返回 null', /* 当前回调验证失败响应不会把不可信类目写入草稿。 */ async () => {
+    postMock.mockResolvedValue({ data: { success: true, category: { cat_id: '5001', cat_name: '数码', channel_cat_id: '6001' } } });
+    expect(await recommendDraftCategory('cookie-1', '显示器')).toEqual({ catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '' });
+    expect(postMock).toHaveBeenCalledWith('/api/v1/items/publish-categories/recommend', expect.objectContaining({ body: { cookie_id: 'cookie-1', keyword: '显示器' } }));
+    postMock.mockResolvedValue({ data: { success: false, category: { cat_id: '', cat_name: '' } } });
+    expect(await recommendDraftCategory('cookie-1', '显示器')).toBeNull();
   });
 });

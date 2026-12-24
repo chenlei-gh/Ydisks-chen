@@ -214,6 +214,26 @@ func (r *ResalePurchases) FloorByListedItem(ctx context.Context, cookieID, itemI
 	return floorCents, nil
 }
 
+// ExistsByListedItem 判断指定账号下的指定平台商品是否关联了任何转卖采购单，命中即视为实物订单。
+// 这是发货单号门禁的实物判定依据：虚拟卡密订单不可能命中任何采购单，因此虚拟链路零变化。
+// 与 FloorByListedItem 同样不带 user 过滤：自动化执行器只有账号标识可用，沿用同一口径。
+// 只读存在性判断，不返回任何金额或归属信息，避免门禁读到不必要的业务数据。
+func (r *ResalePurchases) ExistsByListedItem(ctx context.Context, cookieID, itemID string) (bool, error) {
+	// marker 保存只用于判断存在的常量占位列。
+	var marker int
+	// err 保存查询错误。
+	err := r.DB.QueryRowContext(ctx,
+		`SELECT 1 FROM resale_purchases WHERE listed_cookie_id=? AND listed_item_id=? LIMIT 1`,
+		cookieID, itemID).Scan(&marker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ResaleCostSettingsStore 是成本参数的数据库访问入口。
 type ResaleCostSettingsStore struct {
 	// DB 是共享数据库连接池。

@@ -1,3 +1,6 @@
+import type { LibraryImageIDPickerComponent } from '../../../shared/ui/imageSource';
+import type { ResaleLocationPickerComponent } from '../../../shared/ui/resaleLocation';
+
 /** ResalePurchaseStatus 是采购单在台账中的生命周期状态，取值与后端契约枚举逐值一致。 */
 export type ResalePurchaseStatus = 'pending_inspect' | 'inspected' | 'listed' | 'sold' | 'returned' | 'abandoned';
 
@@ -348,3 +351,253 @@ export const RESALE_CONFIDENCE_LEVEL_LABELS: Readonly<Record<string, string>> = 
 
 /** RESALE_RAW_TEXT_MAX_CHARS 是候选原文的字符上限，与服务端校验一致，用于在提交前给出可理解的提示。 */
 export const RESALE_RAW_TEXT_MAX_CHARS = 20000;
+
+/** ResaleInspectionResult 是验货结论；只有 pass 允许生成与发布上架草稿，不存在「未知即通过」的第三种取值。 */
+export type ResaleInspectionResult = 'pass' | 'fail';
+
+/** ResaleInspection 是验货记录页面使用的服务端模型；记录只能追加，门禁只读最新一条的结论。 */
+export interface ResaleInspection {
+  /** id 是验货记录主键。 */
+  id: number;
+  /** purchaseId 是被验货的采购单主键。 */
+  purchaseId: number;
+  /** result 是验货结论；只有 pass 允许生成与发布上架草稿。 */
+  result: ResaleInspectionResult;
+  /** unboxed 表示到货时是否已拆封；false 表示原封未拆。 */
+  unboxed: boolean;
+  /** accessories 是实际到货的配件清单文本。 */
+  accessories: string;
+  /** serialNo 是实物序列号文本，供售后与退货核对。 */
+  serialNo: string;
+  /** flawNote 是瑕疵说明文本；未发现瑕疵时为空串。 */
+  flawNote: string;
+  /** imageIds 是验货实拍图的图片库主键集合，按首次出现顺序去重；没有附图时为空数组。 */
+  imageIds: number[];
+  /** inspectedAt 是实际验货时间（Unix 秒）；0 表示由服务端按当前时间写入。 */
+  inspectedAt: number;
+  /** createdAt 是记录写入时间（Unix 秒）。 */
+  createdAt: number;
+}
+
+/** ResaleInspectionDraft 是验货编辑器提交的草稿；结论为空串表示使用者尚未选择，提交前必须显式选定。 */
+export interface ResaleInspectionDraft {
+  /** result 是验货结论；空串表示尚未选择，转换请求时直接抛出，绝不静默写成任何结论。 */
+  result: ResaleInspectionResult | '';
+  /** unboxed 表示到货时是否已拆封。 */
+  unboxed: boolean;
+  /** accessories 是实际到货的配件清单文本。 */
+  accessories: string;
+  /** serialNo 是实物序列号文本。 */
+  serialNo: string;
+  /** flawNote 是瑕疵说明文本。 */
+  flawNote: string;
+  /** imageIds 是验货实拍图的图片库主键集合，第一张为主图。 */
+  imageIds: number[];
+  /** inspectedAt 是实际验货时间（Unix 秒）；0 表示交给服务端按当前时间写入。 */
+  inspectedAt: number;
+}
+
+/** ResaleDraftStatus 是上架草稿状态；uncertain 表示远端结果不确定，永久禁止自动重放。 */
+export type ResaleDraftStatus = 'draft' | 'published' | 'uncertain';
+
+/** ResaleDraftPostageMode 是草稿邮费模式；包邮时邮费金额必须为零，固定邮费时必须大于零。 */
+export type ResaleDraftPostageMode = 'free' | 'fixed';
+
+/** ResaleDraftLocation 是上架草稿使用的发货地；八个字段全部必填，未选择发货地时草稿整体为 null 而不是全空对象。 */
+export interface ResaleDraftLocation {
+  /** area 是发货地的区县名称。 */
+  area: string;
+  /** city 是发货地的城市名称。 */
+  city: string;
+  /** divisionId 是平台行政区划标识；发布实物时必须非空。 */
+  divisionId: string;
+  /** longitude 是发货地经度，合法范围为负 180 到 180。 */
+  longitude: number;
+  /** latitude 是发货地纬度，合法范围为负 90 到 90。 */
+  latitude: number;
+  /** poiId 是地图服务返回的兴趣点标识，可为空串。 */
+  poiId: string;
+  /** poiName 是地图服务返回的兴趣点名称，可为空串。 */
+  poiName: string;
+  /** province 是发货地的省份名称；发布实物时必须非空。 */
+  province: string;
+}
+
+/** ResaleDraft 是上架草稿页面使用的服务端模型；金额保留服务端元字符串，页面不重算。 */
+export interface ResaleDraft {
+  /** id 是草稿主键。 */
+  id: number;
+  /** purchaseId 是草稿对应的采购单主键。 */
+  purchaseId: number;
+  /** listedCookieId 是执行上架的账号标识。 */
+  listedCookieId: string;
+  /** title 是商品标题。 */
+  title: string;
+  /** description 是商品描述。 */
+  description: string;
+  /** price 是售价，单位为元。 */
+  price: string;
+  /** originalPrice 是原价，单位为元；"0.00" 表示不展示原价。 */
+  originalPrice: string;
+  /** quantity 是库存数量；转卖是单件生意，固定为 1。 */
+  quantity: number;
+  /** postageMode 是邮费模式。 */
+  postageMode: ResaleDraftPostageMode;
+  /** postage 是邮费金额，单位为元；包邮时为 "0.00"。 */
+  postage: string;
+  /** location 是实物发布必需的发货地；null 表示使用者尚未选择，发布会被拒绝。 */
+  location: ResaleDraftLocation | null;
+  /** catId 是闲鱼类目主键。 */
+  catId: string;
+  /** catName 是闲鱼类目名称。 */
+  catName: string;
+  /** channelCatId 是闲鱼频道类目主键。 */
+  channelCatId: string;
+  /** tbCatId 是可选的淘宝类目主键；未填写时为空串。 */
+  tbCatId: string;
+  /** imageIds 是实拍图的图片库主键集合，按首次出现顺序去重；没有附图时为空数组。 */
+  imageIds: number[];
+  /** status 是草稿状态；uncertain 永久禁止自动重放。 */
+  status: ResaleDraftStatus;
+  /** publishedItemId 是发布成功后平台返回的商品标识；未发布时为空串。 */
+  publishedItemId: string;
+  /** publishedItemUrl 是发布成功后平台返回的商品详情地址；未发布时为空串。 */
+  publishedItemUrl: string;
+  /** createdAt 是记录创建时间（Unix 秒）。 */
+  createdAt: number;
+  /** updatedAt 是最近更新时间（Unix 秒）。 */
+  updatedAt: number;
+}
+
+/** ResaleDraftDraft 是上架草稿编辑器提交的草稿；状态与发布结果都是服务端事实，因此不在草稿中。 */
+export interface ResaleDraftDraft {
+  /** listedCookieId 是执行上架的账号标识，必填。 */
+  listedCookieId: string;
+  /** title 是商品标题；生成时可留空由写稿端口填充，编辑时必须显式非空。 */
+  title: string;
+  /** description 是商品描述；生成时可留空由写稿端口填充。 */
+  description: string;
+  /** price 是售价，单位为元，必须大于零。 */
+  price: string;
+  /** originalPrice 是原价，单位为元；空串表示不展示原价。 */
+  originalPrice: string;
+  /** quantity 是库存数量；转卖是单件生意，只能是 1。 */
+  quantity: number;
+  /** postageMode 是邮费模式。 */
+  postageMode: ResaleDraftPostageMode;
+  /** postage 是邮费金额，单位为元；包邮时必须为零。 */
+  postage: string;
+  /** location 是实物发布必需的发货地；null 表示尚未选择，请求体会整体省略该字段。 */
+  location: ResaleDraftLocation | null;
+  /** catId 是闲鱼类目主键，必填。 */
+  catId: string;
+  /** catName 是闲鱼类目名称，必填。 */
+  catName: string;
+  /** channelCatId 是闲鱼频道类目主键，必填；平台类目推荐可能给不出该值，此时页面必须阻断并要求手填。 */
+  channelCatId: string;
+  /** tbCatId 是可选的淘宝类目主键。 */
+  tbCatId: string;
+  /** imageIds 是实拍图的图片库主键集合，第一张为主图；发布实物前必须至少一张。 */
+  imageIds: number[];
+}
+
+/** ResaleDraftCategory 是类目推荐端点返回的发布类目；频道类目在传输契约里可选，草稿校验却要求必填。 */
+export interface ResaleDraftCategory {
+  /** catId 是闲鱼类目主键。 */
+  catId: string;
+  /** catName 是闲鱼类目名称。 */
+  catName: string;
+  /** channelCatId 是闲鱼频道类目主键；缺失时归一为空串，页面必须提示使用者手填。 */
+  channelCatId: string;
+  /** tbCatId 是可选的淘宝类目主键；缺失时归一为空串。 */
+  tbCatId: string;
+}
+
+/** ResaleInspectionsProps 描述验货页面从应用壳接收的可选注入项。 */
+export interface ResaleInspectionsProps {
+  /** libraryImageIDPicker 是应用壳按需注入的多选图片库选择器；缺省时验货页不显示选图入口。 */
+  libraryImageIDPicker?: LibraryImageIDPickerComponent;
+}
+
+/** ResaleDraftsProps 描述上架草稿页面从应用壳接收的可选注入项。 */
+export interface ResaleDraftsProps {
+  /** libraryImageIDPicker 是应用壳按需注入的多选图片库选择器；缺省时草稿页不显示实拍图入口。 */
+  libraryImageIDPicker?: LibraryImageIDPickerComponent;
+  /** resaleLocationPicker 是应用壳按需注入的发货地选择器；缺省时草稿页不显示发货地入口。 */
+  resaleLocationPicker?: ResaleLocationPickerComponent;
+}
+
+/** RESALE_INSPECTION_RESULT_LABELS 保存验货结论到中文标签的固定映射，供记录列表与编辑器共用。 */
+export const RESALE_INSPECTION_RESULT_LABELS: Readonly<Record<ResaleInspectionResult, string>> = {
+  pass: '通过',
+  fail: '不通过',
+};
+
+/** RESALE_INSPECTION_RESULT_OPTIONS 保存结论选择器使用的可选结论顺序；不提供空串选项，避免出现「未选择即通过」。 */
+export const RESALE_INSPECTION_RESULT_OPTIONS: readonly ResaleInspectionResult[] = ['pass', 'fail'];
+
+/** RESALE_DRAFT_STATUS_LABELS 保存草稿状态到中文标签的固定映射；uncertain 必须显式提示不可自动重放。 */
+export const RESALE_DRAFT_STATUS_LABELS: Readonly<Record<ResaleDraftStatus, string>> = {
+  draft: '草稿',
+  published: '已上架',
+  uncertain: '结果不确定',
+};
+
+/** RESALE_DRAFT_STATUS_OPTIONS 保存状态筛选下拉使用的状态顺序，与草稿生命周期顺序一致。 */
+export const RESALE_DRAFT_STATUS_OPTIONS: readonly ResaleDraftStatus[] = ['draft', 'published', 'uncertain'];
+
+/** RESALE_POSTAGE_MODE_LABELS 保存邮费模式到中文标签的固定映射。 */
+export const RESALE_POSTAGE_MODE_LABELS: Readonly<Record<ResaleDraftPostageMode, string>> = {
+  free: '包邮',
+  fixed: '固定邮费',
+};
+
+/** RESALE_POSTAGE_MODE_OPTIONS 保存邮费模式选择器使用的可选顺序。 */
+export const RESALE_POSTAGE_MODE_OPTIONS: readonly ResaleDraftPostageMode[] = ['free', 'fixed'];
+
+/** RESALE_INSPECTION_IMAGE_MAX 是验货实拍图与草稿实拍图共用的张数上限，与服务端共用校验一致。 */
+export const RESALE_INSPECTION_IMAGE_MAX = 20;
+
+/** RESALE_NOTE_MAX_CHARS 是配件清单与瑕疵说明共用的字符上限，与服务端校验一致。 */
+export const RESALE_NOTE_MAX_CHARS = 2000;
+
+/** RESALE_SERIAL_NO_MAX_CHARS 是实物序列号的字符上限，与服务端校验一致。 */
+export const RESALE_SERIAL_NO_MAX_CHARS = 128;
+
+/** RESALE_DRAFT_TITLE_MAX_CHARS 是草稿标题的字符上限，与服务端校验一致。 */
+export const RESALE_DRAFT_TITLE_MAX_CHARS = 255;
+
+/** RESALE_DRAFT_DESCRIPTION_MAX_CHARS 是草稿描述的字符上限，与服务端校验一致。 */
+export const RESALE_DRAFT_DESCRIPTION_MAX_CHARS = 5000;
+
+/** RESALE_DRAFT_ID_MAX_CHARS 是上架账号标识与四个类目标识共用的字符上限，与服务端校验一致。 */
+export const RESALE_DRAFT_ID_MAX_CHARS = 128;
+
+/** emptyResaleInspectionDraft 返回一份尚未选择结论的验货草稿；结论为空串，页面必须要求使用者显式选定后才能提交。 */
+export const emptyResaleInspectionDraft = (): ResaleInspectionDraft => ({
+  result: '',
+  unboxed: false,
+  accessories: '',
+  serialNo: '',
+  flawNote: '',
+  imageIds: [],
+  inspectedAt: 0,
+});
+
+/** emptyResaleDraftDraft 返回一份可直接编辑的新建上架草稿；发货地为 null 表示尚未选择，库存按转卖单件生意固定为 1。 */
+export const emptyResaleDraftDraft = (): ResaleDraftDraft => ({
+  listedCookieId: '',
+  title: '',
+  description: '',
+  price: '',
+  originalPrice: '',
+  quantity: 1,
+  postageMode: 'free',
+  postage: '0.00',
+  location: null,
+  catId: '',
+  catName: '',
+  channelCatId: '',
+  tbCatId: '',
+  imageIds: [],
+});

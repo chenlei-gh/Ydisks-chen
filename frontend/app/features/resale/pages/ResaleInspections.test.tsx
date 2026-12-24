@@ -1,0 +1,331 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { LibraryImageIDPickerComponent } from '../../../../shared/ui/imageSource';
+import { addResaleInspection, listResaleInspections, listResalePurchases } from '../api';
+import type { ResaleInspection, ResalePurchase } from '../types';
+import ResaleInspections from './ResaleInspections';
+
+vi.mock('../api', /* resaleInspectionsApiMockFactory 提供验货记录页面所需的全部接口替身。 */ () => ({
+  addResaleInspection: vi.fn(),
+  listResaleInspections: vi.fn(),
+  listResalePurchases: vi.fn(),
+}));
+
+// purchasesMock 是采购台账读取请求的可控替身；首屏只读它，不读验货记录。
+const purchasesMock = vi.mocked(listResalePurchases);
+// inspectionsMock 是验货记录列表请求的可控替身；只有切换采购单或追加成功后才会被调用。
+const inspectionsMock = vi.mocked(listResaleInspections);
+// addMock 是追加验货记录请求的可控替身。
+const addMock = vi.mocked(addResaleInspection);
+
+// pendingPurchase 是尚未验货的采购单，标题用于断言下拉可选项文本。
+const pendingPurchase: ResalePurchase = {
+  id: 7, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 256G',
+  category: '平板电脑', conditionNote: '几乎全新', accessories: '原装充电器',
+  buyPrice: '1200.00', buyShipping: '0.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '1999.00', floorPrice: '1450.00',
+  status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, createdAt: 1, updatedAt: 2,
+};
+
+// inspectedPurchase 是第二条采购单，用于验证切换采购单时按新主键读取记录。
+const inspectedPurchase: ResalePurchase = {
+  ...pendingPurchase, id: 8, sourceItemId: 'src-8', title: 'AirPods Pro 2', category: '耳机', status: 'inspected',
+};
+
+// passInspection 是结论通过、配件齐全且附两张实拍图的验货记录。
+const passInspection: ResaleInspection = {
+  id: 11, purchaseId: 7, result: 'pass', unboxed: false, accessories: '原装充电器', serialNo: 'SN-11',
+  flawNote: '', imageIds: [1, 2], inspectedAt: 1, createdAt: 2,
+};
+
+// failInspection 是结论不通过、配件与序列号均为空的验货记录，用于验证空值回落到兜底文案。
+const failInspection: ResaleInspection = {
+  id: 12, purchaseId: 7, result: 'fail', unboxed: true, accessories: '', serialNo: '',
+  flawNote: '屏幕有划痕', imageIds: [], inspectedAt: 1, createdAt: 3,
+};
+
+// LibraryImageIDPickerStub 是注入验货页的多选图片库选择器替身；未打开时不渲染，打开后提供回传固定主键的入口。
+const LibraryImageIDPickerStub: LibraryImageIDPickerComponent = ({ open, onClose, onSelect }) => (
+  open ? (
+    <div>
+      <button type="button" onClick={/* callback 向页面回传两张实拍图主键，覆盖正常张数。 */ () => onSelect([11, 12])}>回传两张实拍图</button>
+      <button type="button" onClick={/* callback 向页面回传二十一张主键，用于触发张数上限拦截。 */ () => onSelect(Array.from({ length: 21 }, /* index 是超限主键序号，从 1 开始递增。 */ (_, index) => index + 1))}>回传二十一张实拍图</button>
+      <button type="button" onClick={onClose}>关闭选图器</button>
+    </div>
+  ) : null
+);
+
+// alertSpy 记录页面通过 alert 提示的用户可见校验与失败信息。
+let alertSpy: ReturnType<typeof vi.spyOn>;
+
+describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货记录页面的首屏读取、采购单切换、追加校验、记录渲染与选图注入。 */ () => {
+  beforeEach(/* 当前回调重置接口替身与浏览器提示拦截。 */ () => {
+    purchasesMock.mockResolvedValue([pendingPurchase, inspectedPurchase]);
+    inspectionsMock.mockResolvedValue([passInspection, failInspection]);
+    addMock.mockResolvedValue(passInspection);
+    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 拦截页面提示，避免 jsdom 未实现弹窗报错。 */ () => undefined);
+  });
+
+  afterEach(/* 当前回调清理页面 DOM、替身与提示拦截。 */ () => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+  });
+
+  test('首屏只读取本地采购台账且不读取验货记录', /* 当前回调验证页面挂载不会产生额外的验货记录请求。 */ async () => {
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByText('验货记录')).toBeTruthy();
+    expect(inspectionsMock).not.toHaveBeenCalled();
+    await waitFor(/* emptyAssertion 等待未选采购单的空态出现。 */ () => expect(screen.getByText('请先在上方选择要验货的采购单。')).toBeTruthy());
+    // options 是采购单下拉中的可选项文本，按采购单标题展示。
+    const options = screen.getAllByRole('option').map(/* option 是下拉中的单个可选项。 */ option => option.textContent);
+    expect(options).toContain('iPad Pro 11 256G');
+    expect(options).toContain('AirPods Pro 2');
+  });
+
+  test('未选择采购单时拦截新增并提示用户', /* 当前回调验证凭空写一条验货记录在发起请求前被拦住。 */ async () => {
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    expect(alertSpy).toHaveBeenCalledWith('请先选择要验货的采购单');
+    expect(screen.queryByText('验货记录只能追加，提交后无法修改或删除。')).toBeNull();
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  test('切换采购单按新主键读取一次验货记录', /* 当前回调验证读取只在选择变化时发生且使用最新主键。 */ async () => {
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* firstListAssertion 等待第一次列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+    expect(inspectionsMock).toHaveBeenCalledWith(7, expect.anything());
+
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '8' } });
+    await waitFor(/* secondListAssertion 等待第二次列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(2));
+    expect(inspectionsMock).toHaveBeenLastCalledWith(8, expect.anything());
+  });
+
+  test('清空采购单选择后清空记录且不再发起读取', /* 当前回调验证空选择不会触发请求也不会残留旧记录。 */ async () => {
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* cardAssertion 等待记录卡片渲染。 */ () => expect(screen.getByText('验货记录 #11')).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '' } });
+    await waitFor(/* clearedAssertion 等待列表清空。 */ () => expect(screen.queryByText('验货记录 #11')).toBeNull());
+    expect(screen.getByText('请先在上方选择要验货的采购单。')).toBeTruthy();
+    expect(inspectionsMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('切换采购单时晚到的旧响应不会覆盖当前列表', /* 当前回调验证代次保护丢弃过期列表响应。 */ async () => {
+    // resolveFirst 控制第一次列表请求的完成时机。
+    let resolveFirst: (value: ResaleInspection[]) => void = () => undefined;
+    // pendingFirst 是挂起中的第一次列表请求，用于制造晚到响应。
+    const pendingFirst = new Promise<ResaleInspection[]>(/* promiseExecutor 把完成回调交给测试控制，用于制造在飞窗口。 */ resolve => { resolveFirst = resolve; });
+    inspectionsMock.mockReturnValueOnce(pendingFirst);
+    inspectionsMock.mockResolvedValueOnce([failInspection]);
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '8' } });
+    await waitFor(/* latestAssertion 等待最新选择的记录渲染。 */ () => expect(screen.getByText('验货记录 #12')).toBeTruthy());
+
+    await waitFor(/* staleAssertion 等待晚到的旧响应落地。 */ async () => {
+      resolveFirst([passInspection]);
+      await pendingFirst;
+    });
+    expect(screen.queryByText('验货记录 #11')).toBeNull();
+    expect(screen.getByText('验货记录 #12')).toBeTruthy();
+  });
+
+  test('未选择验货结论时拦截提交并提示用户', /* 当前回调验证结论必须显式选定，绝不静默写成通过。 */ async () => {
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    expect(screen.getByText('验货记录只能追加，提交后无法修改或删除。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
+    expect(alertSpy).toHaveBeenCalledWith('请先选择验货结论');
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  test('配件、序列号与瑕疵说明超长时依次拦截并提示用户', /* 当前回调验证字符上限校验在发起请求前完成。 */ async () => {
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    fireEvent.change(screen.getByLabelText('验货结论'), { target: { value: 'pass' } });
+
+    fireEvent.change(screen.getByLabelText('配件清单'), { target: { value: 'a'.repeat(2001) } });
+    fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
+    expect(alertSpy).toHaveBeenCalledWith('配件清单超过 2000 字符上限，请删减后再提交');
+    expect(addMock).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('配件清单'), { target: { value: '原装充电器' } });
+    fireEvent.change(screen.getByLabelText('序列号'), { target: { value: 'b'.repeat(129) } });
+    fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
+    expect(alertSpy).toHaveBeenCalledWith('序列号超过 128 字符上限，请删减后再提交');
+    expect(addMock).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('序列号'), { target: { value: 'SN-2' } });
+    fireEvent.change(screen.getByLabelText('瑕疵说明'), { target: { value: 'c'.repeat(2001) } });
+    fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
+    expect(alertSpy).toHaveBeenCalledWith('瑕疵说明超过 2000 字符上限，请删减后再提交');
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  test('追加成功后只提交一次、刷新一次列表并关闭编辑器', /* 当前回调验证提交载荷、唯一刷新与弹窗收起。 */ async () => {
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    fireEvent.change(screen.getByLabelText('验货结论'), { target: { value: 'pass' } });
+    fireEvent.change(screen.getByLabelText('序列号'), { target: { value: 'SN-2' } });
+    fireEvent.change(screen.getByLabelText('配件清单'), { target: { value: '原装包装盒' } });
+    fireEvent.click(screen.getByLabelText('到货时已拆封'));
+    fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
+
+    await waitFor(/* addAssertion 等待追加请求完成。 */ () => expect(addMock).toHaveBeenCalledTimes(1));
+    expect(addMock).toHaveBeenCalledWith(7, expect.objectContaining({
+      result: 'pass', unboxed: true, serialNo: 'SN-2', accessories: '原装包装盒', flawNote: '', imageIds: [],
+    }), expect.anything());
+    await waitFor(/* refreshAssertion 等待追加后的唯一一次列表刷新。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(2));
+    await waitFor(/* closedAssertion 等待编辑器关闭。 */ () => expect(screen.queryByText('验货记录只能追加，提交后无法修改或删除。')).toBeNull());
+  });
+
+  test('追加失败时保留编辑器内容并提示原因', /* 当前回调验证服务端拒绝不会静默丢弃用户输入。 */ async () => {
+    addMock.mockRejectedValueOnce(new Error('验货结论非法'));
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    fireEvent.change(screen.getByLabelText('验货结论'), { target: { value: 'pass' } });
+    fireEvent.change(screen.getByLabelText('序列号'), { target: { value: 'SN-2' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
+
+    await waitFor(/* alertAssertion 等待追加失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('追加验货记录失败：验货结论非法'));
+    expect(screen.getByText('验货记录只能追加，提交后无法修改或删除。')).toBeTruthy();
+    expect((screen.getByLabelText('序列号') as HTMLInputElement).value).toBe('SN-2');
+    expect(inspectionsMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('记录卡片按结论渲染拆封、序列号、配件、瑕疵与实拍图张数', /* 当前回调验证空值回落到兜底文案而不是渲染成空白。 */ async () => {
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* cardAssertion 等待记录卡片渲染。 */ () => expect(screen.getByText('验货记录 #11')).toBeTruthy());
+
+    expect(screen.getByText('验货记录 #12')).toBeTruthy();
+    expect(screen.getByText('通过')).toBeTruthy();
+    expect(screen.getByText('不通过')).toBeTruthy();
+    expect(screen.getByText('配件：原装充电器')).toBeTruthy();
+    expect(screen.getByText('配件：未记录配件')).toBeTruthy();
+    expect(screen.getByText('瑕疵：未发现瑕疵')).toBeTruthy();
+    expect(screen.getByText('瑕疵：屏幕有划痕')).toBeTruthy();
+    expect(screen.getByText('原封未拆')).toBeTruthy();
+    expect(screen.getByText('已拆封')).toBeTruthy();
+    expect(screen.getByText('SN-11')).toBeTruthy();
+    expect(screen.getByText('未记录')).toBeTruthy();
+    expect(screen.getByText('2 张实拍图')).toBeTruthy();
+    expect(screen.getByText('尚无实拍图')).toBeTruthy();
+    expect(screen.getAllByText(/^验货时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)).toHaveLength(2);
+  });
+
+  test('选定采购单但没有记录时展示该采购单的空态', /* 当前回调验证空列表不会被当成加载失败。 */ async () => {
+    inspectionsMock.mockResolvedValue([]);
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* emptyAssertion 等待空态占位出现。 */ () => expect(screen.getByText('该采购单还没有验货记录。')).toBeTruthy());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('采购台账读取失败时展示错误横幅而不是静默空白', /* 当前回调验证首屏失败可被用户看到。 */ async () => {
+    purchasesMock.mockRejectedValueOnce(new Error('台账读取失败'));
+    render(<ResaleInspections />);
+
+    await waitFor(/* errorAssertion 等待错误横幅出现。 */ () => expect(screen.getByRole('alert').textContent).toContain('台账读取失败'));
+    expect(screen.getByText('请先在上方选择要验货的采购单。')).toBeTruthy();
+  });
+
+  test('注入选图器后写回实拍图主键并随草稿一起提交', /* 当前回调验证图片主键按选择顺序进入提交载荷。 */ async () => {
+    inspectionsMock.mockResolvedValue([]);
+    render(<ResaleInspections libraryImageIDPicker={LibraryImageIDPickerStub} />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    expect(screen.getByText('尚无实拍图')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '选择实拍图' }));
+    fireEvent.click(screen.getByRole('button', { name: '回传两张实拍图' }));
+    expect(screen.getByText('2 张实拍图')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('验货结论'), { target: { value: 'pass' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
+
+    await waitFor(/* addAssertion 等待追加请求完成。 */ () => expect(addMock).toHaveBeenCalledTimes(1));
+    expect(addMock).toHaveBeenCalledWith(7, expect.objectContaining({ imageIds: [11, 12] }), expect.anything());
+  });
+
+  test('实拍图超过张数上限时拦截提交并提示用户', /* 当前回调验证张数上限校验在发起请求前完成。 */ async () => {
+    inspectionsMock.mockResolvedValue([]);
+    render(<ResaleInspections libraryImageIDPicker={LibraryImageIDPickerStub} />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    fireEvent.click(screen.getByRole('button', { name: '选择实拍图' }));
+    fireEvent.click(screen.getByRole('button', { name: '回传二十一张实拍图' }));
+    expect(screen.getByText('21 张实拍图')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('验货结论'), { target: { value: 'pass' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
+
+    expect(alertSpy).toHaveBeenCalledWith('实拍图超过 20 张上限，请删减后再提交');
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  test('未注入选图器时不显示选图入口但仍可提交无图记录', /* 当前回调验证页面在缺少注入项时不会渲染无法工作的按钮。 */ async () => {
+    inspectionsMock.mockResolvedValue([]);
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    expect(screen.queryByRole('button', { name: '选择实拍图' })).toBeNull();
+    expect(screen.getByText('尚无实拍图')).toBeTruthy();
+    expect(screen.getByText('第一张为主图，单次最多 20 张。')).toBeTruthy();
+  });
+
+  test('取消编辑器后丢弃输入且不发起任何追加请求', /* 当前回调验证取消不会产生副作用且下次打开是空白草稿。 */ async () => {
+    inspectionsMock.mockResolvedValue([]);
+    render(<ResaleInspections />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    fireEvent.change(screen.getByLabelText('序列号'), { target: { value: 'SN-9' } });
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByText('验货记录只能追加，提交后无法修改或删除。')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    expect((screen.getByLabelText('序列号') as HTMLInputElement).value).toBe('');
+    expect(addMock).not.toHaveBeenCalled();
+  });
+});

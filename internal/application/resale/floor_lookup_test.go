@@ -116,8 +116,18 @@ func TestNewServiceSetCombinesEveryService(t *testing.T) {
 	if lookupErr != nil {
 		t.Fatalf("NewFloorLookupService: %v", lookupErr)
 	}
+	// inspections、inspectionErr 保存验货服务与构造失败原因。
+	inspections, inspectionErr := NewInspectionService(newFakeInspectionRepository(), newFakePurchaseRepository())
+	if inspectionErr != nil {
+		t.Fatalf("NewInspectionService: %v", inspectionErr)
+	}
+	// drafts、draftErr 保存上架草稿服务与构造失败原因；writer 与 publisher 传 nil 表示未接入 AI 与发布能力。
+	drafts, draftErr := NewDraftService(newFakeDraftRepository(), newFakePurchaseRepository(), inspections, nil, nil)
+	if draftErr != nil {
+		t.Fatalf("NewDraftService: %v", draftErr)
+	}
 	// set 是组合后的单一入口。
-	set := NewServiceSet(ledger.service, floors, market.service, candidates, screening.service)
+	set := NewServiceSet(ledger.service, floors, market.service, candidates, screening.service, inspections, drafts)
 	// ctx 是测试上下文。
 	ctx := context.Background()
 	// created、err 保存通过组合入口创建采购单的结果与失败原因。
@@ -158,11 +168,12 @@ func TestNewServiceSetKeepsNilServicesUnset(t *testing.T) {
 	// ledger 保存台账夹具；market 保存行情夹具。
 	ledger, market := newLedgerFixture(t), newMarketFixture(t)
 	// set 是只装配了台账与行情两个服务的组合入口。
-	set := NewServiceSet(ledger.service, nil, market.service, nil, nil)
+	set := NewServiceSet(ledger.service, nil, market.service, nil, nil, nil, nil)
 	if set.Service != ledger.service || set.MarketService != market.service {
 		t.Fatalf("已传入的服务必须原样装配: %+v", set)
 	}
-	if set.FloorLookupService != nil || set.CandidateService != nil || set.ScreeningService != nil {
+	if set.FloorLookupService != nil || set.CandidateService != nil || set.ScreeningService != nil ||
+		set.InspectionService != nil || set.DraftService != nil {
 		t.Fatalf("未传入的服务必须保持未装配: %+v", set)
 	}
 }

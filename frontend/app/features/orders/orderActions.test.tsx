@@ -222,6 +222,29 @@ describe('useOrderActions 订单动作协调器', /* 当前回调验证订单动
     expect(hook.result.current.showEditModal).toBe(true);
   });
 
+  test('物流字段按是否定义决定保留或清空', /* 当前回调验证省略表示保留、显式空串表示清空，真值判定不得吞掉清空操作。 */ async () => {
+    // logisticsOrder 是已登记快递单号与承运商的订单，用于验证原值透传与显式清空。
+    const logisticsOrder: Order = { ...orderFixture, tracking_no: 'SF1234567890', carrier: '顺丰' };
+    // actionContext 保存订单编辑动作 Hook。
+    const { hook } = createActionHook();
+
+    act(/* openEditAction 打开已登记物流的订单编辑弹窗。 */ () => hook.result.current.handleEdit(logisticsOrder));
+    await act(/* keepAction 在未改动物流字段时保存，验证原值透传。 */ async () => hook.result.current.handleSaveEdit());
+    expect(orderActionMocks.updateOrder).toHaveBeenLastCalledWith('order-1', expect.objectContaining({ tracking_no: 'SF1234567890', carrier: '顺丰' }));
+
+    act(/* reopenAction 重新打开编辑弹窗以便验证清空语义。 */ () => hook.result.current.handleEdit(logisticsOrder));
+    act(/* clearAction 把两个物流字段显式清空。 */ () => hook.result.current.updateEditingOrder({ tracking_no: '', carrier: '' }));
+    await act(/* clearSaveAction 保存清空后的物流字段。 */ async () => hook.result.current.handleSaveEdit());
+    expect(orderActionMocks.updateOrder).toHaveBeenLastCalledWith('order-1', expect.objectContaining({ tracking_no: '', carrier: '' }));
+
+    act(/* openOmittedAction 打开从未登记物流的订单编辑弹窗。 */ () => hook.result.current.handleEdit(orderFixture));
+    await act(/* omittedSaveAction 在未登记物流时保存，验证省略即保留。 */ async () => hook.result.current.handleSaveEdit());
+    // omittedPayload 是最后一次保存提交的字段集合；两个物流键必须完全缺席而不是空串。
+    const omittedPayload = orderActionMocks.updateOrder.mock.calls.at(-1)?.[1] as Partial<Order>;
+    expect(Object.prototype.hasOwnProperty.call(omittedPayload, 'tracking_no')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(omittedPayload, 'carrier')).toBe(false);
+  });
+
   test('删除确认取消不调用 API，删除异常会刷新列表', /* 当前回调验证订单删除取消和异常分支。 */ async () => {
     // actionContext 保存订单删除动作 Hook、刷新函数和分页 Setter。
     const { hook, loadOrders, setPage } = createActionHook();

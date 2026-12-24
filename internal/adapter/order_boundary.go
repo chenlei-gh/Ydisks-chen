@@ -18,7 +18,8 @@ func NormalizeOrderError(err error) error {
 	return err
 }
 
-// OrderForAutomation 将应用订单转换为尚未迁移完成的自动化中心数据库模型。
+// OrderForAutomation 将应用订单转换为尚未迁移完成的自动化中心数据库模型；快递单号与承运商必须逐字段带过去，
+// 自动化确认发货门禁依赖订单上的物流事实判断实物订单能否自动确认发货。
 func OrderForAutomation(order *orderapp.Order) *db.Order {
 	if order == nil {
 		return nil
@@ -34,5 +35,6 @@ func OrderForAutomation(order *orderapp.Order) *db.Order {
 		CompletedAt: order.CompletedAt, BuyerReviewedAt: order.BuyerReviewedAt,
 		LastReviewRequestAt: order.LastReviewRequestAt, ReviewRequestCount: order.ReviewRequestCount,
 		CreatedAt: order.CreatedAt, UpdatedAt: order.UpdatedAt,
+		TrackingNo: order.TrackingNo, Carrier: order.Carrier,
 	}
 }

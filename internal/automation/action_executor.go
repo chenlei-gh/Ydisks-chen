@@ -37,6 +37,8 @@ type automationActionExecutor struct {
 	wakeCredentialBlocked func(context.Context, string)
 	// apiFetcher 为 API 卡发货提供外部请求能力；业务执行器不直接依赖 net/http。
 	apiFetcher func() APICardFetcher
+	// notifyManualIntervention 发送不依赖自动化运行主键的人工处理通知；未装配时发货单号门禁只拦下、不告警。
+	notifyManualIntervention func(context.Context, Task, string, string, string)
 	// cardLocks 串行化同一卡密组的数据库存取和消费。
 	cardLocks sync.Map
 }
@@ -183,6 +185,14 @@ func (e *automationActionExecutor) confirmShipmentWithProof(ctx context.Context,
 	}
 	if !enabled && !task.ForceConfirmShipment {
 		return nil
+	}
+	// 人工「完整发货」通过 ForceConfirmShipment 明确绕过门禁；自动确认发货必须先通过发货单号门禁。
+	// 门禁只能放在这里：confirmShipmentAttempt 内部存在凭证恢复递归，放进去会被重试路径重复执行。
+	if !task.ForceConfirmShipment {
+		// gateErr 保存发货单号门禁的拦下结果；非空表示本次确认发货确定未执行。
+		if gateErr := e.ensurePhysicalOrderHasTrackingNo(ctx, task); gateErr != nil {
+			return gateErr
+		}
 	}
 	return e.confirmShipmentAttempt(ctx, task, proof, true)
 }

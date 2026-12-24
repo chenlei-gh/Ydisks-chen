@@ -131,6 +131,10 @@ export interface Order {
   created_at?: string;
   /** 订单更新时间。 */
   updated_at?: string;
+  /** 快递单号；实物发货门禁要求待发货订单登记单号后才能自动确认发货，未登记时省略或为空串。 */
+  tracking_no?: string;
+  /** 承运商名称；与快递单号一起构成发货单号门禁的核对依据，未登记时省略或为空串。 */
+  carrier?: string;
 }
 
 /** 由当前 feature adapter 归一后的 Item UI 模型；不直接暴露 HTTP DTO。 */

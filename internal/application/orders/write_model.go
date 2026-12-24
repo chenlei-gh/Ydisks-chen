@@ -30,6 +30,10 @@ type OrderPatch struct {
 	ChatID *string
 	// SystemShipped 表示是否由系统完成发货。
 	SystemShipped *bool
+	// TrackingNo 是快递单号补丁；nil 表示本次更新不涉及该列，指向空串表示显式清空已填单号。
+	TrackingNo *string
+	// Carrier 是承运商名称补丁；nil 表示本次更新不涉及该列，指向空串表示显式清空已填承运商。
+	Carrier *string
 }
 
 // ItemWrite 是订单事务需要写入的商品基础信息。

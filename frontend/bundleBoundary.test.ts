@@ -31,6 +31,10 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   ResaleMarket: 8 * 1024,
   // ResaleCandidates 页面承载原文录入、候选卡片、结论选择与四层筛选留痕面板，实际约 8.21 KiB，10 KiB 预算容纳该功能并保留少量余量。
   ResaleCandidates: 10 * 1024,
+  // ResaleInspections 页面承载采购单选择、验货记录卡片与六字段验货编辑器，实际约 10.04 KiB，11 KiB 预算容纳该功能并保留少量余量。
+  ResaleInspections: 11 * 1024,
+  // ResaleDrafts 页面承载门禁读数、十五项草稿编辑器、类目推荐与发布/删除入口，实际约 20.64 KiB，22 KiB 预算容纳该功能并保留少量余量。
+  ResaleDrafts: 22 * 1024,
   Notifications: 45 * 1024,
   Chat: 50 * 1024,
   // RuntimeLogs 页面承载运行日志过滤与日志流展示。

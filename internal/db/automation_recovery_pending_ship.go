@@ -133,7 +133,7 @@ SELECT order_id,item_id,buyer_id,spec_name,spec_value,quantity,amount,order_stat
        receiver_name,receiver_phone,receiver_address,receiver_city,version,chat_id,system_shipped,
        COALESCE(paid_at,''),COALESCE(shipped_at,''),COALESCE(completed_at,''),
        COALESCE(buyer_reviewed_at,''),COALESCE(last_review_request_at,''),review_request_count,
-       created_at,updated_at
+       created_at,updated_at,tracking_no,carrier
   FROM orders o
 WHERE o.order_status IN `+pendingShipStatusSQLList()+`
    AND o.deleted_at IS NULL
@@ -161,15 +161,15 @@ WHERE o.order_status IN `+pendingShipStatusSQLList()+`
 		var ord Order
 		// isBargain、version、sysShipped 用于本次流程后续判断的isBargain、version、sysShipped
 		var isBargain, version, sysShipped int
-		// itemID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID 保存商品ID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID，供当前处理流程使用
+		// itemID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID、trackingNo、carrier 保存商品ID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID、快递单号、承运商，供当前处理流程使用
 		var itemID, buyerID, specName, specValue, qty, amount, status, cookieID,
-			receiverName, receiverPhone, receiverAddr, receiverCity, chatID sql.NullString
+			receiverName, receiverPhone, receiverAddr, receiverCity, chatID, trackingNo, carrier sql.NullString
 		if // err 用于本次流程后续判断的err
 		err := rows.Scan(&ord.OrderID, &itemID, &buyerID, &specName, &specValue, &qty, &amount,
 			&status, &cookieID, &isBargain, &receiverName, &receiverPhone, &receiverAddr,
 			&receiverCity, &version, &chatID, &sysShipped, &ord.PaidAt,
 			&ord.ShippedAt, &ord.CompletedAt, &ord.BuyerReviewedAt, &ord.LastReviewRequestAt,
-			&ord.ReviewRequestCount, &ord.CreatedAt, &ord.UpdatedAt); err != nil {
+			&ord.ReviewRequestCount, &ord.CreatedAt, &ord.UpdatedAt, &trackingNo, &carrier); err != nil {
 			return nil, err
 		}
 		ord.ItemID = itemID.String
@@ -188,6 +188,8 @@ WHERE o.order_status IN `+pendingShipStatusSQLList()+`
 		ord.IsBargain = isBargain
 		ord.Version = version
 		ord.SystemShipped = sysShipped != 0
+		ord.TrackingNo = trackingNo.String
+		ord.Carrier = carrier.String
 		out = append(out, ord)
 	}
 	return out, rows.Err()
@@ -250,7 +252,7 @@ SELECT o.order_id,o.item_id,o.buyer_id,o.spec_name,o.spec_value,o.quantity,o.amo
        o.receiver_name,o.receiver_phone,o.receiver_address,o.receiver_city,o.version,o.chat_id,o.system_shipped,
        COALESCE(o.paid_at,''),COALESCE(o.shipped_at,''),COALESCE(o.completed_at,''),
        COALESCE(o.buyer_reviewed_at,''),COALESCE(o.last_review_request_at,''),o.review_request_count,
-       o.created_at,o.updated_at,
+       o.created_at,o.updated_at,o.tracking_no,o.carrier,
        r.id,r.rule_id,COALESCE(r.raw_event_json,''),r.attempt_count,r.action_cursor,r.status,
        CASE WHEN r.delivery_proof<>'' THEN 1 ELSE 0 END
   FROM orders o
@@ -292,16 +294,16 @@ WHERE o.order_status IN `+pendingShipStatusSQLList()+`
 		var candidate PendingShipResume
 		// isBargain、version、sysShipped 保存订单行的整型事实字段。
 		var isBargain, version, sysShipped, hasProof int
-		// 以下 NullString 保存可能为空的订单文本字段。
+		// 以下 NullString 保存可能为空的订单文本字段，末尾两项是快递单号与承运商。
 		var itemID, buyerID, specName, specValue, qty, amount, status, cookieID,
-			receiverName, receiverPhone, receiverAddr, receiverCity, chatID sql.NullString
+			receiverName, receiverPhone, receiverAddr, receiverCity, chatID, trackingNo, carrier sql.NullString
 		// err 保存本行扫描错误；非空时交由调用方决定是否重试整轮查询。
 		if err := rows.Scan(&candidate.Order.OrderID, &itemID, &buyerID, &specName, &specValue, &qty, &amount,
 			&status, &cookieID, &isBargain, &receiverName, &receiverPhone, &receiverAddr,
 			&receiverCity, &version, &chatID, &sysShipped, &candidate.Order.PaidAt,
 			&candidate.Order.ShippedAt, &candidate.Order.CompletedAt, &candidate.Order.BuyerReviewedAt,
 			&candidate.Order.LastReviewRequestAt, &candidate.Order.ReviewRequestCount,
-			&candidate.Order.CreatedAt, &candidate.Order.UpdatedAt,
+			&candidate.Order.CreatedAt, &candidate.Order.UpdatedAt, &trackingNo, &carrier,
 			&candidate.RunID, &candidate.RuleID, &candidate.RawEventJSON, &candidate.Attempt, &candidate.ActionCursor, &candidate.Status, &hasProof); err != nil {
 			return nil, err
 		}
@@ -322,6 +324,8 @@ WHERE o.order_status IN `+pendingShipStatusSQLList()+`
 		candidate.Order.IsBargain = isBargain
 		candidate.Order.Version = version
 		candidate.Order.SystemShipped = sysShipped != 0
+		candidate.Order.TrackingNo = trackingNo.String
+		candidate.Order.Carrier = carrier.String
 		out = append(out, candidate)
 	}
 	return out, rows.Err()

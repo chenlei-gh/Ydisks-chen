@@ -220,6 +220,10 @@ type orderDTO struct {
 	ReceiverAddress string `json:"receiver_address"`
 	// ReceiverCity 是收货城市。
 	ReceiverCity string `json:"receiver_city"`
+	// TrackingNo 是快递单号；未登记时为空串。
+	TrackingNo string `json:"tracking_no"`
+	// Carrier 是承运商名称；未登记时为空串。
+	Carrier string `json:"carrier"`
 	// CreatedAt 是订单创建时间。
 	CreatedAt string `json:"created_at"`
 	// UpdatedAt 是订单更新时间。
@@ -594,6 +598,10 @@ type orderUpdateRequestDTO struct {
 	SystemShipped *bool `json:"system_shipped"`
 	// ItemTitle 是关联商品标题补丁。
 	ItemTitle *string `json:"item_title"`
+	// TrackingNo 是快递单号补丁；省略表示保留已填单号，显式传空串表示清空。
+	TrackingNo *string `json:"tracking_no"`
+	// Carrier 是承运商名称补丁；省略表示保留已填承运商，显式传空串表示清空。
+	Carrier *string `json:"carrier"`
 }
 
 // manualShipRequestDTO 是批量手动发货接口的具名请求 DTO。

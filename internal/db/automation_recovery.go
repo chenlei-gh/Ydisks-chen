@@ -496,7 +496,7 @@ SELECT order_id,item_id,buyer_id,spec_name,spec_value,quantity,amount,order_stat
        receiver_name,receiver_phone,receiver_address,receiver_city,version,chat_id,system_shipped,
        COALESCE(paid_at,''),COALESCE(shipped_at,''),COALESCE(completed_at,''),
        COALESCE(buyer_reviewed_at,''),COALESCE(last_review_request_at,''),review_request_count,
-       created_at,updated_at
+       created_at,updated_at,tracking_no,carrier
   FROM orders o
 WHERE o.system_shipped=1
    AND o.deleted_at IS NULL
@@ -521,15 +521,15 @@ WHERE o.system_shipped=1
 		var isBargain, version, sysShipped int
 		// orders 表的可空 TEXT 列必须用 NullString 扫描，旧库数据可能为 NULL
 		// （spec_name/spec_value 等在 init schema 中无 NOT NULL 约束）。
-		// itemID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID 保存商品ID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID，供当前处理流程使用
+		// itemID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID、trackingNo、carrier 保存商品ID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID、快递单号、承运商，供当前处理流程使用
 		var itemID, buyerID, specName, specValue, qty, amount, status, cookieID,
-			receiverName, receiverPhone, receiverAddr, receiverCity, chatID sql.NullString
+			receiverName, receiverPhone, receiverAddr, receiverCity, chatID, trackingNo, carrier sql.NullString
 		if // err 用于本次流程后续判断的err
 		err := rows.Scan(&ord.OrderID, &itemID, &buyerID, &specName, &specValue, &qty, &amount,
 			&status, &cookieID, &isBargain, &receiverName, &receiverPhone, &receiverAddr,
 			&receiverCity, &version, &chatID, &sysShipped, &ord.PaidAt,
 			&ord.ShippedAt, &ord.CompletedAt, &ord.BuyerReviewedAt, &ord.LastReviewRequestAt,
-			&ord.ReviewRequestCount, &ord.CreatedAt, &ord.UpdatedAt); err != nil {
+			&ord.ReviewRequestCount, &ord.CreatedAt, &ord.UpdatedAt, &trackingNo, &carrier); err != nil {
 			return nil, err
 		}
 		ord.ItemID = itemID.String
@@ -548,6 +548,8 @@ WHERE o.system_shipped=1
 		ord.IsBargain = isBargain
 		ord.Version = version
 		ord.SystemShipped = sysShipped != 0
+		ord.TrackingNo = trackingNo.String
+		ord.Carrier = carrier.String
 		out = append(out, ord)
 	}
 	return out, rows.Err()

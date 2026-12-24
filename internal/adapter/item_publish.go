@@ -194,7 +194,7 @@ func (p *ItemPublishPort) publish(ctx context.Context, input itemapp.PublishInpu
 	result, callErr := p.mtopClient().PublishItem(mtopCtx, latest.Value, mtop.PublishItemRequest{
 		Title: input.Title, Description: input.Description, PriceCents: input.PriceCents,
 		OriginalPriceCents: input.OriginalPriceCents, Quantity: input.Quantity,
-		PostageMode: input.PostageMode, PostageCents: input.PostageCents, Virtual: true,
+		PostageMode: input.PostageMode, PostageCents: input.PostageCents, Virtual: input.Virtual,
 		Location: location, PreferredCategory: preferredCategory, Images: images, Specs: specs, SKUs: skuRows, SpecImages: specImages,
 		BeforePublish: beforePublish,
 	})

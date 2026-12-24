@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // UpdateRequest 描述订单更新用例允许修改的字段。
@@ -40,6 +41,10 @@ type UpdateRequest struct {
 	SystemShipped *bool
 	// ItemTitle 是关联商品标题补丁。
 	ItemTitle *string
+	// TrackingNo 是快递单号补丁；nil 表示本次更新不涉及该列（保留已填单号），指向空串表示显式清空。
+	TrackingNo *string
+	// Carrier 是承运商名称补丁；nil 表示本次更新不涉及该列（保留已填承运商），指向空串表示显式清空。
+	Carrier *string
 }
 
 // UpdateRepository 定义订单更新用例所需的最小持久化能力。
@@ -83,6 +88,7 @@ func NewUpdateService(repository UpdateRepository) *UpdateService {
 }
 
 // Update 校验订单归属并在单事务内更新订单及可选商品标题。
+// 快递单号与承运商每次都按请求值写入订单，空串表示显式清空这两列；超长输入在进入事务前被拒绝。
 func (s *UpdateService) Update(ctx context.Context, userID int64, orderID string, request UpdateRequest) error {
 	if s == nil || s.repository == nil {
 		return errors.New("订单更新 repository 未初始化")
@@ -110,6 +116,10 @@ func (s *UpdateService) Update(ctx context.Context, userID int64, orderID string
 	if err := normalizeUpdateRequest(&request); err != nil {
 		return err
 	}
+	// err 保存快递单号与承运商归一化的校验错误，超长输入不会进入事务。
+	if err := normalizeOrderLogisticsFields(&request); err != nil {
+		return err
+	}
 	// finalItemID 保存更新后订单关联的商品标识。
 	finalItemID := strings.TrimSpace(order.ItemID)
 	if request.ItemID != nil {
@@ -133,6 +143,9 @@ func (s *UpdateService) Update(ctx context.Context, userID int64, orderID string
 			Amount: request.Amount, ReceiverName: request.ReceiverName, ReceiverPhone: request.ReceiverPhone,
 			ReceiverAddress: request.ReceiverAddress, ReceiverCity: request.ReceiverCity, ChatID: request.ChatID,
 			SystemShipped: request.SystemShipped,
+			// 两列直接透传调用方指针：nil 即不涉及（patchOrder 会跳过该列），非 nil（含指向空串）即写入。
+			// 修复前的实现无条件取地址，导致任何未携带物流字段的更新都会静默清空已填单号。
+			TrackingNo: request.TrackingNo, Carrier: request.Carrier,
 		}
 		// err 保存订单补丁写入错误。
 		if err := writer.PatchOrder(ctx, orderID, patch); err != nil {
@@ -169,6 +182,37 @@ func normalizeUpdateRequest(request *UpdateRequest) error {
 			return NewValidationError("订单金额必须是普通格式的非负有限数字")
 		}
 		request.Amount = &normalized
+	}
+	return nil
+}
+
+// maxOrderLogisticsFieldRunes 是快递单号与承运商名称允许的最大字符数，与 MySQL 侧 VARCHAR(64) 列宽对齐；
+// 按 Unicode 字符而非字节计数，避免多字节承运商名称在字节口径下被提前拒绝。
+const maxOrderLogisticsFieldRunes = 64
+
+// normalizeOrderLogisticsFields 去除快递单号与承运商的首尾空白并拒绝超过列宽的输入。
+// request 为 nil 时返回字段校验错误，与 normalizeUpdateRequest 的空请求语义保持一致；
+// 字段指针为 nil 表示本次更新不涉及该列，直接跳过（既不裁剪也不校验长度）；
+// 成功时把裁剪后的值写回请求指针，超长时返回不含用户输入原文的校验错误。
+func normalizeOrderLogisticsFields(request *UpdateRequest) error {
+	if request == nil {
+		return NewValidationError("订单更新请求不能为空")
+	}
+	if request.TrackingNo != nil {
+		// trackingNo 保存去除首尾空白后的快递单号，后续长度校验与补丁写入共用该值。
+		trackingNo := strings.TrimSpace(*request.TrackingNo)
+		if utf8.RuneCountInString(trackingNo) > maxOrderLogisticsFieldRunes {
+			return NewValidationError(fmt.Sprintf("快递单号长度不能超过 %d 个字符", maxOrderLogisticsFieldRunes))
+		}
+		request.TrackingNo = &trackingNo
+	}
+	if request.Carrier != nil {
+		// carrier 保存去除首尾空白后的承运商名称，后续长度校验与补丁写入共用该值。
+		carrier := strings.TrimSpace(*request.Carrier)
+		if utf8.RuneCountInString(carrier) > maxOrderLogisticsFieldRunes {
+			return NewValidationError(fmt.Sprintf("承运商名称长度不能超过 %d 个字符", maxOrderLogisticsFieldRunes))
+		}
+		request.Carrier = &carrier
 	}
 	return nil
 }

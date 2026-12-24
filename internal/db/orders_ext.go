@@ -31,6 +31,10 @@ type OrderRow struct {
 	ReceiverCity  string
 	CreatedAt     string
 	UpdatedAt     string
+	// TrackingNo 是使用者手动填写的快递单号；空串表示尚未填写。
+	TrackingNo string
+	// Carrier 是承运商名称文本；空串表示尚未填写，仅供人工核对。
+	Carrier string
 }
 
 // OrderListFilter 是订单列表分页查询条件。
@@ -103,7 +107,7 @@ func (o *Orders) ListForUser(ctx context.Context, f OrderListFilter) ([]OrderRow
 		        o.buyer_id, o.spec_name, o.spec_value, o.quantity, o.amount,
 		        o.order_status, o.cookie_id, o.is_bargain, o.system_shipped,
 		        o.receiver_name, o.receiver_phone, o.receiver_address, o.receiver_city,
-		        o.created_at, o.updated_at
+		        o.created_at, o.updated_at, o.tracking_no, o.carrier
 		   FROM orders o
 		   JOIN cookies c ON c.id=o.cookie_id
 		   LEFT JOIN item_info i ON i.cookie_id=o.cookie_id AND i.item_id=o.item_id
@@ -119,14 +123,14 @@ func (o *Orders) ListForUser(ctx context.Context, f OrderListFilter) ([]OrderRow
 	for rows.Next() {
 		// r 用于本次流程后续判断的r
 		var r OrderRow
-		// itemID、itemTitle、itemDetail、buyerID、specName、specValue、qty、amount、receiverName、receiverPhone、receiverAddr、receiverCity 保存商品ID、itemTitle、itemDetail、buyerID、specName、specValue、qty、amount、receiverName、receiverPhone、receiverAddr、receiverCity，供当前处理流程使用
-		var itemID, itemTitle, itemDetail, buyerID, specName, specValue, qty, amount, receiverName, receiverPhone, receiverAddr, receiverCity sql.NullString
+		// itemID、itemTitle、itemDetail、buyerID、specName、specValue、qty、amount、receiverName、receiverPhone、receiverAddr、receiverCity、trackingNo、carrier 保存商品ID、itemTitle、itemDetail、buyerID、specName、specValue、qty、amount、receiverName、receiverPhone、receiverAddr、receiverCity、快递单号、承运商，供当前处理流程使用
+		var itemID, itemTitle, itemDetail, buyerID, specName, specValue, qty, amount, receiverName, receiverPhone, receiverAddr, receiverCity, trackingNo, carrier sql.NullString
 		// isBargain、sysShipped 用于本次流程后续判断的isBargain、sysShipped
 		var isBargain, sysShipped int
 		if // err 用于本次流程后续判断的err
 		err := rows.Scan(&r.OrderID, &itemID, &itemTitle, &itemDetail, &buyerID, &specName, &specValue, &qty, &amount,
 			&r.OrderStatus, &r.CookieID, &isBargain, &sysShipped, &receiverName, &receiverPhone, &receiverAddr,
-			&receiverCity, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			&receiverCity, &r.CreatedAt, &r.UpdatedAt, &trackingNo, &carrier); err != nil {
 			return nil, 0, err
 		}
 		r.ItemID = itemID.String
@@ -143,6 +147,8 @@ func (o *Orders) ListForUser(ctx context.Context, f OrderListFilter) ([]OrderRow
 		r.ReceiverPhone = receiverPhone.String
 		r.ReceiverAddr = receiverAddr.String
 		r.ReceiverCity = receiverCity.String
+		r.TrackingNo = trackingNo.String
+		r.Carrier = carrier.String
 		out = append(out, r)
 	}
 	return out, total, rows.Err()
@@ -275,7 +281,7 @@ func (o *Orders) ByCookiePage(ctx context.Context, cookieID string, limit, offse
 	rows, err := o.DB.QueryContext(ctx,
 		`SELECT order_id, item_id, buyer_id, spec_name, spec_value, quantity, amount,
 		        order_status, is_bargain, system_shipped, receiver_name, receiver_phone,
-		        receiver_address, receiver_city, created_at, updated_at
+		        receiver_address, receiver_city, created_at, updated_at, tracking_no, carrier
 		 FROM orders WHERE cookie_id=? AND deleted_at IS NULL ORDER BY created_at DESC,order_id DESC LIMIT ? OFFSET ?`, cookieID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -292,7 +298,7 @@ func (o *Orders) ByCookieCursor(ctx context.Context, cookieID string, limit int,
 	// query 保存按复合游标扫描订单的 SQL。
 	query := `SELECT order_id, item_id, buyer_id, spec_name, spec_value, quantity, amount,
 		        order_status, is_bargain, system_shipped, receiver_name, receiver_phone,
-		        receiver_address, receiver_city, created_at, updated_at
+		        receiver_address, receiver_city, created_at, updated_at, tracking_no, carrier
 		 FROM orders WHERE cookie_id=? AND deleted_at IS NULL`
 	// args 保存游标查询参数。
 	args := []any{cookieID}
@@ -330,14 +336,14 @@ func scanOrderRows(rows *sql.Rows, cookieID string) ([]OrderRow, error) {
 	for rows.Next() {
 		// r 用于本次流程后续判断的r
 		var r OrderRow
-		// itemID、buyerID、specName、specValue、qty、amount、receiverName、receiverPhone、receiverAddr、receiverCity 保存商品ID、buyerID、specName、specValue、qty、amount、receiverName、receiverPhone、receiverAddr、receiverCity，供当前处理流程使用
-		var itemID, buyerID, specName, specValue, qty, amount, receiverName, receiverPhone, receiverAddr, receiverCity sql.NullString
+		// itemID、buyerID、specName、specValue、qty、amount、receiverName、receiverPhone、receiverAddr、receiverCity、trackingNo、carrier 保存商品ID、buyerID、specName、specValue、qty、amount、receiverName、receiverPhone、receiverAddr、receiverCity、快递单号、承运商，供当前处理流程使用
+		var itemID, buyerID, specName, specValue, qty, amount, receiverName, receiverPhone, receiverAddr, receiverCity, trackingNo, carrier sql.NullString
 		// isBargain、sysShipped 用于本次流程后续判断的isBargain、sysShipped
 		var isBargain, sysShipped int
 		if // err 用于本次流程后续判断的err
 		err := rows.Scan(&r.OrderID, &itemID, &buyerID, &specName, &specValue, &qty, &amount,
 			&r.OrderStatus, &isBargain, &sysShipped, &receiverName, &receiverPhone, &receiverAddr,
-			&receiverCity, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			&receiverCity, &r.CreatedAt, &r.UpdatedAt, &trackingNo, &carrier); err != nil {
 			return nil, err
 		}
 		r.ItemID = itemID.String
@@ -352,6 +358,8 @@ func scanOrderRows(rows *sql.Rows, cookieID string) ([]OrderRow, error) {
 		r.ReceiverPhone = receiverPhone.String
 		r.ReceiverAddr = receiverAddr.String
 		r.ReceiverCity = receiverCity.String
+		r.TrackingNo = trackingNo.String
+		r.Carrier = carrier.String
 		r.CookieID = cookieID
 		out = append(out, r)
 	}

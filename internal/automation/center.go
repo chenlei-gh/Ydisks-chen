@@ -215,6 +215,10 @@ func NewWithDependencies(store *db.Store, senders SenderProvider, logger *slog.L
 		},
 		apiFetcher:            func() APICardFetcher { return center.dependencies.apiFetcher },
 		wakeCredentialBlocked: center.wakeCredentialBlockedAutomation,
+		// notifyManualIntervention 延迟求值，发货单号门禁拦下实物订单时通过它发送人工处理通知。
+		notifyManualIntervention: func(ctx context.Context, task Task, action, reason, idempotencyKey string) {
+			center.notifications.notifyManualIntervention(ctx, task, action, reason, idempotencyKey)
+		},
 	}
 	center.notifications = deliveryNotifier{
 		current: func() Notifier {

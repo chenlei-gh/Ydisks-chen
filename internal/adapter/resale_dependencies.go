@@ -62,3 +62,47 @@ func (d *ResaleDependencies) NewResaleAIConfigReader() *ResaleAIConfigReader {
 	}
 	return NewResaleAIConfigReader(NewSettingsRepository(d.store))
 }
+
+// NewResaleInspectionRepository 创建验货记录仓储适配器；nil 接收者返回 nil 以便组合根统一判空。
+func (d *ResaleDependencies) NewResaleInspectionRepository() *ResaleInspectionRepository {
+	if d == nil {
+		return nil
+	}
+	return NewResaleInspectionRepository(d.store)
+}
+
+// NewResaleDraftRepository 创建上架草稿仓储适配器；nil 接收者返回 nil 以便组合根统一判空。
+func (d *ResaleDependencies) NewResaleDraftRepository() *ResaleDraftRepository {
+	if d == nil {
+		return nil
+	}
+	return NewResaleDraftRepository(d.store)
+}
+
+// NewResaleAIDraftConfigReader 创建上架写稿的 AI 配置读取适配器；nil 接收者返回 nil 以便组合根统一判空。
+// 与选品解析的配置读取器共用同一组系统设置，但审计资源名不同，因此必须分开构造。
+func (d *ResaleDependencies) NewResaleAIDraftConfigReader() *ResaleAIDraftConfigReader {
+	if d == nil {
+		return nil
+	}
+	return NewResaleAIDraftConfigReader(NewSettingsRepository(d.store))
+}
+
+// NewResaleAIDraftWriter 创建上架写稿适配器；nil 接收者或配置端口缺失时返回错误。
+// 写稿是可降级能力：组合根拿到错误后必须传 nil 给应用层而不是阻断启动。
+func (d *ResaleDependencies) NewResaleAIDraftWriter(config AIConfigReader) (*ResaleAIDraftWriter, error) {
+	if d == nil {
+		return nil, errors.New("转卖依赖未初始化")
+	}
+	return NewResaleAIDraftWriter(config)
+}
+
+// NewResaleDraftPublisher 创建上架草稿发布适配器；nil 接收者或任一端口缺失时返回错误。
+// images 与 publisher 均由组合根传入：适配器内部不得自行构造图片库或平台发布服务，
+// 否则会绕过单品发布操作账本，产生第二条无法幂等恢复的发布路径。
+func (d *ResaleDependencies) NewResaleDraftPublisher(images resaleDraftImageSource, publisher resaleDraftPublishService) (*ResaleDraftPublisher, error) {
+	if d == nil {
+		return nil, errors.New("转卖依赖未初始化")
+	}
+	return NewResaleDraftPublisher(images, publisher)
+}

@@ -1,5 +1,25 @@
-import type { ResaleCostSettings, ResaleCostSettingsDraft, ResaleMarketSample, ResaleMarketStats, ResalePurchase, ResalePurchaseDraft } from './types';
-import { emptyResaleCostSettingsDraft, RESALE_CONFIDENCE_FIELD_LABELS, RESALE_CONFIDENCE_LEVEL_LABELS, RESALE_SCREENING_LAYER_LABELS } from './types';
+import type {
+  ResaleCostSettings,
+  ResaleCostSettingsDraft,
+  ResaleDraft,
+  ResaleDraftDraft,
+  ResaleDraftLocation,
+  ResaleDraftPostageMode,
+  ResaleDraftStatus,
+  ResaleInspectionResult,
+  ResaleMarketSample,
+  ResaleMarketStats,
+  ResalePurchase,
+  ResalePurchaseDraft,
+} from './types';
+import {
+  emptyResaleCostSettingsDraft,
+  RESALE_CONFIDENCE_FIELD_LABELS,
+  RESALE_CONFIDENCE_LEVEL_LABELS,
+  RESALE_DRAFT_STATUS_LABELS,
+  RESALE_INSPECTION_RESULT_LABELS,
+  RESALE_SCREENING_LAYER_LABELS,
+} from './types';
 
 /** formatYuan 把服务端返回的元字符串包装成带货币符号的展示文本；空串按 0.00 展示，避免出现裸 ¥。 */
 export const formatYuan = (value: string): string => `¥${value.trim() === '' ? '0.00' : value.trim()}`;
@@ -124,3 +144,62 @@ export const formatPressureDays = (pressureDays: number): string => (pressureDay
 
 /** formatProfitPerDay 把日均毛利转换为展示文本；压货天数未知时不得展示成真实的日均收益。 */
 export const formatProfitPerDay = (profitPerDay: string, pressureDays: number): string => (pressureDays > 0 ? `${formatYuan(profitPerDay)}/天` : '无法估算');
+
+/** formatInspectionResult 把验货结论转换为中文标签；未知取值回落到原始标识，避免出现空白标签。 */
+export const formatInspectionResult = (result: ResaleInspectionResult | string): string => RESALE_INSPECTION_RESULT_LABELS[result as ResaleInspectionResult] ?? result;
+
+/** formatUnboxed 把拆封事实转换为展示文本；验货记录必须让使用者一眼看出到货时是否已拆封。 */
+export const formatUnboxed = (unboxed: boolean): string => (unboxed ? '已拆封' : '原封未拆');
+
+/** formatDraftStatus 把草稿状态转换为中文标签；不确定状态必须显式提示不可自动重放而不是渲染成普通文字。 */
+export const formatDraftStatus = (status: ResaleDraftStatus | string): string => RESALE_DRAFT_STATUS_LABELS[status as ResaleDraftStatus] ?? status;
+
+/** formatDraftPostage 把邮费模式与金额合并为展示文本；包邮时不得再展示金额，避免被误读为还有运费。 */
+export const formatDraftPostage = (mode: ResaleDraftPostageMode, postage: string): string => (mode === 'free' ? '包邮' : `固定邮费 ${formatYuan(postage)}`);
+
+/** formatDraftOriginalPrice 把原价转换为展示文本；0.00 与空串都表示不展示原价，不能渲染成免费。 */
+export const formatDraftOriginalPrice = (originalPrice: string): string => (originalPrice.trim() === '' || originalPrice.trim() === '0.00' ? '不展示原价' : formatYuan(originalPrice));
+
+/** formatDraftLocation 把发货地拼接为展示文本；null 表示使用者尚未选择，必须给出可操作的提示而不是空白。 */
+export const formatDraftLocation = (location: ResaleDraftLocation | null): string => {
+  if (location === null) return '尚未选择发货地';
+  // parts 保存按省、市、区顺序拼接的非空行政区文本；兴趣点名称作为可选的精细位置附加在末尾。
+  const parts = [location.province, location.city, location.area].filter(/* part 是当前待拼接的行政区文本，空白项不参与拼接。 */ part => part.trim() !== '');
+  if (location.poiName.trim() !== '') parts.push(location.poiName);
+  return parts.length > 0 ? parts.join(' ') : '发货地信息不完整';
+};
+
+/** formatImageCount 把实拍图张数转换为展示文本；0 张必须明确提示发布实物前还缺实拍图。 */
+export const formatImageCount = (count: number): string => (count > 0 ? `${count} 张实拍图` : '尚无实拍图');
+
+/** formatUnixSeconds 把 Unix 秒转换为本地时区的展示文本；0 与非法值统一展示为未填写，不渲染成 1970 年。 */
+export const formatUnixSeconds = (unixSeconds: number): string => {
+  // local 是复用 datetime-local 转换得到的本地时间文本，避免两处时区换算出现偏差。
+  const local = toDateTimeLocal(unixSeconds);
+  return local === '' ? '未填写' : local.replace('T', ' ');
+};
+
+/** formatOptionalNote 把可留空的备注文本转换为展示文本；空白值回落到调用方给定的兜底文案。 */
+export const formatOptionalNote = (value: string, fallback: string): string => {
+  // trimmed 是去除首尾空白后的备注文本。
+  const trimmed = value.trim();
+  return trimmed === '' ? fallback : trimmed;
+};
+
+/** draftToEditDraft 把服务端草稿转换为可编辑草稿；状态与发布结果都是服务端事实，因此不进入编辑草稿。 */
+export const draftToEditDraft = (draft: ResaleDraft): ResaleDraftDraft => ({
+  listedCookieId: draft.listedCookieId,
+  title: draft.title,
+  description: draft.description,
+  price: draft.price,
+  originalPrice: draft.originalPrice,
+  quantity: draft.quantity,
+  postageMode: draft.postageMode,
+  postage: draft.postage,
+  location: draft.location,
+  catId: draft.catId,
+  catName: draft.catName,
+  channelCatId: draft.channelCatId,
+  tbCatId: draft.tbCatId,
+  imageIds: [...draft.imageIds],
+});

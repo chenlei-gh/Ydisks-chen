@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  Bell, Box, ChevronLeft, ChevronRight, ClipboardList, CreditCard, FileStack, Library, LayoutDashboard, Repeat, Search,
+  Bell, Box, ChevronLeft, ChevronRight, ClipboardCheck, ClipboardList, CreditCard, FileStack, Library, LayoutDashboard, PackageCheck, Repeat, Search,
   GitCommitHorizontal, LogOut, MessageCircleMore, ScrollText, Settings, ShoppingBag, TrendingUp, Users, Zap,
 } from 'lucide-react';
 import { YdisksBrandIcon } from './YdisksLogo';
@@ -38,6 +38,8 @@ const Sidebar: React.FC<SidebarProps> = ({
     { id: 'resale', icon: Repeat, label: '采购台账' },
     { id: 'resale-market', icon: Search, label: '行情搜索' },
     { id: 'resale-candidates', icon: ClipboardList, label: '选品池' },
+    { id: 'resale-inspections', icon: ClipboardCheck, label: '验货记录' },
+    { id: 'resale-drafts', icon: PackageCheck, label: '上架草稿' },
     { id: 'cards', icon: CreditCard, label: '卡密库存' },
     { id: 'items', icon: Box, label: '商品列表' },
     { id: 'orders', icon: ShoppingBag, label: '订单管理' },

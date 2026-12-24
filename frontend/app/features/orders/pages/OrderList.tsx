@@ -584,6 +584,30 @@ const OrderList: React.FC = () => {
                   className="w-full ios-input px-4 py-3 rounded-xl"
                 />
               </div>
+
+              {/* 物流两项是实物发货单号门禁的人工录入入口：待发货订单登记单号后，自动确认发货才允许执行。 */}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-bold text-gray-700 mb-2">快递单号</label>
+                  <input
+                    type="text"
+                    value={editingOrder.tracking_no || ''}
+                    onChange={/* 当前回调更新快递单号草稿；清空输入即显式传空串清空服务端单号。 */ (e) => updateEditingOrder({ tracking_no: e.target.value })}
+                    placeholder="例如：SF1234567890"
+                    className="w-full ios-input px-4 py-3 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-gray-700 mb-2">承运商</label>
+                  <input
+                    type="text"
+                    value={editingOrder.carrier || ''}
+                    onChange={/* 当前回调更新承运商草稿；清空输入即显式传空串清空服务端承运商。 */ (e) => updateEditingOrder({ carrier: e.target.value })}
+                    placeholder="例如：顺丰"
+                    className="w-full ios-input px-4 py-3 rounded-xl"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="modal-footer">

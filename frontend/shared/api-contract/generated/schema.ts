@@ -1543,6 +1543,111 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/purchases/{purchase_id}/inspections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出采购单名下的全部验货记录 */
+        get: operations["getApiV1ResalePurchasesBypurchase_idInspections"];
+        put?: never;
+        /** 追加一条验货记录 */
+        post: operations["postApiV1ResalePurchasesBypurchase_idInspections"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}/inspections/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取采购单最新一条验货记录 */
+        get: operations["getApiV1ResalePurchasesBypurchase_idInspectionsLatest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}/drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 为已通过验货的采购单生成上架草稿 */
+        post: operations["postApiV1ResalePurchasesBypurchase_idDrafts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出当前用户的全部上架草稿 */
+        get: operations["getApiV1ResaleDrafts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/drafts/{draft_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取单条上架草稿 */
+        get: operations["getApiV1ResaleDraftsBydraft_id"];
+        /** 覆盖一条可编辑的上架草稿 */
+        put: operations["putApiV1ResaleDraftsBydraft_id"];
+        post?: never;
+        /** 删除一条可编辑的上架草稿 */
+        delete: operations["deleteApiV1ResaleDraftsBydraft_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/drafts/{draft_id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 发布一条已通过验货的上架草稿 */
+        post: operations["postApiV1ResaleDraftsBydraft_idPublish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/publish-batches": {
         parameters: {
             query?: never;
@@ -3832,6 +3937,10 @@ export interface components {
             receiver_phone?: string;
             receiver_address?: string;
             receiver_city?: string;
+            /** @description 快递单号；未登记时为空串 */
+            tracking_no?: string;
+            /** @description 承运商名称；未登记时为空串 */
+            carrier?: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -3865,6 +3974,16 @@ export interface components {
             chat_id?: string;
             system_shipped?: boolean;
             item_title?: string;
+            /**
+             * @description 快递单号；省略表示保留已填单号，显式传空串表示清空
+             * @example SF1234567890
+             */
+            tracking_no?: string;
+            /**
+             * @description 承运商名称；省略表示保留已填承运商，显式传空串表示清空
+             * @example 顺丰
+             */
+            carrier?: string;
         };
         OrderRefreshRequest: {
             cookie_id?: string;
@@ -4523,6 +4642,230 @@ export interface components {
             pressure_days: number;
             /** @description 可直接展示的中文警示；无警示时为空数组 */
             warnings: string[];
+        };
+        ResaleInspection: {
+            /**
+             * Format: int64
+             * @description 验货记录主键
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description 被验货的采购单主键
+             */
+            purchase_id: number;
+            /**
+             * @description 验货结论；只有 pass 允许生成与发布上架草稿
+             * @enum {string}
+             */
+            result: "pass" | "fail";
+            /** @description 到货时是否已拆封；false 表示原封未拆 */
+            unboxed: boolean;
+            /** @description 实际到货的配件清单文本 */
+            accessories: string;
+            /** @description 实物序列号文本，供售后与退货核对 */
+            serial_no: string;
+            /** @description 瑕疵说明文本；未发现瑕疵时为空串 */
+            flaw_note: string;
+            /** @description 验货实拍图的图片库主键集合；没有附图时为空数组 */
+            image_ids: number[];
+            /**
+             * Format: int64
+             * @description 实际验货时间，Unix 秒
+             */
+            inspected_at: number;
+            /**
+             * Format: int64
+             * @description 记录写入时间，Unix 秒
+             */
+            created_at: number;
+        };
+        ResaleInspectionRequest: {
+            /**
+             * @description 验货结论；其它取值一律被拒绝，不做「未知即通过」兜底
+             * @example pass
+             * @enum {string}
+             */
+            result: "pass" | "fail";
+            /**
+             * @description 到货时是否已拆封
+             * @example true
+             */
+            unboxed?: boolean;
+            /**
+             * @description 实际到货的配件清单文本
+             * @example 原装线材
+             */
+            accessories?: string;
+            /**
+             * @description 实物序列号文本
+             * @example SN123456
+             */
+            serial_no?: string;
+            /**
+             * @description 瑕疵说明文本
+             * @example 无
+             */
+            flaw_note?: string;
+            /** @description 验货实拍图的图片库主键集合；只接受图片库主键，不接受外链 URL */
+            image_ids?: number[];
+            /**
+             * Format: int64
+             * @description 实际验货时间，Unix 秒；0 表示由服务按当前时间写入
+             * @example 1700000000
+             */
+            inspected_at?: number;
+        };
+        ResaleDraftLocation: {
+            /** @description 发货地的区县名称 */
+            area: string;
+            /** @description 发货地的城市名称 */
+            city: string;
+            /** @description 平台行政区划标识；发布实物时必须非空 */
+            division_id: string;
+            /**
+             * Format: double
+             * @description 发货地经度，合法范围为负 180 到 180
+             */
+            longitude: number;
+            /**
+             * Format: double
+             * @description 发货地纬度，合法范围为负 90 到 90
+             */
+            latitude: number;
+            /** @description 地图服务返回的兴趣点标识，可为空串 */
+            poi_id: string;
+            /** @description 地图服务返回的兴趣点名称，可为空串 */
+            poi_name: string;
+            /** @description 发货地的省份名称；发布实物时必须非空 */
+            province: string;
+        };
+        ResaleDraft: {
+            /**
+             * Format: int64
+             * @description 草稿主键
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description 草稿对应的采购单主键
+             */
+            purchase_id: number;
+            /** @description 执行上架的账号标识 */
+            listed_cookie_id: string;
+            /** @description 商品标题 */
+            title: string;
+            /** @description 商品描述 */
+            description: string;
+            /** @description 售价，元，两位小数 */
+            price: string;
+            /** @description 原价，元，两位小数；0.00 表示不展示原价 */
+            original_price: string;
+            /** @description 库存数量；转卖是单件生意，固定为 1 */
+            quantity: number;
+            /**
+             * @description 邮费模式
+             * @enum {string}
+             */
+            postage_mode: "free" | "fixed";
+            /** @description 邮费金额，元，两位小数；包邮时为 0.00 */
+            postage: string;
+            location?: components["schemas"]["ResaleDraftLocation"] | null;
+            /** @description 闲鱼类目主键 */
+            cat_id: string;
+            /** @description 闲鱼类目名称 */
+            cat_name: string;
+            /** @description 闲鱼频道类目主键 */
+            channel_cat_id: string;
+            /** @description 可选的淘宝类目主键；未填写时为空串 */
+            tb_cat_id: string;
+            /** @description 实拍图的图片库主键集合；没有附图时为空数组 */
+            image_ids: number[];
+            /**
+             * @description 草稿状态；uncertain 永久禁止自动重放
+             * @enum {string}
+             */
+            status: "draft" | "published" | "uncertain";
+            /** @description 发布成功后平台返回的商品标识；未发布时为空串 */
+            published_item_id: string;
+            /** @description 发布成功后平台返回的商品详情地址；未发布时为空串 */
+            published_item_url: string;
+            /**
+             * Format: int64
+             * @description 记录创建时间，Unix 秒
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description 最近更新时间，Unix 秒
+             */
+            updated_at: number;
+        };
+        ResaleDraftRequest: {
+            /**
+             * @description 执行上架的账号标识，必填
+             * @example acc1
+             */
+            listed_cookie_id: string;
+            /**
+             * @description 商品标题；生成时可留空由写稿端口填充，编辑时必填
+             * @example 二手显示器
+             */
+            title?: string;
+            /**
+             * @description 商品描述；生成时可留空由写稿端口填充
+             * @example 成色良好
+             */
+            description?: string;
+            /**
+             * @description 售价，元，两位小数，必须大于零
+             * @example 169.00
+             */
+            price: string;
+            /**
+             * @description 原价，元，两位小数；空串表示不展示原价
+             * @example 10.00
+             */
+            original_price?: string;
+            /**
+             * @description 库存数量；转卖是单件生意，只能是 1
+             * @example 1
+             */
+            quantity?: number;
+            /**
+             * @description 邮费模式；空串表示包邮
+             * @example free
+             * @enum {string}
+             */
+            postage_mode?: "free" | "fixed";
+            /**
+             * @description 邮费金额，元，两位小数；包邮时必须为零
+             * @example 0.00
+             */
+            postage?: string;
+            location?: components["schemas"]["ResaleDraftLocation"];
+            /**
+             * @description 闲鱼类目主键，必填
+             * @example 5001
+             */
+            cat_id: string;
+            /**
+             * @description 闲鱼类目名称，必填
+             * @example 数码
+             */
+            cat_name: string;
+            /**
+             * @description 闲鱼频道类目主键，必填
+             * @example 6001
+             */
+            channel_cat_id: string;
+            /**
+             * @description 可选的淘宝类目主键
+             * @example 7001
+             */
+            tb_cat_id?: string;
+            /** @description 实拍图的图片库主键集合；只接受图片库主键，不接受外链 URL */
+            image_ids?: number[];
         };
         ErrorResponse: {
             code: string;
@@ -12534,6 +12877,565 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResalePurchasesBypurchase_idInspections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleInspection"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchasesBypurchase_idInspections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleInspectionRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleInspection"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResalePurchasesBypurchase_idInspectionsLatest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleInspection"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchasesBypurchase_idDrafts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDraft"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleDrafts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDraft"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleDraftsBydraft_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDraft"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ResaleDraftsBydraft_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDraft"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    deleteApiV1ResaleDraftsBydraft_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleDraftsBydraft_idPublish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDraft"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

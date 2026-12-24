@@ -158,6 +158,10 @@ type PublishInput struct {
 	PostageMode string
 	// PostageCents 是邮费金额，单位为分。
 	PostageCents int64
+	// Virtual 标记本次发布的是虚拟商品还是实物商品：现有单品发布与批量发布都是虚拟商品（true），
+	// 转卖上架草稿复用本用例发布的是实物商品（false）。零值为 false，一旦漏写就会把虚拟商品发布
+	// 退化成实物发布并在平台侧触发「必须选择发货地」错误，因此所有既有构造点必须显式写 Virtual: true。
+	Virtual bool
 	// Location 是可选的发货地。
 	Location *Location
 	// Category 是用户通过类目推荐选中的类目；为空时保留自动推荐和电子资料兜底策略。

@@ -34,9 +34,10 @@ func newResaleCompositionFixture(t *testing.T) (*db.Store, *adapter.ResaleDepend
 	return store, deps, func() { _ = sqlDB.Close() }
 }
 
-// TestBuildResaleServiceAssemblesWithoutPlatformCalls 验证转卖服务集合的五个应用服务全部装配，
+// TestBuildResaleServiceAssemblesWithoutPlatformCalls 验证转卖服务集合的七个应用服务全部装配，
 // 且装配过程绝不调用平台客户端工厂：行情搜索只能在使用者触发时发起一次平台请求，
 // 装配期构造适配器、读取配置或写入审计都不允许碰到平台。
+// 图片库与单品发布服务均传 nil：发布能力降级为缺失，但验货与草稿两个服务必须照常装配。
 func TestBuildResaleServiceAssemblesWithoutPlatformCalls(t *testing.T) {
 	// _, deps、cleanup 分别是未使用的仓储入口、转卖适配器工厂与清理函数。
 	_, deps, cleanup := newResaleCompositionFixture(t)
@@ -52,12 +53,13 @@ func TestBuildResaleServiceAssemblesWithoutPlatformCalls(t *testing.T) {
 		},
 	}
 	// set、buildErr 是转卖服务集合及其构造错误。
-	set, buildErr := buildResaleService(dependencies)
+	set, buildErr := buildResaleService(dependencies, nil, nil)
 	if buildErr != nil {
 		t.Fatalf("buildResaleService: %v", buildErr)
 	}
-	if set.Service == nil || set.FloorLookupService == nil || set.MarketService == nil || set.CandidateService == nil || set.ScreeningService == nil {
-		t.Fatalf("五个服务必须全部装配: %+v", set)
+	if set.Service == nil || set.FloorLookupService == nil || set.MarketService == nil || set.CandidateService == nil ||
+		set.ScreeningService == nil || set.InspectionService == nil || set.DraftService == nil {
+		t.Fatalf("七个服务必须全部装配: %+v", set)
 	}
 	if clientCalls != 0 {
 		t.Fatalf("装配不得调用平台客户端工厂: calls=%d", clientCalls)
@@ -91,7 +93,7 @@ func TestBuildResaleServiceRunsEveryUseCaseOnRealDatabase(t *testing.T) {
 			clientCalls++
 			return nil
 		},
-	})
+	}, nil, nil)
 	if buildErr != nil {
 		t.Fatalf("buildResaleService: %v", buildErr)
 	}
@@ -159,13 +161,13 @@ func TestBuildResaleServiceRunsEveryUseCaseOnRealDatabase(t *testing.T) {
 }
 
 // TestBuildResaleServiceRejectsMissingDependencies 验证组合根在转卖适配器工厂缺失时拒绝装配，
-// 且 AI 配置读取器缺失时把解析器降级为 nil：解析能力缺失不能让整个转卖工作台不可用。
+// 且 AI 配置读取器缺失时把解析器与写稿器都降级为 nil：解析与写稿能力缺失不能让整个转卖工作台不可用。
 func TestBuildResaleServiceRejectsMissingDependencies(t *testing.T) {
 	// _, deps、cleanup 分别是未使用的仓储入口、转卖适配器工厂与清理函数。
 	_, deps, cleanup := newResaleCompositionFixture(t)
 	defer cleanup()
 	// set、buildErr 是缺少转卖适配器工厂时的构造结果与错误。
-	set, buildErr := buildResaleService(Dependencies{})
+	set, buildErr := buildResaleService(Dependencies{}, nil, nil)
 	if buildErr == nil || set != nil {
 		t.Fatalf("缺少转卖适配器工厂必须拒绝装配: set=%v err=%v", set, buildErr)
 	}
@@ -176,5 +178,17 @@ func TestBuildResaleServiceRejectsMissingDependencies(t *testing.T) {
 	// configuredParser 是依赖完整时的解析器；必须成功装配。
 	if configuredParser := buildResaleCandidateParser(Dependencies{ResaleDependencies: deps}); configuredParser == nil {
 		t.Fatal("依赖完整时解析器必须装配")
+	}
+	// missingWriter 是依赖缺失时的写稿器；必须降级为 nil 且不得是带类型的 nil 指针。
+	if missingWriter := buildResaleAIDraftWriter(Dependencies{}); missingWriter != nil {
+		t.Fatal("缺少 AI 配置读取器时写稿器必须降级为 nil")
+	}
+	// configuredWriter 是依赖完整时的写稿器；必须成功装配。
+	if configuredWriter := buildResaleAIDraftWriter(Dependencies{ResaleDependencies: deps}); configuredWriter == nil {
+		t.Fatal("依赖完整时写稿器必须装配")
+	}
+	// missingPublisher 是图片库与单品发布服务都缺失时的发布适配器；必须降级为 nil。
+	if missingPublisher := buildResaleDraftPublisher(Dependencies{ResaleDependencies: deps}, nil, nil); missingPublisher != nil {
+		t.Fatal("缺少图片库或单品发布服务时发布适配器必须降级为 nil")
 	}
 }

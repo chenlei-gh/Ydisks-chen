@@ -423,8 +423,9 @@ func New(dependencies Dependencies) (*Services, error) {
 	if catalogErr != nil {
 		return nil, catalogErr
 	}
-	// resaleService、resaleErr 分别是转卖采购台账服务集合及其构造错误。
-	resaleService, resaleErr := buildResaleService(dependencies)
+	// resaleService、resaleErr 分别是转卖采购台账服务集合及其构造错误；
+	// 草稿发布需要图片库读图与单品发布能力，因此必须放在商品目录与资源库构造完成之后。
+	resaleService, resaleErr := buildResaleService(dependencies, libraryService, catalogServices.singlePublish)
 	if resaleErr != nil {
 		return nil, resaleErr
 	}

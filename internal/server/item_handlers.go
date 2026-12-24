@@ -156,7 +156,7 @@ func (s *Server) publishItem(w http.ResponseWriter, r *http.Request) {
 	publishInput := itemapp.PublishInput{
 		UserID: userID, CookieID: cookieID, Title: title, Description: description,
 		PriceCents: priceCents, OriginalPriceCents: origCents, Quantity: quantity,
-		PostageMode: postageMode, PostageCents: postageCents, Location: applicationLocation,
+		PostageMode: postageMode, PostageCents: postageCents, Virtual: true, Location: applicationLocation,
 		Category: applicationCategory, Images: applicationImages, Specs: publishSpecs, SKUs: publishSKUs, SpecImages: applicationSpecImages,
 	}
 	// statusCode、message、prepareErr 保存操作账本准备失败时的 HTTP 状态、用户提示和内部错误。

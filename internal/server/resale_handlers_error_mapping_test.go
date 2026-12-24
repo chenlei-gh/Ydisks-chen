@@ -40,7 +40,8 @@ func resaleDirectRequest(method, target string, body io.Reader, params map[strin
 //
 // 直接调用 Handler 时认证中间件不在链上，因此这条防线必须由每个 Handler 自己把住：
 // 选品池原文可能包含卖家聊天记录等人工粘贴内容，行情样本来自真实账号的平台数据，
-// 未认证请求一个字节都不许拿到，更不允许触发任何一次平台请求。
+// 验货记录含实物序列号、上架草稿含售价与发货地，未认证请求一个字节都不许拿到，
+// 更不允许触发任何一次平台请求（含草稿发布）。
 func TestResaleHandlersRejectAnonymousRequests(t *testing.T) {
 	// srv、_、cleanup 分别是测试 HTTP 服务、数据库与资源释放函数。
 	srv, _, cleanup := newTestServer(t)
@@ -67,6 +68,15 @@ func TestResaleHandlersRejectAnonymousRequests(t *testing.T) {
 		{name: "list categories", hand: srv.listResaleMarketCategories, method: http.MethodGet, target: "/api/v1/resale/market/categories"},
 		{name: "keyword stats", hand: srv.getResaleMarketKeywordStats, method: http.MethodGet, target: "/api/v1/resale/market/stats?keyword=耳机"},
 		{name: "category stats", hand: srv.getResaleMarketCategoryStats, method: http.MethodGet, target: "/api/v1/resale/market/category-stats?category=数码"},
+		{name: "list inspections", hand: srv.listResaleInspections, method: http.MethodGet, target: "/api/v1/resale/purchases/1/inspections"},
+		{name: "latest inspection", hand: srv.getLatestResaleInspection, method: http.MethodGet, target: "/api/v1/resale/purchases/1/inspections/latest"},
+		{name: "add inspection", hand: srv.addResaleInspection, method: http.MethodPost, target: "/api/v1/resale/purchases/1/inspections"},
+		{name: "list drafts", hand: srv.listResaleDrafts, method: http.MethodGet, target: "/api/v1/resale/drafts"},
+		{name: "create draft", hand: srv.createResaleDraft, method: http.MethodPost, target: "/api/v1/resale/purchases/1/drafts"},
+		{name: "get draft", hand: srv.getResaleDraft, method: http.MethodGet, target: "/api/v1/resale/drafts/1"},
+		{name: "update draft", hand: srv.updateResaleDraft, method: http.MethodPut, target: "/api/v1/resale/drafts/1"},
+		{name: "delete draft", hand: srv.deleteResaleDraft, method: http.MethodDelete, target: "/api/v1/resale/drafts/1"},
+		{name: "publish draft", hand: srv.publishResaleDraft, method: http.MethodPost, target: "/api/v1/resale/drafts/1/publish"},
 	}
 	// current 是当前待验证的 Handler。
 	for _, current := range cases {
@@ -99,18 +109,51 @@ func TestResaleHandlersRejectInvalidPathAndBody(t *testing.T) {
 		method string
 		// target 是构造请求使用的路径。
 		target string
+		// param 是该 Handler 读取的路径变量名称。
+		param string
+		// value 是注入该路径变量的非法取值。
+		value string
+		// message 是该路径变量非法时对外返回的固定文案。
+		message string
 	}{
-		{name: "update decision", hand: srv.updateResaleCandidateDecision, method: http.MethodPut, target: "/api/v1/resale/candidates/abc/decision"},
-		{name: "delete candidate", hand: srv.deleteResaleCandidate, method: http.MethodDelete, target: "/api/v1/resale/candidates/abc"},
-		{name: "screen candidate", hand: srv.screenResaleCandidate, method: http.MethodPost, target: "/api/v1/resale/candidates/abc/screen"},
+		{name: "update decision", hand: srv.updateResaleCandidateDecision, method: http.MethodPut,
+			target: "/api/v1/resale/candidates/abc/decision", param: "candidate_id", value: "abc", message: "候选标识无效"},
+		{name: "delete candidate", hand: srv.deleteResaleCandidate, method: http.MethodDelete,
+			target: "/api/v1/resale/candidates/abc", param: "candidate_id", value: "abc", message: "候选标识无效"},
+		{name: "screen candidate", hand: srv.screenResaleCandidate, method: http.MethodPost,
+			target: "/api/v1/resale/candidates/abc/screen", param: "candidate_id", value: "abc", message: "候选标识无效"},
+		{name: "list inspections", hand: srv.listResaleInspections, method: http.MethodGet,
+			target: "/api/v1/resale/purchases/abc/inspections", param: "purchase_id", value: "abc", message: "采购单标识无效"},
+		{name: "latest inspection", hand: srv.getLatestResaleInspection, method: http.MethodGet,
+			target: "/api/v1/resale/purchases/abc/inspections/latest", param: "purchase_id", value: "abc", message: "采购单标识无效"},
+		{name: "add inspection", hand: srv.addResaleInspection, method: http.MethodPost,
+			target: "/api/v1/resale/purchases/abc/inspections", param: "purchase_id", value: "abc", message: "采购单标识无效"},
+		{name: "create draft", hand: srv.createResaleDraft, method: http.MethodPost,
+			target: "/api/v1/resale/purchases/abc/drafts", param: "purchase_id", value: "abc", message: "采购单标识无效"},
+		{name: "get draft", hand: srv.getResaleDraft, method: http.MethodGet,
+			target: "/api/v1/resale/drafts/abc", param: "draft_id", value: "abc", message: "草稿标识无效"},
+		{name: "update draft", hand: srv.updateResaleDraft, method: http.MethodPut,
+			target: "/api/v1/resale/drafts/abc", param: "draft_id", value: "abc", message: "草稿标识无效"},
+		{name: "delete draft", hand: srv.deleteResaleDraft, method: http.MethodDelete,
+			target: "/api/v1/resale/drafts/abc", param: "draft_id", value: "abc", message: "草稿标识无效"},
+		{name: "publish draft", hand: srv.publishResaleDraft, method: http.MethodPost,
+			target: "/api/v1/resale/drafts/abc/publish", param: "draft_id", value: "abc", message: "草稿标识无效"},
+		// 主键为零同样非法：零值主键去查库只会得到「不存在」，但应用层会先拿到一个语义不明的零值，
+		// 因此传输层必须在查库之前就把它拦成输入错误。
+		{name: "list inspections zero id", hand: srv.listResaleInspections, method: http.MethodGet,
+			target: "/api/v1/resale/purchases/0/inspections", param: "purchase_id", value: "0", message: "采购单标识无效"},
+		{name: "get draft zero id", hand: srv.getResaleDraft, method: http.MethodGet,
+			target: "/api/v1/resale/drafts/0", param: "draft_id", value: "0", message: "草稿标识无效"},
 	}
 	// current 是当前待验证的路径主键用例。
 	for _, current := range pathCases {
 		t.Run(current.name, func(t *testing.T) {
 			// recorder 保存当前 Handler 的 HTTP 响应。
 			recorder := httptest.NewRecorder()
-			current.hand(recorder, resaleDirectRequest(current.method, current.target, nil, map[string]string{"candidate_id": "abc"}, true))
-			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "候选标识无效") {
+			// params 保存本次注入的路径变量；只注入目标变量，其余变量保持未设置。
+			params := map[string]string{current.param: current.value}
+			current.hand(recorder, resaleDirectRequest(current.method, current.target, nil, params, true))
+			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), current.message) {
 				t.Fatalf("非法路径主键必须返回 400 且给出可展示文案: status=%d body=%s", recorder.Code, recorder.Body.String())
 			}
 		})
@@ -143,12 +186,49 @@ func TestResaleHandlersRejectInvalidPathAndBody(t *testing.T) {
 	if samplesRecorder.Code != http.StatusBadRequest || !strings.Contains(samplesRecorder.Body.String(), "搜索关键词不能为空") {
 		t.Fatalf("缺少必填关键词必须返回 400: status=%d body=%s", samplesRecorder.Code, samplesRecorder.Body.String())
 	}
+
+	// bodyCases 保存请求体损坏时必须返回 400 的写入型 Handler。
+	// 这三个 Handler 都先解请求体再调应用层：损坏的请求体只会得到零值 DTO，
+	// 若不拦下，零值验货结论与零值草稿会被当成「使用者提交的内容」交给应用层校验，
+	// 错误文案会变成业务校验文案（标题必填、类目必填），使用者完全无法定位到真正的原因。
+	bodyCases := []struct {
+		// name 是当前 Handler 的名称。
+		name string
+		// hand 是待直接调用的 Handler。
+		hand http.HandlerFunc
+		// method 是构造请求使用的 HTTP 方法。
+		method string
+		// target 是构造请求使用的路径。
+		target string
+		// params 是本次注入的路径变量；主键必须合法，否则会先被路径校验拦成 400。
+		params map[string]string
+	}{
+		{name: "add inspection", hand: srv.addResaleInspection, method: http.MethodPost,
+			target: "/api/v1/resale/purchases/1/inspections", params: map[string]string{"purchase_id": "1"}},
+		{name: "create draft", hand: srv.createResaleDraft, method: http.MethodPost,
+			target: "/api/v1/resale/purchases/1/drafts", params: map[string]string{"purchase_id": "1"}},
+		{name: "update draft", hand: srv.updateResaleDraft, method: http.MethodPut,
+			target: "/api/v1/resale/drafts/1", params: map[string]string{"draft_id": "1"}},
+	}
+	// current 是当前待验证的损坏请求体用例。
+	for _, current := range bodyCases {
+		t.Run(current.name, func(t *testing.T) {
+			// recorder 保存当前 Handler 的 HTTP 响应。
+			recorder := httptest.NewRecorder()
+			current.hand(recorder, resaleDirectRequest(current.method, current.target, strings.NewReader("{"), current.params, true))
+			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "请求格式错误") {
+				t.Fatalf("损坏的请求体必须返回 400: status=%d body=%s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
 }
 
-// TestResaleHandlersCoverClosedDatabaseErrors 验证选品池与行情只读端点在数据库不可用时返回 500。
+// TestResaleHandlersCoverClosedDatabaseErrors 验证选品池、行情、验货与草稿只读端点在数据库不可用时返回 500。
 //
 // 这些端点只读本地数据，不存在「上游平台不可用」这一档，因此本地故障必须落到 500 而不是 502：
 // 502 会让前端提示「稍后重试」，而数据库不可用时重试毫无意义，反而掩盖了真实故障。
+// 验货与草稿端点尤其不能把读库失败误报成 404：上架门禁依赖「最新验货结论」，
+// 一旦故障被报成「尚无验货记录」，使用者会以为是自己没验货而重新录入一条，掩盖了真实故障。
 func TestResaleHandlersCoverClosedDatabaseErrors(t *testing.T) {
 	// srv、store、cleanup 保存关闭数据库前后共用的测试服务器与资源释放函数。
 	srv, store, cleanup := newTestServer(t)
@@ -167,6 +247,8 @@ func TestResaleHandlersCoverClosedDatabaseErrors(t *testing.T) {
 		method string
 		// target 是构造请求使用的路径；行情样本端点必须带合法关键词，否则会在校验阶段先返回 400。
 		target string
+		// params 是本次注入的路径变量；主键型端点必须给合法正整数，否则会先被路径校验拦成 400。
+		params map[string]string
 		// message 是该端点失败时对外返回的固定文案。
 		message string
 	}{
@@ -180,13 +262,26 @@ func TestResaleHandlersCoverClosedDatabaseErrors(t *testing.T) {
 			target: "/api/v1/resale/market/stats?keyword=耳机", message: "查询行情统计失败"},
 		{name: "category stats", hand: srv.getResaleMarketCategoryStats, method: http.MethodGet,
 			target: "/api/v1/resale/market/category-stats?category=数码", message: "查询类目行情统计失败"},
+		// 验货列表会先校验采购单归属，读库失败同样落 500：不能报成「采购单不存在」让使用者去重建采购单。
+		{name: "list inspections", hand: srv.listResaleInspections, method: http.MethodGet,
+			target: "/api/v1/resale/purchases/1/inspections", params: map[string]string{"purchase_id": "1"},
+			message: "查询验货记录失败"},
+		// 最新验货不校验采购单归属，直接读验货表；读库失败必须与「尚无验货记录」严格区分。
+		{name: "latest inspection", hand: srv.getLatestResaleInspection, method: http.MethodGet,
+			target: "/api/v1/resale/purchases/1/inspections/latest", params: map[string]string{"purchase_id": "1"},
+			message: "查询最新验货记录失败"},
+		{name: "list drafts", hand: srv.listResaleDrafts, method: http.MethodGet,
+			target: "/api/v1/resale/drafts", message: "查询上架草稿失败"},
+		{name: "get draft", hand: srv.getResaleDraft, method: http.MethodGet,
+			target: "/api/v1/resale/drafts/1", params: map[string]string{"draft_id": "1"},
+			message: "查询上架草稿失败"},
 	}
 	// current 是当前待验证的只读端点。
 	for _, current := range cases {
 		t.Run(current.name, func(t *testing.T) {
 			// recorder 保存当前 Handler 的 HTTP 响应。
 			recorder := httptest.NewRecorder()
-			current.hand(recorder, resaleDirectRequest(current.method, current.target, nil, nil, true))
+			current.hand(recorder, resaleDirectRequest(current.method, current.target, nil, current.params, true))
 			if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), current.message) {
 				t.Fatalf("数据库不可用必须返回 500 且文案固定: status=%d body=%s", recorder.Code, recorder.Body.String())
 			}

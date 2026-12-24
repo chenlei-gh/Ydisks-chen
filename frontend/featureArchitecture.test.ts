@@ -74,6 +74,8 @@ const canonicalPageEntrypoints = [
   'app/features/resale/pages/ResaleLedger.tsx',
   'app/features/resale/pages/ResaleMarket.tsx',
   'app/features/resale/pages/ResaleCandidates.tsx',
+  'app/features/resale/pages/ResaleInspections.tsx',
+  'app/features/resale/pages/ResaleDrafts.tsx',
   'app/features/rules/pages/Rules.tsx',
   'app/features/sales/pages/SalesStats.tsx',
   'app/features/session/pages/SessionGate.tsx',

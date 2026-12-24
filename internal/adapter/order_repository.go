@@ -41,7 +41,7 @@ func (r OrderRepository) ListOrdersForUser(ctx context.Context, filter orderapp.
 	return orderRowsFromDB(rows), total, nil
 }
 
-// orderRowsFromDB 将数据库列表模型转换为订单应用层模型。
+// orderRowsFromDB 将数据库列表模型转换为订单应用层模型；快递单号与承运商原样透传，空串表示尚未填写。
 func orderRowsFromDB(rows []db.OrderRow) []orderapp.OrderRow {
 	// converted 保存转换后的应用层订单行。
 	converted := make([]orderapp.OrderRow, 0, len(rows))
@@ -54,12 +54,13 @@ func orderRowsFromDB(rows []db.OrderRow) []orderapp.OrderRow {
 			SystemShipped: row.SystemShipped, ReceiverName: row.ReceiverName,
 			ReceiverPhone: row.ReceiverPhone, ReceiverAddr: row.ReceiverAddr,
 			ReceiverCity: row.ReceiverCity, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+			TrackingNo: row.TrackingNo, Carrier: row.Carrier,
 		})
 	}
 	return converted
 }
 
-// orderFromDB 将数据库订单实体转换为不暴露存储层字段命名的应用实体。
+// orderFromDB 将数据库订单实体转换为不暴露存储层字段命名的应用实体；快递单号与承运商逐字段透传，供发货门禁读取。
 func orderFromDB(order *db.Order) *orderapp.Order {
 	if order == nil {
 		return nil
@@ -75,6 +76,7 @@ func orderFromDB(order *db.Order) *orderapp.Order {
 		CompletedAt: order.CompletedAt, BuyerReviewedAt: order.BuyerReviewedAt,
 		LastReviewRequestAt: order.LastReviewRequestAt, ReviewRequestCount: order.ReviewRequestCount,
 		CreatedAt: order.CreatedAt, UpdatedAt: order.UpdatedAt,
+		TrackingNo: order.TrackingNo, Carrier: order.Carrier,
 	}
 }
 
@@ -181,7 +183,7 @@ type orderWriter struct {
 	transaction *db.OrderWriteTransaction
 }
 
-// PatchOrder 委托事务内订单更新。
+// PatchOrder 委托事务内订单更新；快递单号与承运商补丁原样转发，nil 表示不涉及该列，指向空串表示显式清空。
 func (w orderWriter) PatchOrder(ctx context.Context, orderID string, patch orderapp.OrderPatch) error {
 	return w.transaction.PatchOrder(ctx, orderID, db.OrderPatch{
 		OrderStatus: patch.OrderStatus, ItemID: patch.ItemID, BuyerID: patch.BuyerID,
@@ -189,6 +191,7 @@ func (w orderWriter) PatchOrder(ctx context.Context, orderID string, patch order
 		Amount: patch.Amount, ReceiverName: patch.ReceiverName, ReceiverPhone: patch.ReceiverPhone,
 		ReceiverAddr: patch.ReceiverAddress, ReceiverCity: patch.ReceiverCity, ChatID: patch.ChatID,
 		SystemShipped: patch.SystemShipped,
+		TrackingNo:    patch.TrackingNo, Carrier: patch.Carrier,
 	})
 }
 

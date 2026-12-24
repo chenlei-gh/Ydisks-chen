@@ -1,17 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   addResaleCandidate,
+  addResaleInspection,
+  createResaleDraft,
   createResalePurchase,
   deleteResaleCandidate,
+  deleteResaleDraft,
   deleteResalePurchase,
+  getLatestResaleInspection,
   getResaleCostSettings,
   listResaleAccountOptions,
   listResaleCandidates,
+  listResaleDrafts,
+  listResaleInspections,
   listResalePurchases,
+  publishResaleDraft,
+  recommendDraftCategory,
   saveResaleCostSettings,
   screenResaleCandidate,
   searchResaleMarket,
   updateResaleCandidateDecision,
+  updateResaleDraft,
   updateResalePurchase,
 } from './api';
 import type {
@@ -20,6 +29,11 @@ import type {
   ResaleCandidateDecision,
   ResaleCostSettings,
   ResaleCostSettingsDraft,
+  ResaleDraft,
+  ResaleDraftCategory,
+  ResaleDraftDraft,
+  ResaleInspection,
+  ResaleInspectionDraft,
   ResaleMarketSearchResult,
   ResalePurchase,
   ResalePurchaseDraft,
@@ -596,4 +610,469 @@ export const useResaleCandidates = (): ResaleCandidatesHookResult => {
   }, []);
 
   return { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate };
+};
+
+// ResaleInspectionsHookResult 描述验货页面需要的采购单选择、记录列表、追加与竞态状态。
+export type ResaleInspectionsHookResult = {
+  /** purchases 是当前用户的采购台账，仅用于选择被验货的采购单；该读取不发起任何平台请求。 */
+  purchases: ResalePurchase[];
+  /** purchaseId 是使用者选定的被验货采购单主键；null 表示尚未选择。 */
+  purchaseId: number | null;
+  /** inspections 是选定采购单名下的全部验货记录，按写入顺序排列，最新的排在最后。 */
+  inspections: ResaleInspection[];
+  /** loading 表示采购台账或验货记录读取是否正在等待。 */
+  loading: boolean;
+  /** saving 表示追加验货记录请求是否正在等待。 */
+  saving: boolean;
+  /** error 是最近一次真实请求的用户可见错误。 */
+  error: string;
+  /** loadPurchases 取消旧读取请求并加载最新采购台账。 */
+  loadPurchases: () => Promise<void>;
+  /** changePurchaseId 切换被验货的采购单并重新读取其验货记录；null 表示清空选择并清空记录列表。 */
+  changePurchaseId: (id: number | null) => Promise<void>;
+  /** loadInspections 取消旧读取请求并加载选定采购单的验货记录；未选择采购单时只清空列表。 */
+  loadInspections: () => Promise<void>;
+  /** addInspection 为选定采购单追加一条验货记录并刷新列表；未选择采购单时拒绝提交并抛出可读错误。 */
+  addInspection: (draft: ResaleInspectionDraft) => Promise<void>;
+};
+
+// useResaleInspections 集中管理验货记录请求的取消、最新代次与变更后唯一刷新；验货是追加式事实记录，因此没有更新与删除。
+export const useResaleInspections = (): ResaleInspectionsHookResult => {
+  // purchases 保存用于选择被验货对象的采购台账。
+  const [purchases, setPurchases] = useState<ResalePurchase[]>([]);
+  // purchaseId 保存使用者选定的被验货采购单主键；null 表示尚未选择。
+  const [purchaseId, setPurchaseId] = useState<number | null>(null);
+  // inspections 保存选定采购单名下的验货记录，按写入顺序排列。
+  const [inspections, setInspections] = useState<ResaleInspection[]>([]);
+  // loading 表示采购台账或验货记录读取正在进行。
+  const [loading, setLoading] = useState(true);
+  // saving 表示追加验货记录请求正在进行，防止重复提交。
+  const [saving, setSaving] = useState(false);
+  // error 保存最近一次真实请求失败的用户可见错误。
+  const [error, setError] = useState('');
+  // purchasesControllerRef 保存当前采购台账读取控制器，重新读取时先取消旧请求。
+  const purchasesControllerRef = useRef<AbortController | null>(null);
+  // listControllerRef 保存当前验货记录列表请求控制器，开始新列表请求时先取消旧请求。
+  const listControllerRef = useRef<AbortController | null>(null);
+  // actionControllerRef 保存当前追加请求控制器，卸载时统一取消。
+  const actionControllerRef = useRef<AbortController | null>(null);
+  // purchasesGenerationRef 标记采购台账读取的最新代次，旧响应不能覆盖最新台账。
+  const purchasesGenerationRef = useRef(0);
+  // generationRef 标记验货记录请求的最新代次，旧响应不能覆盖当前页面状态。
+  const generationRef = useRef(0);
+  // mountedRef 防止卸载后的异步回调修改 React 状态。
+  const mountedRef = useRef(true);
+  // purchaseIdRef 保存最新选定的采购单主键，使读取与追加回调无需依赖状态即可读取当前值。
+  const purchaseIdRef = useRef<number | null>(null);
+  // actionInFlightRef 记录追加请求是否正在进行；守卫不依赖渲染时机，同一事件循环内的连击也能被拦截。
+  const actionInFlightRef = useRef(false);
+
+  // loadPurchases 取消旧读取请求并只允许最新代次写入采购台账。
+  const loadPurchases = useCallback(/* loadPurchasesCallback 只允许最新读取请求写入采购台账。 */ async (): Promise<void> => {
+    // generation 保存本次台账读取的最新代次。
+    const generation = ++purchasesGenerationRef.current;
+    purchasesControllerRef.current?.abort();
+    // controller 控制本次台账读取请求的取消生命周期。
+    const controller = new AbortController();
+    purchasesControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // result 保存本次读取返回的采购台账；空串状态表示读取全部状态。
+      const result = await listResalePurchases('', { signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === purchasesGenerationRef.current) setPurchases(result);
+    } catch (/* purchasesError 是本次采购台账读取失败原因。 */ purchasesError) {
+      if (!isAbortError(purchasesError) && mountedRef.current && generation === purchasesGenerationRef.current) {
+        setError((purchasesError as Error).message);
+        throw purchasesError;
+      }
+    } finally {
+      if (mountedRef.current && generation === purchasesGenerationRef.current) setLoading(false);
+    }
+  }, []);
+
+  // loadInspections 取消旧列表请求并只允许最新代次写入验货记录；未选择采购单时只清空列表而不发起请求。
+  const loadInspections = useCallback(/* loadInspectionsCallback 只允许最新列表请求写入验货记录。 */ async (): Promise<void> => {
+    // generation 保存本次列表请求的最新代次。
+    const generation = ++generationRef.current;
+    listControllerRef.current?.abort();
+    // currentPurchaseId 是发起请求时选定的采购单主键；在飞期间切换选择由代次保护丢弃旧响应。
+    const currentPurchaseId = purchaseIdRef.current;
+    if (currentPurchaseId === null) {
+      if (mountedRef.current) {
+        setInspections([]);
+        setLoading(false);
+      }
+      return;
+    }
+    // controller 控制本次列表请求的取消生命周期。
+    const controller = new AbortController();
+    listControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // result 保存本次列表请求返回的验货记录。
+      const result = await listResaleInspections(currentPurchaseId, { signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === generationRef.current) setInspections(result);
+    } catch (/* listError 是本次验货记录列表请求失败原因。 */ listError) {
+      if (!isAbortError(listError) && mountedRef.current && generation === generationRef.current) {
+        setError((listError as Error).message);
+        throw listError;
+      }
+    } finally {
+      if (mountedRef.current && generation === generationRef.current) setLoading(false);
+    }
+  }, []);
+
+  // changePurchaseId 记录新选定的采购单并触发一次受代次保护的验货记录读取。
+  const changePurchaseId = useCallback(/* changePurchaseIdCallback 记录选择并触发一次验货记录刷新。 */ async (id: number | null): Promise<void> => {
+    purchaseIdRef.current = id;
+    setPurchaseId(id);
+    await loadInspections();
+  }, [loadInspections]);
+
+  // addInspection 串行化追加验货记录并在成功后刷新一次列表；未选择采购单时拒绝提交。
+  const addInspection = useCallback(/* addInspectionCallback 串行化追加验货记录并在成功后刷新列表。 */ async (draft: ResaleInspectionDraft): Promise<void> => {
+    if (actionInFlightRef.current) return;
+    // currentPurchaseId 是发起追加时选定的采购单主键；没有选择时不允许凭空写一条验货记录。
+    const currentPurchaseId = purchaseIdRef.current;
+    if (currentPurchaseId === null) {
+      if (mountedRef.current) setError('请先选择要验货的采购单');
+      throw new Error('请先选择要验货的采购单');
+    }
+    actionInFlightRef.current = true;
+    setSaving(true);
+    setError('');
+    listControllerRef.current?.abort();
+    actionControllerRef.current?.abort();
+    // controller 控制本次追加请求的取消生命周期。
+    const controller = new AbortController();
+    actionControllerRef.current = controller;
+    ++generationRef.current;
+    try {
+      try {
+        await addResaleInspection(currentPurchaseId, draft, { signal: controller.signal });
+      } catch (/* actionError 是本次追加验货记录失败原因。 */ actionError) {
+        if (!isAbortError(actionError) && mountedRef.current) {
+          setError((actionError as Error).message);
+          throw actionError;
+        }
+        return;
+      }
+      if (!controller.signal.aborted && mountedRef.current) {
+        try {
+          await loadInspections();
+        } catch (/* refreshError 是追加成功后列表刷新失败原因。 */ refreshError) {
+          if (!isAbortError(refreshError) && mountedRef.current) setError(`验货记录已保存，但列表刷新失败：${(refreshError as Error).message}`);
+        }
+      }
+    } finally {
+      actionInFlightRef.current = false;
+      if (mountedRef.current) setSaving(false);
+    }
+  }, [loadInspections]);
+
+  useEffect(/* 当前副作用管理组件挂载状态，并在卸载时取消请求和推进代次。 */ () => {
+    // mountedRef 在 effect 重新建立时恢复为可写状态，兼容 React StrictMode 的开发期模拟重挂载。
+    mountedRef.current = true;
+    return /* 当前清理函数释放所有请求控制器并推进代次。 */ () => {
+      mountedRef.current = false;
+      ++purchasesGenerationRef.current;
+      ++generationRef.current;
+      purchasesControllerRef.current?.abort();
+      listControllerRef.current?.abort();
+      actionControllerRef.current?.abort();
+    };
+  }, []);
+
+  return { purchases, purchaseId, inspections, loading, saving, error, loadPurchases, changePurchaseId, loadInspections, addInspection };
+};
+
+// ResaleDraftsHookResult 描述上架草稿页面需要的列表、可选数据、门禁读数、变更、发布与类目推荐状态。
+export type ResaleDraftsHookResult = {
+  /** drafts 是当前最新列表请求返回的上架草稿，按创建时间倒序排列。 */
+  drafts: ResaleDraft[];
+  /** purchases 是当前用户的采购台账，仅用于选择要生成草稿的采购单；该读取不发起任何平台请求。 */
+  purchases: ResalePurchase[];
+  /** accounts 是可用于上架的账号摘要，没有凭证的账号不可选；页面永远拿不到凭证本身。 */
+  accounts: ResaleAccountOption[];
+  /** latestInspection 是门禁读数对应的最新一条验货记录；null 表示尚无记录或采购单不存在，两者都不等于已通过。 */
+  latestInspection: ResaleInspection | null;
+  /** latestInspectionPurchaseId 是当前门禁读数所属的采购单主键；null 表示尚未读取过门禁。 */
+  latestInspectionPurchaseId: number | null;
+  /** loading 表示草稿列表读取是否正在等待。 */
+  loading: boolean;
+  /** loadingOptions 表示采购台账与账号摘要并行读取是否正在等待。 */
+  loadingOptions: boolean;
+  /** saving 表示生成、覆盖、删除或发布请求是否正在等待。 */
+  saving: boolean;
+  /** recommending 表示类目推荐的平台请求是否正在等待；该请求只能由用户明确点击触发。 */
+  recommending: boolean;
+  /** error 是最近一次真实请求的用户可见错误。 */
+  error: string;
+  /** loadDrafts 取消旧列表请求并加载最新上架草稿。 */
+  loadDrafts: () => Promise<void>;
+  /** loadOptions 取消旧读取请求并并行加载采购台账与账号摘要。 */
+  loadOptions: () => Promise<void>;
+  /** checkGate 读取指定采购单最新一条验货记录，用于在生成草稿前提示门禁结论；只读本地数据。 */
+  checkGate: (purchaseId: number) => Promise<void>;
+  /** createDraft 为已通过验货的采购单生成上架草稿并刷新列表；最新验货结论非通过时服务端返回 409。 */
+  createDraft: (purchaseId: number, draft: ResaleDraftDraft) => Promise<void>;
+  /** updateDraft 覆盖一条可编辑草稿并刷新列表；草稿已上架或结果不确定时服务端返回 409。 */
+  updateDraft: (id: number, draft: ResaleDraftDraft) => Promise<void>;
+  /** removeDraft 删除一条可编辑草稿并刷新列表；草稿已上架或结果不确定时服务端返回 409。 */
+  removeDraft: (id: number) => Promise<void>;
+  /** publishDraft 发布一条已通过验货的草稿并刷新列表；一次调用最多对应一次平台发布请求。 */
+  publishDraft: (id: number) => Promise<void>;
+  /**
+   * recommendCategory 用上架账号与关键词向平台请求一次类目推荐。
+   * 该函数是真实平台请求：只能在用户明确点击时调用一次，在飞期间重复调用直接返回 null，
+   * 禁止自动触发、循环或翻页；success 为 false 时返回 null，调用方不得把任何类目值写入草稿。
+   */
+  recommendCategory: (cookieId: string, keyword: string) => Promise<ResaleDraftCategory | null>;
+};
+
+// useResaleDrafts 集中管理上架草稿请求的取消、最新代次、变更后唯一刷新与平台请求的单次约束。
+export const useResaleDrafts = (): ResaleDraftsHookResult => {
+  // drafts 保存当前唯一有效列表请求返回的上架草稿。
+  const [drafts, setDrafts] = useState<ResaleDraft[]>([]);
+  // purchases 保存用于选择生成对象的采购台账。
+  const [purchases, setPurchases] = useState<ResalePurchase[]>([]);
+  // accounts 保存可用于上架的账号摘要；凭证由服务端持有，页面永远拿不到。
+  const [accounts, setAccounts] = useState<ResaleAccountOption[]>([]);
+  // latestInspection 保存门禁读数；null 表示没有可用的通过结论，不得当成已通过。
+  const [latestInspection, setLatestInspection] = useState<ResaleInspection | null>(null);
+  // latestInspectionPurchaseId 保存当前门禁读数所属的采购单主键，用于避免把旧采购单的读数套到新选择上。
+  const [latestInspectionPurchaseId, setLatestInspectionPurchaseId] = useState<number | null>(null);
+  // loading 表示草稿列表读取正在进行。
+  const [loading, setLoading] = useState(true);
+  // loadingOptions 表示采购台账与账号摘要并行读取正在进行。
+  const [loadingOptions, setLoadingOptions] = useState(true);
+  // saving 表示生成、覆盖、删除或发布请求正在进行，防止重复提交。
+  const [saving, setSaving] = useState(false);
+  // recommending 表示类目推荐的平台请求正在进行，防止同一时刻发出第二个平台请求。
+  const [recommending, setRecommending] = useState(false);
+  // error 保存最近一次真实请求失败的用户可见错误。
+  const [error, setError] = useState('');
+  // listControllerRef 保存当前草稿列表请求控制器，开始新列表请求时先取消旧请求。
+  const listControllerRef = useRef<AbortController | null>(null);
+  // optionsControllerRef 保存当前可选数据并行读取控制器，重新读取时先取消旧请求。
+  const optionsControllerRef = useRef<AbortController | null>(null);
+  // gateControllerRef 保存当前门禁读数控制器，切换采购单时先取消旧读数。
+  const gateControllerRef = useRef<AbortController | null>(null);
+  // actionControllerRef 保存当前变更请求控制器，卸载时统一取消。
+  const actionControllerRef = useRef<AbortController | null>(null);
+  // recommendControllerRef 保存当前类目推荐请求控制器，卸载时统一取消。
+  const recommendControllerRef = useRef<AbortController | null>(null);
+  // generationRef 标记草稿列表与变更请求的最新代次，旧响应不能覆盖当前页面状态。
+  const generationRef = useRef(0);
+  // optionsGenerationRef 标记可选数据读取的最新代次。
+  const optionsGenerationRef = useRef(0);
+  // gateGenerationRef 标记门禁读数的最新代次，切换采购单后旧读数不能覆盖新读数。
+  const gateGenerationRef = useRef(0);
+  // mountedRef 防止卸载后的异步回调修改 React 状态。
+  const mountedRef = useRef(true);
+  // actionInFlightRef 记录变更请求是否正在进行；守卫不依赖渲染时机，同一事件循环内的连击也能被拦截。
+  const actionInFlightRef = useRef(false);
+  // recommendInFlightRef 记录类目推荐请求是否正在进行；平台频率约束要求从源头保证同一时刻最多一个平台请求。
+  const recommendInFlightRef = useRef(false);
+
+  // loadDrafts 取消旧列表请求并只允许最新代次写入页面状态。
+  const loadDrafts = useCallback(/* loadDraftsCallback 只允许最新列表请求写入页面状态。 */ async (): Promise<void> => {
+    // generation 保存本次列表请求的最新代次。
+    const generation = ++generationRef.current;
+    listControllerRef.current?.abort();
+    // controller 控制本次列表请求的取消生命周期。
+    const controller = new AbortController();
+    listControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // result 保存本次列表请求返回的上架草稿。
+      const result = await listResaleDrafts({ signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === generationRef.current) setDrafts(result);
+    } catch (/* listError 是本次草稿列表请求失败原因。 */ listError) {
+      if (!isAbortError(listError) && mountedRef.current && generation === generationRef.current) {
+        setError((listError as Error).message);
+        throw listError;
+      }
+    } finally {
+      if (mountedRef.current && generation === generationRef.current) setLoading(false);
+    }
+  }, []);
+
+  // loadOptions 取消旧读取请求并并行加载采购台账与账号摘要；两个读取互不依赖，因此同时发起。
+  const loadOptions = useCallback(/* loadOptionsCallback 并行加载两个互不依赖的可选数据读取。 */ async (): Promise<void> => {
+    // generation 保存本次可选数据读取的最新代次。
+    const generation = ++optionsGenerationRef.current;
+    optionsControllerRef.current?.abort();
+    // controller 控制本次可选数据读取请求的取消生命周期。
+    const controller = new AbortController();
+    optionsControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoadingOptions(true);
+      setError('');
+    }
+    try {
+      // purchasesResult 与 accountsResult 是同时发起的两个本地读取；任一失败都按整体失败处理。
+      const [purchasesResult, accountsResult] = await Promise.all([
+        listResalePurchases('', { signal: controller.signal }),
+        listResaleAccountOptions({ signal: controller.signal }),
+      ]);
+      if (!controller.signal.aborted && mountedRef.current && generation === optionsGenerationRef.current) {
+        setPurchases(purchasesResult);
+        setAccounts(accountsResult);
+      }
+    } catch (/* optionsError 是本次可选数据读取失败原因。 */ optionsError) {
+      if (!isAbortError(optionsError) && mountedRef.current && generation === optionsGenerationRef.current) {
+        setError((optionsError as Error).message);
+        throw optionsError;
+      }
+    } finally {
+      if (mountedRef.current && generation === optionsGenerationRef.current) setLoadingOptions(false);
+    }
+  }, []);
+
+  // checkGate 取消旧门禁读数并只允许最新代次写入；切换采购单时先清空旧读数，避免旧结论被误当成新选择的门禁。
+  const checkGate = useCallback(/* checkGateCallback 读取最新验货记录作为上架门禁提示。 */ async (purchaseId: number): Promise<void> => {
+    // generation 保存本次门禁读数的最新代次。
+    const generation = ++gateGenerationRef.current;
+    gateControllerRef.current?.abort();
+    // controller 控制本次门禁读数请求的取消生命周期。
+    const controller = new AbortController();
+    gateControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLatestInspectionPurchaseId(purchaseId);
+      setLatestInspection(null);
+      setError('');
+    }
+    try {
+      // latest 保存最新一条验货记录；null 表示尚无记录或采购单不存在，两者都不等于已通过。
+      const latest = await getLatestResaleInspection(purchaseId, { signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === gateGenerationRef.current) setLatestInspection(latest);
+    } catch (/* gateError 是本次门禁读数失败原因。 */ gateError) {
+      if (!isAbortError(gateError) && mountedRef.current && generation === gateGenerationRef.current) {
+        setError((gateError as Error).message);
+        throw gateError;
+      }
+    }
+  }, []);
+
+  // runDraftAction 串行化一次草稿变更并在成功后刷新一次列表；刷新失败保留变更成功语义并给出可读提示。
+  const runDraftAction = useCallback(/* runDraftActionCallback 执行一次草稿变更并在成功后刷新列表。 */ async (
+    action: /* action 是本次要执行的草稿变更请求。 */ (signal: AbortSignal) => Promise<void>,
+    failureLabel: /* failureLabel 是变更成功后刷新失败时使用的可读前缀。 */ string,
+  ): Promise<void> => {
+    if (actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+    setSaving(true);
+    setError('');
+    listControllerRef.current?.abort();
+    actionControllerRef.current?.abort();
+    // controller 控制本次变更请求的取消生命周期。
+    const controller = new AbortController();
+    actionControllerRef.current = controller;
+    ++generationRef.current;
+    try {
+      try {
+        await action(controller.signal);
+      } catch (/* actionError 是本次草稿变更失败原因。 */ actionError) {
+        if (!isAbortError(actionError) && mountedRef.current) {
+          setError((actionError as Error).message);
+          throw actionError;
+        }
+        return;
+      }
+      if (!controller.signal.aborted && mountedRef.current) {
+        try {
+          await loadDrafts();
+        } catch (/* refreshError 是变更成功后列表刷新失败原因。 */ refreshError) {
+          if (!isAbortError(refreshError) && mountedRef.current) setError(`${failureLabel}，但列表刷新失败：${(refreshError as Error).message}`);
+        }
+      }
+    } finally {
+      actionInFlightRef.current = false;
+      if (mountedRef.current) setSaving(false);
+    }
+  }, [loadDrafts]);
+
+  // createDraft 为已通过验货的采购单生成上架草稿并刷新列表。
+  const createDraft = useCallback(/* createDraftCallback 生成上架草稿并刷新列表。 */ async (purchaseId: number, draft: ResaleDraftDraft): Promise<void> => {
+    await runDraftAction(/* createAction 按采购单主键提交草稿生成请求。 */ async signal => {
+      await createResaleDraft(purchaseId, draft, { signal });
+    }, '上架草稿已生成');
+  }, [runDraftAction]);
+
+  // updateDraft 覆盖一条可编辑草稿并刷新列表；编辑端口没有写稿兜底，因此请求必须显式携带非空标题。
+  const updateDraft = useCallback(/* updateDraftCallback 覆盖草稿并刷新列表。 */ async (id: number, draft: ResaleDraftDraft): Promise<void> => {
+    await runDraftAction(/* updateAction 按草稿主键提交覆盖请求。 */ async signal => {
+      await updateResaleDraft(id, draft, { signal });
+    }, '上架草稿已保存');
+  }, [runDraftAction]);
+
+  // removeDraft 删除一条可编辑草稿并刷新列表。
+  const removeDraft = useCallback(/* removeDraftCallback 删除草稿并刷新列表。 */ async (id: number): Promise<void> => {
+    await runDraftAction(/* removeAction 按草稿主键发起删除请求。 */ async signal => {
+      await deleteResaleDraft(id, { signal });
+    }, '上架草稿已删除');
+  }, [runDraftAction]);
+
+  // publishDraft 发布一条已通过验货的草稿并刷新列表；一次调用最多对应一次平台发布请求。
+  const publishDraft = useCallback(/* publishDraftCallback 发布草稿并刷新列表。 */ async (id: number): Promise<void> => {
+    await runDraftAction(/* publishAction 按草稿主键发起无请求体的发布请求。 */ async signal => {
+      await publishResaleDraft(id, { signal });
+    }, '上架草稿已发布');
+  }, [runDraftAction]);
+
+  // recommendCategory 在用户明确点击时发起一次类目推荐；在飞守卫保证同一时刻最多一个平台请求（平台频率约束要求从源头限流，
+  // 不能靠取消已发出的请求），因此不存在并发推荐需要代次保护；晚到响应只能来自卸载，由取消信号与挂载标记共同拦住。
+  const recommendCategory = useCallback(/* recommendCategoryCallback 执行一次类目推荐并返回平台给出的类目。 */ async (cookieId: string, keyword: string): Promise<ResaleDraftCategory | null> => {
+    if (recommendInFlightRef.current) return null;
+    recommendInFlightRef.current = true;
+    setRecommending(true);
+    setError('');
+    // controller 控制本次类目推荐请求的取消生命周期。
+    const controller = new AbortController();
+    recommendControllerRef.current = controller;
+    try {
+      // category 保存平台推荐的发布类目；success 为 false 时为 null，调用方不得写入草稿。
+      const category = await recommendDraftCategory(cookieId, keyword, { signal: controller.signal });
+      return controller.signal.aborted ? null : category;
+    } catch (/* recommendError 是本次类目推荐失败原因。 */ recommendError) {
+      if (isAbortError(recommendError)) return null;
+      if (mountedRef.current) setError((recommendError as Error).message);
+      throw recommendError;
+    } finally {
+      recommendInFlightRef.current = false;
+      if (mountedRef.current) setRecommending(false);
+    }
+  }, []);
+
+  useEffect(/* 当前副作用管理组件挂载状态，并在卸载时取消请求和推进代次。 */ () => {
+    // mountedRef 在 effect 重新建立时恢复为可写状态，兼容 React StrictMode 的开发期模拟重挂载。
+    mountedRef.current = true;
+    return /* 当前清理函数释放所有请求控制器并推进代次。 */ () => {
+      mountedRef.current = false;
+      ++generationRef.current;
+      ++optionsGenerationRef.current;
+      ++gateGenerationRef.current;
+      listControllerRef.current?.abort();
+      optionsControllerRef.current?.abort();
+      gateControllerRef.current?.abort();
+      actionControllerRef.current?.abort();
+      recommendControllerRef.current?.abort();
+    };
+  }, []);
+
+  return {
+    drafts, purchases, accounts, latestInspection, latestInspectionPurchaseId,
+    loading, loadingOptions, saving, recommending, error,
+    loadDrafts, loadOptions, checkGate, createDraft, updateDraft, removeDraft, publishDraft, recommendCategory,
+  };
 };

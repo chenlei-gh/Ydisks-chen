@@ -232,6 +232,9 @@ export const useOrderActions = ({ orders, page, accountFilter, filter, searchTex
       if (editingOrder.item_id !== undefined) updateData.item_id = editingOrder.item_id;
       if (editingOrder.quantity !== undefined) updateData.quantity = editingOrder.quantity;
       if (editingOrder.item_title !== undefined) updateData.item_title = editingOrder.item_title;
+      // 物流两项必须用 undefined 判定：省略表示保留服务端已填单号，显式空串表示清空；用真值判定会把清空操作吞掉。
+      if (editingOrder.tracking_no !== undefined) updateData.tracking_no = editingOrder.tracking_no;
+      if (editingOrder.carrier !== undefined) updateData.carrier = editingOrder.carrier;
 
       await updateOrder(editingOrder.order_id, updateData);
       setShowEditModal(false);

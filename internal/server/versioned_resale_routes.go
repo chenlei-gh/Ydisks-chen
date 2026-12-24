@@ -34,5 +34,18 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Put("/api/v1/resale/candidates/{candidate_id}/decision", s.updateResaleCandidateDecision)
 		r.Delete("/api/v1/resale/candidates/{candidate_id}", s.deleteResaleCandidate)
 		r.Post("/api/v1/resale/candidates/{candidate_id}/screen", s.screenResaleCandidate)
+
+		// 验货记录：追加式事实记录，因此只有列表、最新一条与追加三个入口，没有更新与删除。
+		r.Get("/api/v1/resale/purchases/{purchase_id}/inspections", s.listResaleInspections)
+		r.Get("/api/v1/resale/purchases/{purchase_id}/inspections/latest", s.getLatestResaleInspection)
+		r.Post("/api/v1/resale/purchases/{purchase_id}/inspections", s.addResaleInspection)
+
+		// 上架草稿：草稿本身不发起平台请求，只有 publish 会经发布端口发起一次平台发布请求。
+		r.Get("/api/v1/resale/drafts", s.listResaleDrafts)
+		r.Post("/api/v1/resale/purchases/{purchase_id}/drafts", s.createResaleDraft)
+		r.Get("/api/v1/resale/drafts/{draft_id}", s.getResaleDraft)
+		r.Put("/api/v1/resale/drafts/{draft_id}", s.updateResaleDraft)
+		r.Delete("/api/v1/resale/drafts/{draft_id}", s.deleteResaleDraft)
+		r.Post("/api/v1/resale/drafts/{draft_id}/publish", s.publishResaleDraft)
 	})
 }

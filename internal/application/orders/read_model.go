@@ -44,6 +44,10 @@ type OrderRow struct {
 	CreatedAt string
 	// UpdatedAt 是订单更新时间。
 	UpdatedAt string
+	// TrackingNo 是使用者手动填写的快递单号；空串表示尚未填写，列表据此提示仍需补录。
+	TrackingNo string
+	// Carrier 是承运商名称文本；空串表示尚未填写，仅供人工核对，不参与任何门禁判定。
+	Carrier string
 }
 
 // Order 是订单详情和发货用例使用的纯业务实体。
@@ -98,6 +102,10 @@ type Order struct {
 	CreatedAt string
 	// UpdatedAt 是订单更新时间。
 	UpdatedAt string
+	// TrackingNo 是使用者手动填写的快递单号；空串表示尚未填写，自动化确认发货门禁据此拦下实物订单转人工。
+	TrackingNo string
+	// Carrier 是承运商名称文本；空串表示尚未填写，仅供人工核对，不参与任何门禁判定。
+	Carrier string
 }
 
 // ItemInfo 是订单详情需要的纯商品信息。

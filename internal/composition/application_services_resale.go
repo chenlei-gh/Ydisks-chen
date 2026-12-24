@@ -4,20 +4,25 @@ import (
 	"fmt"
 
 	"xianyu-go/internal/adapter"
+	itemapp "xianyu-go/internal/application/items"
+	libraryapp "xianyu-go/internal/application/library"
 	resaleapp "xianyu-go/internal/application/resale"
 )
 
-// buildResaleService 构造转卖工作台全部应用服务集合：采购台账、成本底价、行情搜索与样本、选品池、四层筛选。
+// buildResaleService 构造转卖工作台全部应用服务集合：采购台账、成本底价、行情搜索与样本、选品池、四层筛选、
+// 验货记录与上架门禁、上架草稿与发布编排。
 //
-// 台账、底价、行情样本与选品池共用同一个数据库适配器，因此一次构造即可同时满足多个消费者端口。
+// 台账、底价、行情样本、选品池、验货记录与草稿共用同一组数据库适配器，因此一次构造即可同时满足多个消费者端口。
 // 行情搜索需要平台客户端：clientProvider 由组合根注入，适配器内部不得自行构造平台客户端，
 // 否则会绕开账号级节流器。
 //
-// AI 解析器构造失败不会阻断启动：解析能力是选品录入的增强项，缺失时选品池仍然可用，
-// 录入的候选保持原文并在提示里标注「未配置 AI，需人工填写字段」。因此这里把构造失败降级为 nil parser，
-// 而不是让整个服务组合失败。
-func buildResaleService(dependencies Dependencies) (*resaleapp.ServiceSet, error) {
-	// repository 是采购台账、成本参数和底价读取共用的数据库适配器。
+// libraryService 与 singlePublish 供草稿发布适配器使用：发布必须复用既有单品发布能力（走操作账本），
+// 图片字节必须来自图片库（带归属校验）。两者都允许为 nil，此时发布能力降级为缺失，
+// 草稿生成与编辑照常可用，只有发布调用会失败——发布能力缺失不能阻断整个转卖工作台启动。
+//
+// AI 解析器与 AI 写稿器构造失败都不会阻断启动：两者都是增强项，缺失时选品池保留原文、草稿退回确定性模板。
+func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Service, singlePublish *itemapp.Service) (*resaleapp.ServiceSet, error) {
+	// repository 是采购台账、成本参数、底价读取、验货归属校验与草稿回写共用的数据库适配器。
 	repository := dependencies.ResaleDependencies.NewResaleRepository()
 	if repository == nil {
 		return nil, fmt.Errorf("转卖台账数据库适配器未初始化")
@@ -31,6 +36,16 @@ func buildResaleService(dependencies Dependencies) (*resaleapp.ServiceSet, error
 	candidateRepository := dependencies.ResaleDependencies.NewResaleCandidateRepository()
 	if candidateRepository == nil {
 		return nil, fmt.Errorf("转卖选品池数据库适配器未初始化")
+	}
+	// inspectionRepository 是验货记录数据库适配器；缺失时上架门禁失去唯一数据来源，必须报错而不是半装配。
+	inspectionRepository := dependencies.ResaleDependencies.NewResaleInspectionRepository()
+	if inspectionRepository == nil {
+		return nil, fmt.Errorf("转卖验货记录数据库适配器未初始化")
+	}
+	// draftRepository 是上架草稿数据库适配器；缺失时草稿无处落库，必须报错而不是半装配。
+	draftRepository := dependencies.ResaleDependencies.NewResaleDraftRepository()
+	if draftRepository == nil {
+		return nil, fmt.Errorf("转卖上架草稿数据库适配器未初始化")
 	}
 	// ledger、ledgerErr 是采购台账应用服务及其构造错误。
 	ledger, ledgerErr := resaleapp.NewService(repository, repository)
@@ -64,7 +79,21 @@ func buildResaleService(dependencies Dependencies) (*resaleapp.ServiceSet, error
 	if screeningErr != nil {
 		return nil, fmt.Errorf("构造筛选服务失败: %w", screeningErr)
 	}
-	return resaleapp.NewServiceSet(ledger, floors, market, candidates, screening), nil
+	// inspections、inspectionsErr 是验货记录与上架门禁应用服务及其构造错误；门禁口径只有这一处。
+	inspections, inspectionsErr := resaleapp.NewInspectionService(inspectionRepository, repository)
+	if inspectionsErr != nil {
+		return nil, fmt.Errorf("构造验货服务失败: %w", inspectionsErr)
+	}
+	// writer 是上架写稿适配器；nil 表示未配置 AI 的降级形态（见 buildResaleAIDraftWriter 说明）。
+	writer := buildResaleAIDraftWriter(dependencies)
+	// publisher 是上架草稿发布适配器；nil 表示发布能力未接入的降级形态（见 buildResaleDraftPublisher 说明）。
+	publisher := buildResaleDraftPublisher(dependencies, libraryService, singlePublish)
+	// drafts、draftsErr 是上架草稿与发布编排应用服务及其构造错误；门禁依赖上面已构造的验货服务。
+	drafts, draftsErr := resaleapp.NewDraftService(draftRepository, repository, inspections, writer, publisher)
+	if draftsErr != nil {
+		return nil, fmt.Errorf("构造上架草稿服务失败: %w", draftsErr)
+	}
+	return resaleapp.NewServiceSet(ledger, floors, market, candidates, screening, inspections, drafts), nil
 }
 
 // buildResaleCandidateParser 构造选品解析适配器，任何失败都降级为 nil。
@@ -84,4 +113,41 @@ func buildResaleCandidateParser(dependencies Dependencies) resaleapp.CandidatePa
 		return nil
 	}
 	return parser
+}
+
+// buildResaleAIDraftWriter 构造上架写稿适配器，任何失败都降级为 nil。
+//
+// 降级范围包括：AI 配置读取适配器缺失、写稿器构造失败。两种情况都只是让草稿退回确定性模板，
+// 模板只摘录采购与验货原文，草稿仍然生成，人工审核后可以照常发布；因此不向上返回错误。
+// 返回值必须是接口本身而不是带类型的 nil 指针：带类型的 nil 装进接口后不等于 nil，
+// 会让应用层的「未配置 AI」判断失效并在调用时触发空指针。
+func buildResaleAIDraftWriter(dependencies Dependencies) resaleapp.DraftWriter {
+	// configReader 是上架写稿专用的 AI 配置读取适配器；审计资源名与选品解析区分，nil 接收者返回 nil。
+	configReader := dependencies.ResaleDependencies.NewResaleAIDraftConfigReader()
+	if configReader == nil {
+		return nil
+	}
+	// writer、writerErr 是写稿适配器及其构造错误。
+	writer, writerErr := dependencies.ResaleDependencies.NewResaleAIDraftWriter(configReader)
+	if writerErr != nil {
+		return nil
+	}
+	return writer
+}
+
+// buildResaleDraftPublisher 构造上架草稿发布适配器，任何失败都降级为 nil。
+//
+// 降级范围包括：图片库服务缺失、单品发布服务缺失、发布适配器构造失败。三种情况都只是让「发布」这一步不可用，
+// 草稿生成、编辑与验货门禁照常工作；发布调用会返回明确错误而不是让整个转卖工作台无法启动。
+// 这里必须在调用适配器工厂之前判空：把 nil 指针装进端口接口后不等于 nil，适配器的非空校验会误判为已装配。
+func buildResaleDraftPublisher(dependencies Dependencies, libraryService *libraryapp.Service, singlePublish *itemapp.Service) resaleapp.DraftPublisher {
+	if libraryService == nil || singlePublish == nil {
+		return nil
+	}
+	// publisher、publisherErr 是草稿发布适配器及其构造错误。
+	publisher, publisherErr := dependencies.ResaleDependencies.NewResaleDraftPublisher(libraryService, singlePublish)
+	if publisherErr != nil {
+		return nil
+	}
+	return publisher
 }

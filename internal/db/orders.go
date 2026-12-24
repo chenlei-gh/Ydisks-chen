@@ -54,6 +54,11 @@ type Order struct {
 	ReviewRequestCount  int
 	CreatedAt           string
 	UpdatedAt           string
+	// TrackingNo 是使用者手动填写的快递单号；空串表示尚未填写。
+	// 自动化确认发货门禁据此判断实物订单能否自动确认发货：未填单号的实物订单必须拦下转人工。
+	TrackingNo string
+	// Carrier 是承运商名称文本，例如「顺丰」；空串表示尚未填写，仅供人工核对，不参与门禁判定。
+	Carrier string
 }
 
 // Orders 订单操作。
@@ -68,6 +73,10 @@ type OrderPatch struct {
 	Quantity, Amount, ReceiverName, ReceiverPhone     *string
 	ReceiverAddr, ReceiverCity, ChatID                *string
 	SystemShipped                                     *bool
+	// TrackingNo 是快递单号补丁；nil 表示本次更新不涉及该字段，指向空串表示显式清空。
+	TrackingNo *string
+	// Carrier 是承运商补丁；nil 表示本次更新不涉及该字段，指向空串表示显式清空。
+	Carrier *string
 }
 
 // sqlExecer 用于本次流程后续判断的sqlExecer
@@ -124,6 +133,8 @@ func patchOrder(ctx context.Context, execer sqlExecer, orderID string, patch Ord
 	addString("receiver_address", patch.ReceiverAddr)
 	addString("receiver_city", patch.ReceiverCity)
 	addString("chat_id", patch.ChatID)
+	addString("tracking_no", patch.TrackingNo)
+	addString("carrier", patch.Carrier)
 	if patch.SystemShipped != nil {
 		set = append(set, "system_shipped=?")
 		args = append(args, boolToInt(*patch.SystemShipped))
@@ -522,7 +533,7 @@ func (o *Orders) findByIDs(ctx context.Context, accountFilter *string, orderIDs 
 		}
 		// query 保存当前批量订单查询 SQL。
 		query := `SELECT order_id,item_id,buyer_id,quantity,amount,order_status,cookie_id,is_bargain,
-		        receiver_name,receiver_phone,receiver_address,receiver_city,created_at
+		        receiver_name,receiver_phone,receiver_address,receiver_city,created_at,tracking_no,carrier
 		 FROM orders WHERE order_id IN (` + strings.Join(placeholders, ",") + `) AND deleted_at IS NULL`
 		if accountFilter != nil {
 			query += ` AND cookie_id=?`
@@ -535,17 +546,17 @@ func (o *Orders) findByIDs(ctx context.Context, accountFilter *string, orderIDs 
 		}
 		// rowOrder 保存当前结果集扫描出的订单。
 		for rows.Next() {
-			// orderIDValue、itemID、buyerID、quantity、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、createdAt 保存可空订单文本字段。
-			var orderIDValue, itemID, buyerID, quantity, amount, status, cookieID, receiverName, receiverPhone, receiverAddr, receiverCity, createdAt sql.NullString
+			// orderIDValue、itemID、buyerID、quantity、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、createdAt、trackingNo、carrier 保存可空订单文本字段。
+			var orderIDValue, itemID, buyerID, quantity, amount, status, cookieID, receiverName, receiverPhone, receiverAddr, receiverCity, createdAt, trackingNo, carrier sql.NullString
 			// isBargain 保存当前订单砍价标记。
 			var isBargain sql.NullInt64
 			// scanErr 保存当前订单行扫描错误。
-			if scanErr := rows.Scan(&orderIDValue, &itemID, &buyerID, &quantity, &amount, &status, &cookieID, &isBargain, &receiverName, &receiverPhone, &receiverAddr, &receiverCity, &createdAt); scanErr != nil {
+			if scanErr := rows.Scan(&orderIDValue, &itemID, &buyerID, &quantity, &amount, &status, &cookieID, &isBargain, &receiverName, &receiverPhone, &receiverAddr, &receiverCity, &createdAt, &trackingNo, &carrier); scanErr != nil {
 				_ = rows.Close()
 				return nil, scanErr
 			}
 			// rowOrder 保存当前结果集扫描出的订单。
-			rowOrder := &Order{OrderID: orderIDValue.String, ItemID: itemID.String, BuyerID: buyerID.String, Quantity: quantity.String, Amount: amount.String, OrderStatus: status.String, CookieID: cookieID.String, IsBargain: int(isBargain.Int64), ReceiverName: receiverName.String, ReceiverPhone: receiverPhone.String, ReceiverAddr: receiverAddr.String, ReceiverCity: receiverCity.String, CreatedAt: createdAt.String}
+			rowOrder := &Order{OrderID: orderIDValue.String, ItemID: itemID.String, BuyerID: buyerID.String, Quantity: quantity.String, Amount: amount.String, OrderStatus: status.String, CookieID: cookieID.String, IsBargain: int(isBargain.Int64), ReceiverName: receiverName.String, ReceiverPhone: receiverPhone.String, ReceiverAddr: receiverAddr.String, ReceiverCity: receiverCity.String, CreatedAt: createdAt.String, TrackingNo: trackingNo.String, Carrier: carrier.String}
 			result[rowOrder.OrderID] = rowOrder
 		}
 		// rowsErr 保存当前批量订单结果集遍历错误。
@@ -564,8 +575,8 @@ func (o *Orders) Get(ctx context.Context, orderID string) (*Order, error) {
 	var ord Order
 	// isBargain、version、sysShipped 用于本次流程后续判断的isBargain、version、sysShipped
 	var isBargain, version, sysShipped int
-	// itemID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID、paidAt、shippedAt、completedAt、buyerReviewedAt、lastReviewRequestAt、createdAt、updatedAt 保存商品ID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID、paidAt、shippedAt、completedAt、buyerReviewedAt、lastReview请求At、createdAt、updatedAt，供当前处理流程使用
-	var itemID, buyerID, specName, specValue, qty, amount, status, cookieID, receiverName, receiverPhone, receiverAddr, receiverCity, chatID, paidAt, shippedAt, completedAt, buyerReviewedAt, lastReviewRequestAt, createdAt, updatedAt sql.NullString
+	// itemID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID、paidAt、shippedAt、completedAt、buyerReviewedAt、lastReviewRequestAt、createdAt、updatedAt、trackingNo、carrier 保存商品ID、buyerID、specName、specValue、qty、amount、status、cookieID、receiverName、receiverPhone、receiverAddr、receiverCity、chatID、paidAt、shippedAt、completedAt、buyerReviewedAt、lastReview请求At、createdAt、updatedAt、快递单号、承运商，供当前处理流程使用
+	var itemID, buyerID, specName, specValue, qty, amount, status, cookieID, receiverName, receiverPhone, receiverAddr, receiverCity, chatID, paidAt, shippedAt, completedAt, buyerReviewedAt, lastReviewRequestAt, createdAt, updatedAt, trackingNo, carrier sql.NullString
 	// err 用于本次流程后续判断的err
 	err := o.DB.QueryRowContext(ctx,
 		`SELECT order_id, item_id, buyer_id, spec_name, spec_value, quantity, amount,
@@ -573,12 +584,13 @@ func (o *Orders) Get(ctx context.Context, orderID string) (*Order, error) {
 		        receiver_city, version, chat_id, system_shipped,
 		        COALESCE(paid_at,''),COALESCE(shipped_at,''),COALESCE(completed_at,''),
 		        COALESCE(buyer_reviewed_at,''),COALESCE(last_review_request_at,''),review_request_count,
-		        created_at, updated_at
+		        created_at, updated_at, tracking_no, carrier
 		 FROM orders WHERE order_id=? AND deleted_at IS NULL`, orderID).Scan(
 		&ord.OrderID, &itemID, &buyerID, &specName, &specValue, &qty, &amount,
 		&status, &cookieID, &isBargain, &receiverName, &receiverPhone, &receiverAddr,
 		&receiverCity, &version, &chatID, &sysShipped, &paidAt, &shippedAt, &completedAt,
-		&buyerReviewedAt, &lastReviewRequestAt, &ord.ReviewRequestCount, &createdAt, &updatedAt)
+		&buyerReviewedAt, &lastReviewRequestAt, &ord.ReviewRequestCount, &createdAt, &updatedAt,
+		&trackingNo, &carrier)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -608,6 +620,8 @@ func (o *Orders) Get(ctx context.Context, orderID string) (*Order, error) {
 	ord.LastReviewRequestAt = lastReviewRequestAt.String
 	ord.CreatedAt = createdAt.String
 	ord.UpdatedAt = updatedAt.String
+	ord.TrackingNo = trackingNo.String
+	ord.Carrier = carrier.String
 	return &ord, nil
 }
 

@@ -188,6 +188,7 @@ func orderDTOFromRow(row orderapp.OrderRow) orderDTO {
 		IsBargain: row.IsBargain, SystemShipped: row.SystemShipped,
 		ReceiverName: row.ReceiverName, ReceiverPhone: row.ReceiverPhone,
 		ReceiverAddress: row.ReceiverAddr, ReceiverCity: row.ReceiverCity,
+		TrackingNo: row.TrackingNo, Carrier: row.Carrier,
 		CreatedAt: normalizeOrderTimestamp(row.CreatedAt), UpdatedAt: normalizeOrderTimestamp(row.UpdatedAt),
 	}
 }
@@ -209,6 +210,7 @@ func orderDTOFromOrder(order *orderapp.Order, item *orderapp.ItemInfo) orderDTO 
 		CookieID: order.CookieID, IsBargain: order.IsBargain, SystemShipped: order.SystemShipped,
 		ReceiverName: order.ReceiverName, ReceiverPhone: order.ReceiverPhone,
 		ReceiverAddress: order.ReceiverAddress, ReceiverCity: order.ReceiverCity,
+		TrackingNo: order.TrackingNo, Carrier: order.Carrier,
 		CreatedAt: normalizeOrderTimestamp(order.CreatedAt), UpdatedAt: normalizeOrderTimestamp(order.UpdatedAt),
 	}
 }
@@ -316,6 +318,10 @@ type orderUpdateRequest struct {
 	SystemShipped *bool
 	// ItemTitle 是关联商品标题补丁。
 	ItemTitle *string
+	// TrackingNo 是快递单号补丁；nil 表示保留已填单号，指向空串表示显式清空。
+	TrackingNo *string
+	// Carrier 是承运商名称补丁；nil 表示保留已填承运商，指向空串表示显式清空。
+	Carrier *string
 }
 
 // Update 在单事务内更新订单及可选的商品标题。
@@ -327,6 +333,7 @@ func (a *orderHTTPAdapter) Update(ctx context.Context, userID int64, orderID str
 		Amount: request.Amount, ReceiverName: request.ReceiverName, ReceiverPhone: request.ReceiverPhone,
 		ReceiverAddress: request.ReceiverAddress, ReceiverCity: request.ReceiverCity, ChatID: request.ChatID,
 		SystemShipped: request.SystemShipped, ItemTitle: request.ItemTitle,
+		TrackingNo: request.TrackingNo, Carrier: request.Carrier,
 	})
 	if err == nil {
 		return nil

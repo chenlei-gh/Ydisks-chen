@@ -29,6 +29,25 @@ export interface LibraryImageChooserProps {
 /** LibraryImageChooserComponent 是应用壳按需注入的单选图片库选择器组件类型。 */
 export type LibraryImageChooserComponent = ComponentType<LibraryImageChooserProps>;
 
+/** LibraryImageIDPickerProps 是应用壳注入各功能页的多选图片库选择器属性；只回传图片库主键，不取回图片字节。 */
+export interface LibraryImageIDPickerProps {
+  /** open 表示是否显示选择器；未打开时不读取图片库，也不发起任何请求。 */
+  open: boolean;
+  /** maxSelect 是最多可选张数，调用方必须传与服务端校验一致的上限。 */
+  maxSelect: number;
+  /** onClose 关闭选择器而不改动调用方已持有的选择。 */
+  onClose: () => void;
+  /** onSelect 返回按用户点击顺序排列的图片库主键，第一张为主图；空数组表示用户清空后确认。 */
+  onSelect: (ids: number[]) => void;
+  /** initialSelected 是打开时预先选中的图片库主键；省略时按空选择打开。 */
+  initialSelected?: number[];
+  /** title 是选择器弹窗标题；省略时使用图片库默认标题。 */
+  title?: string;
+}
+
+/** LibraryImageIDPickerComponent 是应用壳按需注入的多选图片库选择器组件类型。 */
+export type LibraryImageIDPickerComponent = ComponentType<LibraryImageIDPickerProps>;
+
 /** emptyImageSource 是未配置任何图片来源的初始值。 */
 export const emptyImageSource: ImageSourceValue = { url: '', libraryImageId: 0 };
 

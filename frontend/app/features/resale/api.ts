@@ -6,6 +6,14 @@ import type {
   ResaleCandidateTransport,
   ResaleCostSettingsRequestTransport,
   ResaleCostSettingsTransport,
+  ResaleDraftCategoryRecommendationRequestTransport,
+  ResaleDraftCategoryRecommendationResponseTransport,
+  ResaleDraftCategoryTransport,
+  ResaleDraftLocationTransport,
+  ResaleDraftRequestTransport,
+  ResaleDraftTransport,
+  ResaleInspectionRequestTransport,
+  ResaleInspectionTransport,
   ResaleMarketSampleTransport,
   ResaleMarketSearchResultTransport,
   ResaleMarketStatsTransport,
@@ -15,13 +23,19 @@ import type {
   ResaleScreeningLayerTransport,
   ResaleScreeningResultTransport,
 } from '../../../shared/api-contract/resale';
-import type { RequestControlOptions } from '../../../shared/http/client';
+import { ApiError, type RequestControlOptions } from '../../../shared/http/client';
 import type {
   ResaleAccountOption,
   ResaleCandidate,
   ResaleCandidateDecision,
   ResaleCostSettings,
   ResaleCostSettingsDraft,
+  ResaleDraft,
+  ResaleDraftCategory,
+  ResaleDraftDraft,
+  ResaleDraftLocation,
+  ResaleInspection,
+  ResaleInspectionDraft,
   ResaleMarketSample,
   ResaleMarketSearchResult,
   ResaleMarketStats,
@@ -326,4 +340,193 @@ export const listResaleAccountOptions = async (options?: RequestControlOptions):
   // response 是账号详情列表接口返回的裸数组。
   const response = await runContractRequest(/* signal 控制账号摘要读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/accounts/details', { signal }), options);
   return (Array.isArray(response) ? response : []).map(toAccountOption);
+};
+
+/** toInspection 把验货记录传输对象转换为 UI 模型；实拍图在响应不是数组时归一为空数组，避免页面遍历失败。 */
+export const toInspection = (dto: ResaleInspectionTransport): ResaleInspection => ({
+  id: dto.id,
+  purchaseId: dto.purchase_id,
+  result: dto.result,
+  unboxed: dto.unboxed,
+  accessories: dto.accessories,
+  serialNo: dto.serial_no,
+  flawNote: dto.flaw_note,
+  imageIds: Array.isArray(dto.image_ids) ? [...dto.image_ids] : [],
+  inspectedAt: dto.inspected_at,
+  createdAt: dto.created_at,
+});
+
+/** toInspectionRequest 把验货草稿转换为契约请求体；结论尚未选择时直接抛出，绝不静默写成任何结论。 */
+const toInspectionRequest = (draft: ResaleInspectionDraft): ResaleInspectionRequestTransport => {
+  if (draft.result === '') throw new Error('请先选择验货结论');
+  return {
+    result: draft.result,
+    unboxed: draft.unboxed,
+    accessories: draft.accessories,
+    serial_no: draft.serialNo,
+    flaw_note: draft.flawNote,
+    image_ids: [...draft.imageIds],
+    inspected_at: draft.inspectedAt,
+  };
+};
+
+/** toDraftLocation 把草稿发货地传输对象转换为 UI 模型；响应未携带发货地时返回 null，表示使用者尚未选择。 */
+export const toDraftLocation = (dto: ResaleDraftLocationTransport | null | undefined): ResaleDraftLocation | null => {
+  if (dto === null || dto === undefined) return null;
+  return {
+    area: dto.area,
+    city: dto.city,
+    divisionId: dto.division_id,
+    longitude: dto.longitude,
+    latitude: dto.latitude,
+    poiId: dto.poi_id,
+    poiName: dto.poi_name,
+    province: dto.province,
+  };
+};
+
+/** toDraftLocationRequest 把 UI 发货地转换为契约请求体；八字段全部必填，因此只接受使用者已经选定的发货地。 */
+const toDraftLocationRequest = (location: ResaleDraftLocation): ResaleDraftLocationTransport => ({
+  area: location.area,
+  city: location.city,
+  division_id: location.divisionId,
+  longitude: location.longitude,
+  latitude: location.latitude,
+  poi_id: location.poiId,
+  poi_name: location.poiName,
+  province: location.province,
+});
+
+/** toDraft 把上架草稿传输对象转换为 UI 模型；发货地为 null 时保留 null，页面必须据此提示尚未选择发货地。 */
+export const toDraft = (dto: ResaleDraftTransport): ResaleDraft => ({
+  id: dto.id,
+  purchaseId: dto.purchase_id,
+  listedCookieId: dto.listed_cookie_id,
+  title: dto.title,
+  description: dto.description,
+  price: dto.price,
+  originalPrice: dto.original_price,
+  quantity: dto.quantity,
+  postageMode: dto.postage_mode,
+  postage: dto.postage,
+  location: toDraftLocation(dto.location),
+  catId: dto.cat_id,
+  catName: dto.cat_name,
+  channelCatId: dto.channel_cat_id,
+  tbCatId: dto.tb_cat_id,
+  imageIds: Array.isArray(dto.image_ids) ? [...dto.image_ids] : [],
+  status: dto.status,
+  publishedItemId: dto.published_item_id,
+  publishedItemUrl: dto.published_item_url,
+  createdAt: dto.created_at,
+  updatedAt: dto.updated_at,
+});
+
+/** toDraftRequest 把上架草稿编辑草稿转换为契约请求体；尚未选择发货地时整体省略该字段，省略与全空发货地在服务端语义不同。 */
+const toDraftRequest = (draft: ResaleDraftDraft): ResaleDraftRequestTransport => ({
+  listed_cookie_id: draft.listedCookieId,
+  title: draft.title,
+  description: draft.description,
+  price: draft.price,
+  original_price: draft.originalPrice,
+  quantity: draft.quantity,
+  postage_mode: draft.postageMode,
+  postage: draft.postage,
+  ...(draft.location === null ? {} : { location: toDraftLocationRequest(draft.location) }),
+  cat_id: draft.catId,
+  cat_name: draft.catName,
+  channel_cat_id: draft.channelCatId,
+  tb_cat_id: draft.tbCatId,
+  image_ids: [...draft.imageIds],
+});
+
+/** toDraftCategory 把发布类目传输对象转换为 UI 模型；频道类目与淘宝类目缺失时归一为空串，草稿校验却要求频道类目必填。 */
+export const toDraftCategory = (dto: ResaleDraftCategoryTransport): ResaleDraftCategory => ({
+  catId: dto.cat_id,
+  catName: dto.cat_name,
+  channelCatId: dto.channel_cat_id ?? '',
+  tbCatId: dto.tb_cat_id ?? '',
+});
+
+/** listResaleInspections 读取指定采购单名下的全部验货记录，按写入顺序排列；该端点只读本地数据，采购单不存在时返回 404。 */
+export const listResaleInspections = async (purchaseId: number, options?: RequestControlOptions): Promise<ResaleInspection[]> => {
+  // response 是验货记录列表接口返回的裸数组。
+  const response = await runContractRequest(/* signal 控制验货记录列表请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/purchases/{purchase_id}/inspections', { params: { path: { purchase_id: purchaseId } }, signal }), options);
+  return (Array.isArray(response) ? response : []).map(toInspection);
+};
+
+/**
+ * getLatestResaleInspection 读取指定采购单最新一条验货记录，也就是上架门禁唯一依据的那一条。
+ * 服务端的 404 同时覆盖「采购单不存在」与「尚无验货记录」两种情况，两者都表示没有可用的通过结论，因此统一返回 null；
+ * 调用方不得把 null 当成已通过。需要区分两者时请改用 listResaleInspections（采购单不存在会抛 404，尚无记录返回空数组）。
+ */
+export const getLatestResaleInspection = async (purchaseId: number, options?: RequestControlOptions): Promise<ResaleInspection | null> => {
+  try {
+    // response 是最新一条验货记录传输对象。
+    const response = await runContractRequest(/* signal 控制最新验货记录读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/purchases/{purchase_id}/inspections/latest', { params: { path: { purchase_id: purchaseId } }, signal }), options);
+    return toInspection(response);
+  } catch (/* latestError 是本次最新验货记录读取失败原因。 */ latestError) {
+    if (latestError instanceof ApiError && latestError.status === 404) return null;
+    throw latestError;
+  }
+};
+
+/** addResaleInspection 追加一条验货记录并返回落库后的完整记录；验货是追加式事实记录，不存在更新或删除语义。 */
+export const addResaleInspection = async (purchaseId: number, draft: ResaleInspectionDraft, options?: RequestControlOptions): Promise<ResaleInspection> => {
+  // response 是追加成功后的验货记录传输对象。
+  const response = await runContractRequest(/* signal 控制验货记录追加请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/purchases/{purchase_id}/inspections', { params: { path: { purchase_id: purchaseId } }, body: toInspectionRequest(draft), signal }), options);
+  return toInspection(response);
+};
+
+/** listResaleDrafts 读取当前用户的全部上架草稿，按创建时间倒序排列；该端点不接受任何查询参数。 */
+export const listResaleDrafts = async (options?: RequestControlOptions): Promise<ResaleDraft[]> => {
+  // response 是上架草稿列表接口返回的裸数组。
+  const response = await runContractRequest(/* signal 控制草稿列表请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/drafts', { signal }), options);
+  return (Array.isArray(response) ? response : []).map(toDraft);
+};
+
+/** createResaleDraft 为已通过验货的采购单生成上架草稿；最新验货结论非通过时服务端返回 409 且不写入任何数据。 */
+export const createResaleDraft = async (purchaseId: number, draft: ResaleDraftDraft, options?: RequestControlOptions): Promise<ResaleDraft> => {
+  // response 是生成成功后的上架草稿传输对象。
+  const response = await runContractRequest(/* signal 控制草稿生成请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/purchases/{purchase_id}/drafts', { params: { path: { purchase_id: purchaseId } }, body: toDraftRequest(draft), signal }), options);
+  return toDraft(response);
+};
+
+/** getResaleDraft 读取单条上架草稿，用于刷新后核对服务端写回的发布结果与状态。 */
+export const getResaleDraft = async (id: number, options?: RequestControlOptions): Promise<ResaleDraft> => {
+  // response 是单条上架草稿传输对象。
+  const response = await runContractRequest(/* signal 控制单条草稿读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/drafts/{draft_id}', { params: { path: { draft_id: id } }, signal }), options);
+  return toDraft(response);
+};
+
+/** updateResaleDraft 覆盖一条可编辑草稿；草稿已上架或结果不确定时服务端返回 409，且必须显式携带非空标题。 */
+export const updateResaleDraft = async (id: number, draft: ResaleDraftDraft, options?: RequestControlOptions): Promise<ResaleDraft> => {
+  // response 是覆盖保存后的上架草稿传输对象。
+  const response = await runContractRequest(/* signal 控制草稿保存请求的取消和超时。 */ signal => contractClient.PUT('/api/v1/resale/drafts/{draft_id}', { params: { path: { draft_id: id } }, body: toDraftRequest(draft), signal }), options);
+  return toDraft(response);
+};
+
+/** deleteResaleDraft 删除一条可编辑草稿；草稿已上架或结果不确定时服务端返回 409。 */
+export const deleteResaleDraft = async (id: number, options?: RequestControlOptions): Promise<void> => {
+  await runContractRequest(/* signal 控制草稿删除请求的取消和超时。 */ signal => contractClient.DELETE('/api/v1/resale/drafts/{draft_id}', { params: { path: { draft_id: id } }, signal }), options);
+};
+
+/** publishResaleDraft 发布一条已通过验货的草稿；该端点没有请求体，发布内容全部来自已落库的草稿，调用方不得在发布时临时改价。 */
+export const publishResaleDraft = async (id: number, options?: RequestControlOptions): Promise<ResaleDraft> => {
+  // response 是发布成功后的上架草稿传输对象；状态为不确定时服务端返回 409 且永久禁止自动重放。
+  const response = await runContractRequest(/* signal 控制草稿发布请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/drafts/{draft_id}/publish', { params: { path: { draft_id: id } }, signal }), options);
+  return toDraft(response);
+};
+
+/**
+ * recommendDraftCategory 用上架账号与关键词向平台请求一次类目推荐。
+ * 该端点是真实平台请求：只能在用户明确点击时调用一次，禁止自动触发、循环或翻页；遇到风控错误必须立即停止后续调用。
+ * success 为 false 时类目字段不可信，返回 null，调用方不得把任何类目值写入草稿。
+ */
+export const recommendDraftCategory = async (cookieId: string, keyword: string, options?: RequestControlOptions): Promise<ResaleDraftCategory | null> => {
+  // request 是类目推荐请求体；账号必须属于当前登录用户。
+  const request: ResaleDraftCategoryRecommendationRequestTransport = { cookie_id: cookieId, keyword };
+  // response 是类目推荐响应；success 为 false 时 category 字段不可信。
+  const response: ResaleDraftCategoryRecommendationResponseTransport = await runContractRequest(/* signal 控制类目推荐请求的取消和超时。 */ signal => contractClient.POST('/api/v1/items/publish-categories/recommend', { body: request, signal }), options);
+  return response.success ? toDraftCategory(response.category) : null;
 };

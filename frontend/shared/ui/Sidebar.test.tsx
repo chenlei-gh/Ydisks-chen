@@ -20,7 +20,7 @@ describe('Sidebar', /* 当前测试组验证全局聊天新消息状态在侧边
     expect(navigationLabels.indexOf('发货模板')).toBe(navigationLabels.indexOf('自动化规则') - 1);
   });
 
-  test('转卖三个入口按行情搜索、选品池、采购台账顺序紧邻排列', /* 当前回调验证转卖链路的导航顺序与采购台账相邻且不被其他业务入口打断。 */ () => {
+  test('转卖五个入口按采购台账、行情搜索、选品池、验货记录、上架草稿顺序紧邻排列', /* 当前回调验证转卖链路的导航顺序与业务阶段一致且不被其他业务入口打断。 */ () => {
     // navigationHandler 是侧边栏导航测试使用的无副作用回调。
     const navigationHandler = vi.fn();
     // logoutHandler 是侧边栏注销测试使用的无副作用回调。
@@ -33,11 +33,13 @@ describe('Sidebar', /* 当前测试组验证全局聊天新消息状态在侧边
 
     // navigationLabels 保存侧边栏按钮的可见顺序，包含业务入口和底部操作入口。
     const navigationLabels = screen.getAllByRole('button').map(/* button 是当前侧边栏中的可见按钮。 */ button => button.textContent?.trim() || '');
-    // resaleLabels 是转卖链路三个入口在可见顺序中的位置，用于校验它们连续且顺序正确。
-    const resaleLabels = ['采购台账', '行情搜索', '选品池'].map(/* label 是转卖链路中的单个入口名称。 */ label => navigationLabels.indexOf(label));
+    // resaleLabels 是转卖链路五个入口在可见顺序中的位置，用于校验它们连续且顺序正确。
+    const resaleLabels = ['采购台账', '行情搜索', '选品池', '验货记录', '上架草稿'].map(/* label 是转卖链路中的单个入口名称。 */ label => navigationLabels.indexOf(label));
     expect(resaleLabels.every(/* index 是单个入口在可见顺序中的位置；-1 表示入口缺失。 */ index => index >= 0)).toBe(true);
     expect(resaleLabels[1]).toBe(resaleLabels[0] + 1);
     expect(resaleLabels[2]).toBe(resaleLabels[1] + 1);
+    expect(resaleLabels[3]).toBe(resaleLabels[2] + 1);
+    expect(resaleLabels[4]).toBe(resaleLabels[3] + 1);
   });
 
   test('未查看聊天消息时仅在在线聊天入口显示红点', /* 当前回调验证红点出现与消失不依赖页面标题状态。 */ () => {

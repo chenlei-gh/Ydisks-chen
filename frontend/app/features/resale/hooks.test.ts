@@ -4,25 +4,39 @@ import React from 'react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   addResaleCandidate,
+  addResaleInspection,
+  createResaleDraft,
   createResalePurchase,
   deleteResaleCandidate,
+  deleteResaleDraft,
   deleteResalePurchase,
+  getLatestResaleInspection,
   getResaleCostSettings,
   listResaleAccountOptions,
   listResaleCandidates,
+  listResaleDrafts,
+  listResaleInspections,
   listResalePurchases,
+  publishResaleDraft,
+  recommendDraftCategory,
   saveResaleCostSettings,
   screenResaleCandidate,
   searchResaleMarket,
   updateResaleCandidateDecision,
+  updateResaleDraft,
   updateResalePurchase,
 } from './api';
-import { useResaleCandidates, useResaleCostSettings, useResaleLedger, useResaleMarket } from './hooks';
+import { useResaleCandidates, useResaleCostSettings, useResaleDrafts, useResaleInspections, useResaleLedger, useResaleMarket } from './hooks';
 import type {
   ResaleAccountOption,
   ResaleCandidate,
   ResaleCostSettings,
   ResaleCostSettingsDraft,
+  ResaleDraft,
+  ResaleDraftCategory,
+  ResaleDraftDraft,
+  ResaleInspection,
+  ResaleInspectionDraft,
   ResaleMarketSearchResult,
   ResalePurchase,
   ResalePurchaseDraft,
@@ -31,17 +45,26 @@ import type {
 
 vi.mock('./api', () => ({
   addResaleCandidate: vi.fn(),
+  addResaleInspection: vi.fn(),
+  createResaleDraft: vi.fn(),
   createResalePurchase: vi.fn(),
   deleteResaleCandidate: vi.fn(),
+  deleteResaleDraft: vi.fn(),
   deleteResalePurchase: vi.fn(),
+  getLatestResaleInspection: vi.fn(),
   getResaleCostSettings: vi.fn(),
   listResaleAccountOptions: vi.fn(),
   listResaleCandidates: vi.fn(),
+  listResaleDrafts: vi.fn(),
+  listResaleInspections: vi.fn(),
   listResalePurchases: vi.fn(),
+  publishResaleDraft: vi.fn(),
+  recommendDraftCategory: vi.fn(),
   saveResaleCostSettings: vi.fn(),
   screenResaleCandidate: vi.fn(),
   searchResaleMarket: vi.fn(),
   updateResaleCandidateDecision: vi.fn(),
+  updateResaleDraft: vi.fn(),
   updateResalePurchase: vi.fn(),
 }));
 
@@ -71,6 +94,24 @@ const decisionMock = vi.mocked(updateResaleCandidateDecision);
 const removeCandidateMock = vi.mocked(deleteResaleCandidate);
 // screenMock 是四层筛选请求的可控测试替身。
 const screenMock = vi.mocked(screenResaleCandidate);
+// inspectionListMock 是验货记录列表请求的可控测试替身。
+const inspectionListMock = vi.mocked(listResaleInspections);
+// latestInspectionMock 是最新验货记录读取请求的可控测试替身。
+const latestInspectionMock = vi.mocked(getLatestResaleInspection);
+// addInspectionMock 是验货记录追加请求的可控测试替身。
+const addInspectionMock = vi.mocked(addResaleInspection);
+// draftListMock 是上架草稿列表请求的可控测试替身。
+const draftListMock = vi.mocked(listResaleDrafts);
+// createDraftMock 是上架草稿生成请求的可控测试替身。
+const createDraftMock = vi.mocked(createResaleDraft);
+// updateDraftMock 是上架草稿覆盖请求的可控测试替身。
+const updateDraftMock = vi.mocked(updateResaleDraft);
+// removeDraftMock 是上架草稿删除请求的可控测试替身。
+const removeDraftMock = vi.mocked(deleteResaleDraft);
+// publishDraftMock 是上架草稿发布请求的可控测试替身。
+const publishDraftMock = vi.mocked(publishResaleDraft);
+// recommendCategoryMock 是类目推荐平台请求的可控测试替身。
+const recommendCategoryMock = vi.mocked(recommendDraftCategory);
 
 // purchase 是列表测试使用的最小采购单 UI 模型。
 const purchase: ResalePurchase = {
@@ -645,6 +686,500 @@ describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入
     });
     expect(hook.result.current.candidates).toEqual([candidate]);
     expect(candidateListMock).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+});
+
+// inspection 是验货记录测试使用的最小验货记录 UI 模型，结论为通过。
+const inspection: ResaleInspection = {
+  id: 21, purchaseId: 1, result: 'pass', unboxed: false, accessories: '原装充电器', serialNo: 'SN-001',
+  flawNote: '', imageIds: [7], inspectedAt: 100, createdAt: 101,
+};
+
+// inspectionDraft 是追加验货记录测试使用的最小合法验货草稿，结论已显式选定。
+const inspectionDraft: ResaleInspectionDraft = {
+  result: 'pass', unboxed: false, accessories: '原装充电器', serialNo: 'SN-001', flawNote: '', imageIds: [7], inspectedAt: 0,
+};
+
+describe('useResaleInspections', /* 当前测试组验证验货记录的选择、列表、追加与竞态保护。 */ () => {
+  beforeEach(/* 当前回调彻底重置验货 API 替身，避免 once 队列跨用例残留。 */ () => {
+    vi.resetAllMocks();
+    listMock.mockResolvedValue([purchase]);
+    inspectionListMock.mockResolvedValue([inspection]);
+    addInspectionMock.mockResolvedValue(inspection);
+  });
+
+  test('采购台账读取成功后写入可选采购单', /* 当前回调验证首屏只读本地数据。 */ async () => {
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    await act(/* loadAction 执行一次采购台账读取。 */ async () => {
+      await hook.result.current.loadPurchases();
+    });
+    expect(hook.result.current.purchases).toEqual([purchase]);
+    expect(hook.result.current.loading).toBe(false);
+    expect(inspectionListMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  test('未选择采购单时读取验货记录只清空列表且不发请求', /* 当前回调验证没有选择对象时不会凭空发起请求。 */ async () => {
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    await act(/* loadAction 在未选择采购单时执行一次验货记录读取。 */ async () => {
+      await hook.result.current.loadInspections();
+    });
+    expect(inspectionListMock).not.toHaveBeenCalled();
+    expect(hook.result.current.inspections).toEqual([]);
+    expect(hook.result.current.loading).toBe(false);
+    hook.unmount();
+  });
+
+  test('切换采购单后按新主键读取验货记录', /* 当前回调验证选择变更会触发一次且仅一次读取。 */ async () => {
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    await act(/* changeAction 选定一个采购单并等待记录读取。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    expect(hook.result.current.purchaseId).toBe(1);
+    expect(inspectionListMock).toHaveBeenCalledWith(1, expect.anything());
+    expect(hook.result.current.inspections).toEqual([inspection]);
+    hook.unmount();
+  });
+
+  test('切换为 null 时清空记录列表且不发请求', /* 当前回调验证清空选择不会保留上一采购单的记录。 */ async () => {
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    await act(/* selectAction 先选定一个采购单以产生记录。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* clearAction 把选择清空为 null。 */ async () => {
+      await hook.result.current.changePurchaseId(null);
+    });
+    expect(hook.result.current.purchaseId).toBeNull();
+    expect(hook.result.current.inspections).toEqual([]);
+    expect(inspectionListMock).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+
+  test('追加验货记录成功后只触发一次追加与刷新', /* 当前回调验证追加不会重复提交。 */ async () => {
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* addAction 执行一次验货记录追加。 */ async () => {
+      await hook.result.current.addInspection(inspectionDraft);
+    });
+    expect(addInspectionMock).toHaveBeenCalledWith(1, inspectionDraft, expect.anything());
+    expect(inspectionListMock).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('未选择采购单时追加被拒绝且不发起请求', /* 当前回调验证不会写出归属不明的验货记录。 */ async () => {
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* addAction 在未选择采购单时尝试追加并断言错误向页面抛出。 */ async () => {
+      await expect(hook.result.current.addInspection(inspectionDraft)).rejects.toThrow('请先选择要验货的采购单');
+    });
+    expect(addInspectionMock).not.toHaveBeenCalled();
+    expect(hook.result.current.error).toBe('请先选择要验货的采购单');
+    hook.unmount();
+  });
+
+  test('追加失败时不刷新列表并继续抛出错误', /* 当前回调验证原始变更失败仍向页面抛出。 */ async () => {
+    addInspectionMock.mockRejectedValueOnce(new Error('验货结论不合法'));
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* addAction 执行一次失败的追加并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.addInspection(inspectionDraft)).rejects.toThrow('验货结论不合法');
+    });
+    expect(inspectionListMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.error).toBe('验货结论不合法');
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('追加成功但刷新失败时保持追加成功语义', /* 当前回调验证刷新失败不会被当成追加失败。 */ async () => {
+    inspectionListMock.mockResolvedValueOnce([inspection]).mockRejectedValueOnce(new Error('刷新失败'));
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* addAction 执行一次追加并等待列表刷新失败。 */ async () => {
+      await hook.result.current.addInspection(inspectionDraft);
+    });
+    expect(addInspectionMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.error).toContain('验货记录已保存');
+    hook.unmount();
+  });
+
+  test('变更进行中时重复追加被忽略', /* 当前回调验证追加期间不会发出第二个请求。 */ async () => {
+    // resolveAdd 控制追加请求的完成时机。
+    let resolveAdd: (value: ResaleInspection) => void = () => undefined;
+    // addPromise 是挂起中的追加请求。
+    const addPromise = new Promise<ResaleInspection>(/* promiseExecutor 把完成回调交给测试控制，用于制造并发窗口。 */ resolve => { resolveAdd = resolve; });
+    addInspectionMock.mockReturnValueOnce(addPromise);
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    // firstAdd 是第一次追加，尚未完成。
+    const firstAdd = hook.result.current.addInspection(inspectionDraft);
+    await act(/* secondAddAction 在第一次追加未完成时发起第二次追加。 */ async () => {
+      await hook.result.current.addInspection(inspectionDraft);
+    });
+    expect(addInspectionMock).toHaveBeenCalledTimes(1);
+    await act(/* settleAddAction 让第一次追加落地并等待刷新。 */ async () => {
+      resolveAdd(inspection);
+      await firstAdd;
+    });
+    hook.unmount();
+  });
+
+  test('过期列表响应不会覆盖最新验货记录', /* 当前回调验证代次保护。 */ async () => {
+    // resolveFirst 控制第一次列表请求的完成时机。
+    let resolveFirst: (value: ResaleInspection[]) => void = () => undefined;
+    // firstPromise 是挂起中的首次列表请求。
+    const firstPromise = new Promise<ResaleInspection[]>(/* promiseExecutor 把完成回调交给测试控制，用于制造过期响应。 */ resolve => { resolveFirst = resolve; });
+    inspectionListMock.mockReturnValueOnce(firstPromise).mockResolvedValueOnce([inspection]);
+    // hook 保存验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建验货 Hook 测试实例。 */ () => useResaleInspections());
+    // pendingLoad 是尚未完成的首次列表请求。
+    const pendingLoad = hook.result.current.changePurchaseId(1);
+    await act(/* reloadAction 在首次请求未完成时发起第二次请求。 */ async () => {
+      await hook.result.current.loadInspections();
+    });
+    await act(/* settleAction 让过期的首次响应落地。 */ async () => {
+      resolveFirst([]);
+      await pendingLoad.catch(/* pendingError 是被取消的首次请求错误。 */ () => undefined);
+    });
+    expect(hook.result.current.inspections).toEqual([inspection]);
+    hook.unmount();
+  });
+
+  test('StrictMode 重挂载后仍能写入验货记录', /* 当前回调验证模拟卸载不会永久阻断最新列表响应。 */ async () => {
+    // hook 保存 StrictMode 下验货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建 StrictMode 验货 Hook 测试实例。 */ () => useResaleInspections(), { wrapper: strictModeWrapper });
+    await act(/* selectAction 选定一个采购单并等待 StrictMode 重挂载后的状态更新。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    expect(hook.result.current.inspections).toEqual([inspection]);
+    expect(inspectionListMock).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+});
+
+// listing 是上架草稿测试使用的最小草稿 UI 模型；发货地为 null 表示使用者尚未选择。
+const listing: ResaleDraft = {
+  id: 31, purchaseId: 1, listedCookieId: 'cookie-1', title: 'iPad Pro 11 几乎全新', description: '自用闲置',
+  price: '199.00', originalPrice: '0.00', quantity: 1, postageMode: 'free', postage: '0.00', location: null,
+  catId: 'cat-1', catName: '平板电脑', channelCatId: 'channel-1', tbCatId: '', imageIds: [7],
+  status: 'draft', publishedItemId: '', publishedItemUrl: '', createdAt: 1, updatedAt: 2,
+};
+
+// listingDraft 是上架草稿编辑测试使用的最小合法草稿；标题非空，因为编辑端口没有写稿兜底。
+const listingDraft: ResaleDraftDraft = {
+  listedCookieId: 'cookie-1', title: 'iPad Pro 11 几乎全新', description: '自用闲置',
+  price: '199.00', originalPrice: '', quantity: 1, postageMode: 'free', postage: '0.00', location: null,
+  catId: 'cat-1', catName: '平板电脑', channelCatId: 'channel-1', tbCatId: '', imageIds: [7],
+};
+
+// category 是类目推荐测试使用的平台返回类目。
+const category: ResaleDraftCategory = { catId: 'cat-1', catName: '平板电脑', channelCatId: 'channel-1', tbCatId: '' };
+
+describe('useResaleDrafts', /* 当前测试组验证上架草稿的列表、可选数据、门禁读数、变更、发布与类目推荐单次约束。 */ () => {
+  beforeEach(/* 当前回调彻底重置上架草稿 API 替身，避免 once 队列跨用例残留。 */ () => {
+    vi.resetAllMocks();
+    draftListMock.mockResolvedValue([listing]);
+    listMock.mockResolvedValue([purchase]);
+    accountOptionsMock.mockResolvedValue([accountOption]);
+    latestInspectionMock.mockResolvedValue(inspection);
+    createDraftMock.mockResolvedValue(listing);
+    updateDraftMock.mockResolvedValue(listing);
+    removeDraftMock.mockResolvedValue();
+    publishDraftMock.mockResolvedValue(listing);
+    recommendCategoryMock.mockResolvedValue(category);
+  });
+
+  test('首屏列表加载成功后写入草稿', /* 当前回调验证列表只读本地数据。 */ async () => {
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* loadAction 执行一次草稿列表读取。 */ async () => {
+      await hook.result.current.loadDrafts();
+    });
+    expect(hook.result.current.drafts).toEqual([listing]);
+    expect(hook.result.current.loading).toBe(false);
+    hook.unmount();
+  });
+
+  test('可选数据并行读取各只发一次并写入台账与账号', /* 当前回调验证两个互不依赖的读取同时发起。 */ async () => {
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* loadAction 执行一次可选数据读取。 */ async () => {
+      await hook.result.current.loadOptions();
+    });
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(accountOptionsMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.purchases).toEqual([purchase]);
+    expect(hook.result.current.accounts).toEqual([accountOption]);
+    expect(hook.result.current.loadingOptions).toBe(false);
+    hook.unmount();
+  });
+
+  test('可选数据读取失败时保留错误并继续抛出', /* 当前回调验证整体失败语义。 */ async () => {
+    accountOptionsMock.mockRejectedValueOnce(new Error('账号读取失败'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* loadAction 执行一次失败的可选数据读取并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.loadOptions()).rejects.toThrow('账号读取失败');
+    });
+    expect(hook.result.current.error).toBe('账号读取失败');
+    expect(hook.result.current.loadingOptions).toBe(false);
+    hook.unmount();
+  });
+
+  test('门禁读数写入最新验货记录并记录所属采购单', /* 当前回调验证门禁依据来自最新一条验货记录。 */ async () => {
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* gateAction 读取一次门禁。 */ async () => {
+      await hook.result.current.checkGate(1);
+    });
+    expect(latestInspectionMock).toHaveBeenCalledWith(1, expect.anything());
+    expect(hook.result.current.latestInspection).toEqual(inspection);
+    expect(hook.result.current.latestInspectionPurchaseId).toBe(1);
+    hook.unmount();
+  });
+
+  test('门禁读到空记录时保持 null 且不当作已通过', /* 当前回调验证尚无验货记录不会被当成通过。 */ async () => {
+    latestInspectionMock.mockResolvedValueOnce(null);
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* gateAction 读取一次没有记录的采购单门禁。 */ async () => {
+      await hook.result.current.checkGate(1);
+    });
+    expect(hook.result.current.latestInspection).toBeNull();
+    expect(hook.result.current.latestInspectionPurchaseId).toBe(1);
+    hook.unmount();
+  });
+
+  test('切换采购单后过期门禁读数不会覆盖最新读数', /* 当前回调验证旧读数不会套到新选择上。 */ async () => {
+    // resolveFirst 控制第一次门禁读数的完成时机。
+    let resolveFirst: (value: ResaleInspection | null) => void = () => undefined;
+    // firstPromise 是挂起中的首次门禁读数。
+    const firstPromise = new Promise<ResaleInspection | null>(/* promiseExecutor 把完成回调交给测试控制，用于制造过期读数。 */ resolve => { resolveFirst = resolve; });
+    latestInspectionMock.mockReturnValueOnce(firstPromise).mockResolvedValueOnce(inspection);
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // pendingGate 是尚未完成的首次门禁读数。
+    const pendingGate = hook.result.current.checkGate(1);
+    await act(/* secondGateAction 在首次读数未完成时切换到另一个采购单。 */ async () => {
+      await hook.result.current.checkGate(2);
+    });
+    await act(/* settleAction 让过期的首次读数落地。 */ async () => {
+      resolveFirst(null);
+      await pendingGate.catch(/* pendingError 是被取消的首次门禁读数错误。 */ () => undefined);
+    });
+    expect(hook.result.current.latestInspection).toEqual(inspection);
+    expect(hook.result.current.latestInspectionPurchaseId).toBe(2);
+    hook.unmount();
+  });
+
+  test('生成草稿成功后只触发一次生成与刷新', /* 当前回调验证生成不会重复提交。 */ async () => {
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* createAction 执行一次草稿生成。 */ async () => {
+      await hook.result.current.createDraft(1, listingDraft);
+    });
+    expect(createDraftMock).toHaveBeenCalledWith(1, listingDraft, expect.anything());
+    expect(draftListMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('生成失败时不刷新列表并继续抛出错误', /* 当前回调验证门禁拒绝时页面能拿到可读错误。 */ async () => {
+    createDraftMock.mockRejectedValueOnce(new Error('该采购单最新验货结论不是通过'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* createAction 执行一次失败的生成并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.createDraft(1, listingDraft)).rejects.toThrow('不是通过');
+    });
+    expect(draftListMock).not.toHaveBeenCalled();
+    expect(hook.result.current.error).toContain('不是通过');
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('生成成功但刷新失败时保持生成成功语义', /* 当前回调验证刷新失败不会被当成生成失败。 */ async () => {
+    draftListMock.mockRejectedValueOnce(new Error('刷新失败'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* createAction 执行一次生成并等待列表刷新失败。 */ async () => {
+      await hook.result.current.createDraft(1, listingDraft);
+    });
+    expect(createDraftMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.error).toContain('上架草稿已生成');
+    hook.unmount();
+  });
+
+  test('覆盖、删除与发布各自只发一次请求并刷新列表', /* 当前回调验证三种变更的请求形状与唯一刷新。 */ async () => {
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* updateAction 执行一次草稿覆盖。 */ async () => {
+      await hook.result.current.updateDraft(31, listingDraft);
+    });
+    await act(/* removeAction 执行一次草稿删除。 */ async () => {
+      await hook.result.current.removeDraft(31);
+    });
+    await act(/* publishAction 执行一次草稿发布。 */ async () => {
+      await hook.result.current.publishDraft(31);
+    });
+    expect(updateDraftMock).toHaveBeenCalledWith(31, listingDraft, expect.anything());
+    expect(removeDraftMock).toHaveBeenCalledWith(31, expect.anything());
+    expect(publishDraftMock).toHaveBeenCalledWith(31, expect.anything());
+    expect(draftListMock).toHaveBeenCalledTimes(3);
+    hook.unmount();
+  });
+
+  test('变更进行中时重复提交被忽略', /* 当前回调验证变更期间不会发出第二个请求。 */ async () => {
+    // resolveCreate 控制生成请求的完成时机。
+    let resolveCreate: (value: ResaleDraft) => void = () => undefined;
+    // createPromise 是挂起中的生成请求。
+    const createPromise = new Promise<ResaleDraft>(/* promiseExecutor 把完成回调交给测试控制，用于制造并发窗口。 */ resolve => { resolveCreate = resolve; });
+    createDraftMock.mockReturnValueOnce(createPromise);
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // firstCreate 是第一次生成，尚未完成。
+    const firstCreate = hook.result.current.createDraft(1, listingDraft);
+    await act(/* secondCreateAction 在第一次生成未完成时发起第二次生成。 */ async () => {
+      await hook.result.current.createDraft(1, listingDraft);
+    });
+    expect(createDraftMock).toHaveBeenCalledTimes(1);
+    await act(/* settleCreateAction 让第一次生成落地并等待刷新。 */ async () => {
+      resolveCreate(listing);
+      await firstCreate;
+    });
+    hook.unmount();
+  });
+
+  test('过期列表响应不会覆盖最新草稿', /* 当前回调验证代次保护。 */ async () => {
+    // resolveFirst 控制第一次列表请求的完成时机。
+    let resolveFirst: (value: ResaleDraft[]) => void = () => undefined;
+    // firstPromise 是挂起中的首次列表请求。
+    const firstPromise = new Promise<ResaleDraft[]>(/* promiseExecutor 把完成回调交给测试控制，用于制造过期响应。 */ resolve => { resolveFirst = resolve; });
+    draftListMock.mockReturnValueOnce(firstPromise).mockResolvedValueOnce([listing]);
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // pendingLoad 是尚未完成的首次列表请求。
+    const pendingLoad = hook.result.current.loadDrafts();
+    await act(/* reloadAction 在首次请求未完成时发起第二次请求。 */ async () => {
+      await hook.result.current.loadDrafts();
+    });
+    await act(/* settleAction 让过期的首次响应落地。 */ async () => {
+      resolveFirst([]);
+      await pendingLoad.catch(/* pendingError 是被取消的首次请求错误。 */ () => undefined);
+    });
+    expect(hook.result.current.drafts).toEqual([listing]);
+    hook.unmount();
+  });
+
+  test('类目推荐成功后返回平台类目', /* 当前回调验证推荐只在显式调用时发起一次。 */ async () => {
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // recommended 保存本次推荐返回值。
+    let recommended: ResaleDraftCategory | null = null;
+    await act(/* recommendAction 执行一次类目推荐并记录返回值。 */ async () => {
+      recommended = await hook.result.current.recommendCategory('cookie-1', 'iPad Pro');
+    });
+    expect(recommendCategoryMock).toHaveBeenCalledWith('cookie-1', 'iPad Pro', expect.anything());
+    expect(recommended).toEqual(category);
+    expect(hook.result.current.recommending).toBe(false);
+    hook.unmount();
+  });
+
+  test('类目推荐在飞期间重复调用直接返回 null 且不发出第二个平台请求', /* 当前回调验证源头限流而不是取消已发出的请求。 */ async () => {
+    // resolveRecommend 控制首次推荐请求的完成时机。
+    let resolveRecommend: (value: ResaleDraftCategory | null) => void = () => undefined;
+    // recommendPromise 是挂起中的首次推荐请求。
+    const recommendPromise = new Promise<ResaleDraftCategory | null>(/* promiseExecutor 把完成回调交给测试控制，用于制造在飞窗口。 */ resolve => { resolveRecommend = resolve; });
+    recommendCategoryMock.mockReturnValueOnce(recommendPromise);
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // firstRecommend 是尚未完成的首次推荐请求。
+    let firstRecommend: Promise<ResaleDraftCategory | null> = Promise.resolve(null);
+    await act(/* firstRecommendAction 发起一次挂起的类目推荐。 */ async () => {
+      firstRecommend = hook.result.current.recommendCategory('cookie-1', 'iPad Pro');
+    });
+    await act(/* secondRecommendAction 在首次推荐未完成时再次调用并断言直接返回 null。 */ async () => {
+      await expect(hook.result.current.recommendCategory('cookie-1', 'iPad Pro')).resolves.toBeNull();
+    });
+    expect(recommendCategoryMock).toHaveBeenCalledTimes(1);
+    await act(/* settleRecommendAction 让首次推荐落地。 */ async () => {
+      resolveRecommend(category);
+      await firstRecommend;
+    });
+    expect(hook.result.current.recommending).toBe(false);
+    hook.unmount();
+  });
+
+  test('平台推荐 success 为 false 时返回 null', /* 当前回调验证不可信类目不会被写入草稿。 */ async () => {
+    recommendCategoryMock.mockResolvedValueOnce(null);
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // recommended 保存本次推荐返回值。
+    let recommended: ResaleDraftCategory | null = category;
+    await act(/* recommendAction 执行一次推荐并记录返回值。 */ async () => {
+      recommended = await hook.result.current.recommendCategory('cookie-1', 'iPad Pro');
+    });
+    expect(recommended).toBeNull();
+    expect(hook.result.current.error).toBe('');
+    hook.unmount();
+  });
+
+  test('类目推荐被取消时返回 null 且不展示错误', /* 当前回调验证取消不当作失败提示。 */ async () => {
+    recommendCategoryMock.mockRejectedValueOnce(new Error('请求已取消'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // recommended 保存本次推荐返回值。
+    let recommended: ResaleDraftCategory | null = category;
+    await act(/* recommendAction 执行一次被取消的推荐并记录返回值。 */ async () => {
+      recommended = await hook.result.current.recommendCategory('cookie-1', 'iPad Pro');
+    });
+    expect(recommended).toBeNull();
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.recommending).toBe(false);
+    hook.unmount();
+  });
+
+  test('类目推荐失败时保留错误并继续抛出', /* 当前回调验证风控或平台错误能被页面看到。 */ async () => {
+    recommendCategoryMock.mockRejectedValueOnce(new Error('平台返回风控校验'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* recommendAction 执行一次失败的推荐并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.recommendCategory('cookie-1', 'iPad Pro')).rejects.toThrow('风控');
+    });
+    expect(hook.result.current.error).toContain('风控');
+    expect(hook.result.current.recommending).toBe(false);
+    hook.unmount();
+  });
+
+  test('StrictMode 重挂载后仍能写入草稿列表', /* 当前回调验证模拟卸载不会永久阻断最新列表响应。 */ async () => {
+    // hook 保存 StrictMode 下上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建 StrictMode 上架草稿 Hook 测试实例。 */ () => useResaleDrafts(), { wrapper: strictModeWrapper });
+    await act(/* loadAction 执行一次列表读取并等待 StrictMode 重挂载后的状态更新。 */ async () => {
+      await hook.result.current.loadDrafts();
+    });
+    expect(hook.result.current.drafts).toEqual([listing]);
+    expect(draftListMock).toHaveBeenCalledTimes(1);
     hook.unmount();
   });
 });

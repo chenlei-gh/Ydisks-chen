@@ -12,10 +12,10 @@ import (
 
 // TestOrderRepositoryModelConversions 保证数据库订单模型转换为应用模型时不丢失业务字段。
 func TestOrderRepositoryModelConversions(t *testing.T) {
-	// databaseOrder 保存模拟数据库读取的订单实体。
-	databaseOrder := &db.Order{OrderID: "order-1", ItemID: "item-1", BuyerID: "buyer-1", SpecName: "颜色", SpecValue: "蓝", Quantity: "2", Amount: "19.90", OrderStatus: "pending_ship", CookieID: "cookie-1", IsBargain: 1, ReceiverName: "收货人", ReceiverPhone: "13800000000", ReceiverAddr: "上海市", ReceiverCity: "上海", Version: 3, ChatID: "chat-1", SystemShipped: true, PaidAt: "paid", ShippedAt: "shipped", CompletedAt: "completed", BuyerReviewedAt: "reviewed", LastReviewRequestAt: "requested", ReviewRequestCount: 2, CreatedAt: "created", UpdatedAt: "updated"}
-	// expectedOrder 保存应用层应接收的订单实体。
-	expectedOrder := &orderapp.Order{OrderID: "order-1", ItemID: "item-1", BuyerID: "buyer-1", SpecName: "颜色", SpecValue: "蓝", Quantity: "2", Amount: "19.90", OrderStatus: "pending_ship", CookieID: "cookie-1", IsBargain: 1, ReceiverName: "收货人", ReceiverPhone: "13800000000", ReceiverAddress: "上海市", ReceiverCity: "上海", Version: 3, ChatID: "chat-1", SystemShipped: true, PaidAt: "paid", ShippedAt: "shipped", CompletedAt: "completed", BuyerReviewedAt: "reviewed", LastReviewRequestAt: "requested", ReviewRequestCount: 2, CreatedAt: "created", UpdatedAt: "updated"}
+	// databaseOrder 保存模拟数据库读取的订单实体，含已填写的快递单号与承运商。
+	databaseOrder := &db.Order{OrderID: "order-1", ItemID: "item-1", BuyerID: "buyer-1", SpecName: "颜色", SpecValue: "蓝", Quantity: "2", Amount: "19.90", OrderStatus: "pending_ship", CookieID: "cookie-1", IsBargain: 1, ReceiverName: "收货人", ReceiverPhone: "13800000000", ReceiverAddr: "上海市", ReceiverCity: "上海", Version: 3, ChatID: "chat-1", SystemShipped: true, PaidAt: "paid", ShippedAt: "shipped", CompletedAt: "completed", BuyerReviewedAt: "reviewed", LastReviewRequestAt: "requested", ReviewRequestCount: 2, CreatedAt: "created", UpdatedAt: "updated", TrackingNo: "SF1234567890", Carrier: "顺丰"}
+	// expectedOrder 保存应用层应接收的订单实体，物流两列必须与数据库事实逐字段一致。
+	expectedOrder := &orderapp.Order{OrderID: "order-1", ItemID: "item-1", BuyerID: "buyer-1", SpecName: "颜色", SpecValue: "蓝", Quantity: "2", Amount: "19.90", OrderStatus: "pending_ship", CookieID: "cookie-1", IsBargain: 1, ReceiverName: "收货人", ReceiverPhone: "13800000000", ReceiverAddress: "上海市", ReceiverCity: "上海", Version: 3, ChatID: "chat-1", SystemShipped: true, PaidAt: "paid", ShippedAt: "shipped", CompletedAt: "completed", BuyerReviewedAt: "reviewed", LastReviewRequestAt: "requested", ReviewRequestCount: 2, CreatedAt: "created", UpdatedAt: "updated", TrackingNo: "SF1234567890", Carrier: "顺丰"}
 	// convertedOrder 保存适配器转换后的应用订单。
 	convertedOrder := orderFromDB(databaseOrder)
 	if !reflect.DeepEqual(convertedOrder, expectedOrder) {

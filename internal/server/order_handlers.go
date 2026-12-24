@@ -203,6 +203,7 @@ func (s *Server) updateOrder(w http.ResponseWriter, r *http.Request) {
 		SpecValue: req.SpecValue, Quantity: stringPtrFromAny(req.Quantity), Amount: amount,
 		ReceiverName: req.ReceiverName, ReceiverPhone: req.ReceiverPhone, ReceiverAddress: req.ReceiverAddress,
 		ReceiverCity: req.ReceiverCity, ChatID: req.ChatID, SystemShipped: req.SystemShipped, ItemTitle: req.ItemTitle,
+		TrackingNo: req.TrackingNo, Carrier: req.Carrier,
 	}); err != nil {
 		if // kind、classified 用于本次流程后续判断的kind、classified
 		kind, classified := orderErrorKindOf(err); classified && kind == orderErrorBadRequest {

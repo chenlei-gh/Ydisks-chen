@@ -12,7 +12,11 @@ func resalePurchaseID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return libraryPathID(w, r, "purchase_id", "采购单标识无效")
 }
 
-// writeResaleError 将转卖应用错误映射为统一错误信封；输入校验失败返回 400，采购单不存在返回 404。
+// writeResaleError 将转卖应用错误映射为统一错误信封。
+//
+// 映射口径：输入校验失败 400；采购单、验货记录、草稿不存在 404；
+// 验货未通过、草稿已锁定、发布结果不确定 409（这三类都是「请求合法但当前状态不允许」，不是输入错误也不是服务端故障）；
+// 其余（含发布能力未接入）返回 500。
 func writeResaleError(w http.ResponseWriter, r *http.Request, err error, fallback string) {
 	// validation 保存可直接展示给用户的校验错误。
 	var validation *resaleapp.ValidationError
@@ -21,6 +25,16 @@ func writeResaleError(w http.ResponseWriter, r *http.Request, err error, fallbac
 		writeErrRequest(w, r, http.StatusBadRequest, validation.Message)
 	case errors.Is(err, resaleapp.ErrPurchaseNotFound):
 		writeErrRequest(w, r, http.StatusNotFound, "采购单不存在")
+	case errors.Is(err, resaleapp.ErrInspectionNotFound):
+		writeErrRequest(w, r, http.StatusNotFound, "该采购单尚无验货记录")
+	case errors.Is(err, resaleapp.ErrDraftNotFound):
+		writeErrRequest(w, r, http.StatusNotFound, "上架草稿不存在")
+	case errors.Is(err, resaleapp.ErrInspectionNotPassed):
+		writeErrRequest(w, r, http.StatusConflict, "最新验货结论未通过，不能上架")
+	case errors.Is(err, resaleapp.ErrDraftLocked):
+		writeErrRequest(w, r, http.StatusConflict, "草稿已锁定，不能修改或删除")
+	case errors.Is(err, resaleapp.ErrDraftPublishUncertain):
+		writeErrRequest(w, r, http.StatusConflict, "上架发布结果不确定，需人工核对")
 	default:
 		writeErrRequest(w, r, http.StatusInternalServerError, fallback)
 	}

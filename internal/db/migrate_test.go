@@ -36,6 +36,8 @@ func TestMigrate_AppliesCleanSchema(t *testing.T) {
 		{"orders", "receiver_city"},
 		{"orders", "version"},
 		{"orders", "deleted_at"},
+		{"orders", "tracking_no"},
+		{"orders", "carrier"},
 		{"cookies", "auto_consign"},
 		{"cookies", "auto_bargain"},
 		{"cards", "image_url"},
@@ -398,6 +400,12 @@ func TestLatestMigrationsDownUpSQLite(t *testing.T) {
 	if columnExists(t, d, "orders", "deleted_at") {
 		t.Fatal("orders.deleted_at should be removed after migration 27 down")
 	}
+	if columnExists(t, d, "orders", "tracking_no") || columnExists(t, d, "orders", "carrier") {
+		t.Fatal("orders.tracking_no / orders.carrier should be removed after migration 68 down")
+	}
+	if tableExists(t, d, "resale_inspections") || tableExists(t, d, "resale_drafts") {
+		t.Fatal("resale_inspections / resale_drafts should be removed after migration 68 down")
+	}
 	if columnExists(t, d, "item_publish_batches", "location_json") {
 		t.Fatal("item_publish_batches.location_json should be removed after migration 28 down")
 	}
@@ -446,6 +454,8 @@ func TestLatestMigrationsDownUpSQLite(t *testing.T) {
 		{"keywords", "keyword_expressions"},
 		{"keywords", "match_type"},
 		{"card_sale_records", "content"},
+		{"orders", "tracking_no"},
+		{"orders", "carrier"},
 	} {
 		if !columnExists(t, d, c.table, c.col) {
 			t.Fatalf("column missing after re-up: %s.%s", c.table, c.col)
