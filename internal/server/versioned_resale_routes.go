@@ -47,5 +47,18 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Put("/api/v1/resale/drafts/{draft_id}", s.updateResaleDraft)
 		r.Delete("/api/v1/resale/drafts/{draft_id}", s.deleteResaleDraft)
 		r.Post("/api/v1/resale/drafts/{draft_id}/publish", s.publishResaleDraft)
+
+		// 成交登记：候选与成交金额全部由服务端从本地订单事实读取，请求体只接收订单标识与成交时间。
+		r.Get("/api/v1/resale/purchases/{purchase_id}/sale-candidates", s.listResaleSaleCandidates)
+		r.Post("/api/v1/resale/purchases/{purchase_id}/sales", s.registerResaleSale)
+		r.Get("/api/v1/resale/sales", s.listResaleSales)
+
+		// 毛利看板与压货提醒：只读本地事实，不发起任何平台请求，也不调用任何改价接口。
+		r.Get("/api/v1/resale/profits/summary", s.summarizeResaleProfits)
+		r.Get("/api/v1/resale/pressures", s.listResalePressures)
+
+		// 退货对账：追加式事实记录，因此只有列表与追加两个入口，没有更新与删除。
+		r.Get("/api/v1/resale/purchases/{purchase_id}/returns", s.listResaleReturns)
+		r.Post("/api/v1/resale/purchases/{purchase_id}/returns", s.addResaleReturn)
 	})
 }

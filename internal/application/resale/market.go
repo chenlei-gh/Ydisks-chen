@@ -243,7 +243,7 @@ func normalizeMarketKeyword(keyword string) (string, error) {
 }
 
 // ScreeningService 编排候选商品的四层筛选；全程本地计算，不产生任何平台请求。
-// 行情统计读取的是已落库样本，流动性参照与规则配置在本批次都不可用（见 ScreenCandidate 说明）。
+// 行情统计读取的是已落库样本，流动性参照按类目读已售耗时明细，规则配置在本批次仍不可用（见 ScreenCandidate 说明）。
 type ScreeningService struct {
 	// candidates 是选品池持久化端口。
 	candidates CandidateRepository
@@ -251,13 +251,15 @@ type ScreeningService struct {
 	costs CostSettingsRepository
 	// samples 是行情样本持久化端口，只用于读取已落库统计。
 	samples MarketSampleStore
+	// liquidity 按类目读取已售耗时统计；没有同类已售数据时返回零值，筛选行为与无数据源时完全一致。
+	liquidity LiquidityStatsReader
 	// now 返回当前 Unix 秒，用于写回候选的更新时间。
 	now clock
 }
 
 // NewScreeningService 构造筛选服务并校验必需端口；任一端口为 nil 都返回错误，避免半构造对象被使用。
-func NewScreeningService(candidates CandidateRepository, costs CostSettingsRepository, samples MarketSampleStore) (*ScreeningService, error) {
-	if candidates == nil || costs == nil || samples == nil {
+func NewScreeningService(candidates CandidateRepository, costs CostSettingsRepository, samples MarketSampleStore, liquidity LiquidityStatsReader) (*ScreeningService, error) {
+	if candidates == nil || costs == nil || samples == nil || liquidity == nil {
 		return nil, errors.New("筛选服务依赖端口不能为空")
 	}
 	// now 默认取系统时钟；秒级足够满足候选更新时间粒度。
@@ -265,6 +267,7 @@ func NewScreeningService(candidates CandidateRepository, costs CostSettingsRepos
 		candidates: candidates,
 		costs:      costs,
 		samples:    samples,
+		liquidity:  liquidity,
 		now:        func() int64 { return time.Now().Unix() },
 	}, nil
 }
@@ -276,8 +279,8 @@ func NewScreeningService(candidates CandidateRepository, costs CostSettingsRepos
 // 未校准必须被显式标记，绝不用类目或别的关键词行情顶替：那会给出自信但错误的预期售价，
 // 再反解出错误的最高可出价，比诚实的「未校准」危险得多。
 //
-// 流动性：本批次没有同类历史成交数据源，一律传零值 LiquidityStats（SoldCount 为 0），
-// 因此当前所有候选都走「流动性未知」路径。流动性数据要到第四批（毛利核算与压货提醒）才能补齐。
+// 流动性：按候选类目读取本账号已售采购单的「上架到售出天数」中位数；没有同类已售数据时传零值，
+// 候选仍走「流动性未知」路径，行为与没有数据源时完全一致。读取失败必须报错，不得静默降级。
 //
 // 规则：使用内置默认 ScreeningRules，类目白名单、买入上限、三张关键词表、压货阈值与最低毛利全部留空（等于不限制），
 // 只有成本参数取自用户保存值。规则配置化属于后续批次，本批次不引入新的配置面。
@@ -304,8 +307,13 @@ func (s *ScreeningService) ScreenCandidate(ctx context.Context, userID, candidat
 	}
 	// rules 是本批次内置的默认规则，只有成本参数来自用户配置。
 	rules := ScreeningRules{CostSettings: settings}
-	// result 是四层筛选结论；流动性固定为零值，本批次恒为「流动性未知」。
-	result := Screen(screeningCandidateFrom(candidate), stats, LiquidityStats{}, rules)
+	// liquidity、liquidityErr 保存该候选类目的流动性参照与读取失败原因。
+	liquidity, liquidityErr := s.liquidity.LiquidityStatsByCategory(ctx, userID, candidate.Parsed.Category)
+	if liquidityErr != nil {
+		return ScreeningResult{}, liquidityErr
+	}
+	// result 是四层筛选结论；流动性为零值表示本账号无同类已售数据，该层走「流动性未知」路径。
+	result := Screen(screeningCandidateFrom(candidate), stats, liquidity, rules)
 	// 命中行情时追加校准来源说明：使用者必须知道预期售价是拿哪一次搜索的行情算出来的，
 	// 否则无法判断这个价格是否可信，也无法知道该去搜什么词来补行情。
 	if result.Calibrated && matchedKeyword != "" {

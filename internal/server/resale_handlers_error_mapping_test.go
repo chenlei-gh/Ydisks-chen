@@ -77,6 +77,13 @@ func TestResaleHandlersRejectAnonymousRequests(t *testing.T) {
 		{name: "update draft", hand: srv.updateResaleDraft, method: http.MethodPut, target: "/api/v1/resale/drafts/1"},
 		{name: "delete draft", hand: srv.deleteResaleDraft, method: http.MethodDelete, target: "/api/v1/resale/drafts/1"},
 		{name: "publish draft", hand: srv.publishResaleDraft, method: http.MethodPost, target: "/api/v1/resale/drafts/1/publish"},
+		{name: "list sale candidates", hand: srv.listResaleSaleCandidates, method: http.MethodGet, target: "/api/v1/resale/purchases/1/sale-candidates"},
+		{name: "register sale", hand: srv.registerResaleSale, method: http.MethodPost, target: "/api/v1/resale/purchases/1/sales"},
+		{name: "list sales", hand: srv.listResaleSales, method: http.MethodGet, target: "/api/v1/resale/sales"},
+		{name: "summarize profits", hand: srv.summarizeResaleProfits, method: http.MethodGet, target: "/api/v1/resale/profits/summary"},
+		{name: "list pressures", hand: srv.listResalePressures, method: http.MethodGet, target: "/api/v1/resale/pressures"},
+		{name: "list returns", hand: srv.listResaleReturns, method: http.MethodGet, target: "/api/v1/resale/purchases/1/returns"},
+		{name: "add return", hand: srv.addResaleReturn, method: http.MethodPost, target: "/api/v1/resale/purchases/1/returns"},
 	}
 	// current 是当前待验证的 Handler。
 	for _, current := range cases {
@@ -144,6 +151,14 @@ func TestResaleHandlersRejectInvalidPathAndBody(t *testing.T) {
 			target: "/api/v1/resale/purchases/0/inspections", param: "purchase_id", value: "0", message: "采购单标识无效"},
 		{name: "get draft zero id", hand: srv.getResaleDraft, method: http.MethodGet,
 			target: "/api/v1/resale/drafts/0", param: "draft_id", value: "0", message: "草稿标识无效"},
+		{name: "list sale candidates", hand: srv.listResaleSaleCandidates, method: http.MethodGet,
+			target: "/api/v1/resale/purchases/abc/sale-candidates", param: "purchase_id", value: "abc", message: "采购单标识无效"},
+		{name: "register sale", hand: srv.registerResaleSale, method: http.MethodPost,
+			target: "/api/v1/resale/purchases/abc/sales", param: "purchase_id", value: "abc", message: "采购单标识无效"},
+		{name: "list returns", hand: srv.listResaleReturns, method: http.MethodGet,
+			target: "/api/v1/resale/purchases/abc/returns", param: "purchase_id", value: "abc", message: "采购单标识无效"},
+		{name: "add return", hand: srv.addResaleReturn, method: http.MethodPost,
+			target: "/api/v1/resale/purchases/abc/returns", param: "purchase_id", value: "abc", message: "采购单标识无效"},
 	}
 	// current 是当前待验证的路径主键用例。
 	for _, current := range pathCases {
@@ -209,6 +224,10 @@ func TestResaleHandlersRejectInvalidPathAndBody(t *testing.T) {
 			target: "/api/v1/resale/purchases/1/drafts", params: map[string]string{"purchase_id": "1"}},
 		{name: "update draft", hand: srv.updateResaleDraft, method: http.MethodPut,
 			target: "/api/v1/resale/drafts/1", params: map[string]string{"draft_id": "1"}},
+		{name: "register sale", hand: srv.registerResaleSale, method: http.MethodPost,
+			target: "/api/v1/resale/purchases/1/sales", params: map[string]string{"purchase_id": "1"}},
+		{name: "add return", hand: srv.addResaleReturn, method: http.MethodPost,
+			target: "/api/v1/resale/purchases/1/returns", params: map[string]string{"purchase_id": "1"}},
 	}
 	// current 是当前待验证的损坏请求体用例。
 	for _, current := range bodyCases {
@@ -275,6 +294,20 @@ func TestResaleHandlersCoverClosedDatabaseErrors(t *testing.T) {
 		{name: "get draft", hand: srv.getResaleDraft, method: http.MethodGet,
 			target: "/api/v1/resale/drafts/1", params: map[string]string{"draft_id": "1"},
 			message: "查询上架草稿失败"},
+		// 成交候选会先校验采购单归属再读订单表；读库失败必须落 500，不能报成「采购单不存在」让使用者去重建采购单。
+		{name: "list sale candidates", hand: srv.listResaleSaleCandidates, method: http.MethodGet,
+			target: "/api/v1/resale/purchases/1/sale-candidates", params: map[string]string{"purchase_id": "1"},
+			message: "查询成交候选失败"},
+		{name: "list sales", hand: srv.listResaleSales, method: http.MethodGet,
+			target: "/api/v1/resale/sales", message: "查询销售单失败"},
+		// 毛利汇总与压货提醒是看板数据源：故障必须落 500，报成空看板会让使用者以为本期没有成交。
+		{name: "summarize profits", hand: srv.summarizeResaleProfits, method: http.MethodGet,
+			target: "/api/v1/resale/profits/summary", message: "查询毛利汇总失败"},
+		{name: "list pressures", hand: srv.listResalePressures, method: http.MethodGet,
+			target: "/api/v1/resale/pressures", message: "查询压货提醒失败"},
+		{name: "list returns", hand: srv.listResaleReturns, method: http.MethodGet,
+			target: "/api/v1/resale/purchases/1/returns", params: map[string]string{"purchase_id": "1"},
+			message: "查询退货记录失败"},
 	}
 	// current 是当前待验证的只读端点。
 	for _, current := range cases {

@@ -42,6 +42,9 @@ type resalePurchaseResponse struct {
 	ListedItemID string `json:"listed_item_id"`
 	// BoughtAt 是买入时间（Unix 秒），0 表示未填写。
 	BoughtAt int64 `json:"bought_at"`
+	// ListedAt 是实际成功上架的时间（Unix 秒），0 表示未上架或迁移前上架的历史行。
+	// 该字段由上架发布回写，调用方不能通过请求指定：压货天数必须从真实上架时间算起。
+	ListedAt int64 `json:"listed_at"`
 	// CreatedAt 是记录创建时间（Unix 秒）。
 	CreatedAt int64 `json:"created_at"`
 	// UpdatedAt 是最近更新时间（Unix 秒）。
@@ -93,6 +96,8 @@ type resaleCostSettingsResponse struct {
 	DefaultSellShipping string `json:"default_sell_shipping"`
 	// DefaultTargetProfit 是默认目标毛利，单位为元。
 	DefaultTargetProfit string `json:"default_target_profit"`
+	// PressureDays 是压货天数阈值，超过则给出降价建议；0 表示不提醒。
+	PressureDays int `json:"pressure_days"`
 	// UpdatedAt 是最近更新时间（Unix 秒）；从未保存过时为 0。
 	UpdatedAt int64 `json:"updated_at"`
 }
@@ -107,6 +112,8 @@ type resaleCostSettingsRequest struct {
 	DefaultSellShipping string `json:"default_sell_shipping"`
 	// DefaultTargetProfit 是默认目标毛利，单位为元。
 	DefaultTargetProfit string `json:"default_target_profit"`
+	// PressureDays 是压货天数阈值，超过则给出降价建议；0 表示不提醒。
+	PressureDays int `json:"pressure_days"`
 }
 
 // newResalePurchaseResponse 把应用层采购单转换为响应 DTO。
@@ -118,7 +125,8 @@ func newResalePurchaseResponse(purchase resaleapp.Purchase) resalePurchaseRespon
 		SellShipping: centsDecimal(purchase.SellShippingCents), TargetProfit: centsDecimal(purchase.TargetProfitCents),
 		ExpectedPrice: centsDecimal(purchase.ExpectedPriceCents), FloorPrice: centsDecimal(purchase.FloorPriceCents),
 		Status: purchase.Status, ListedCookieID: purchase.ListedCookieID, ListedItemID: purchase.ListedItemID,
-		BoughtAt: purchase.BoughtAtUnix, CreatedAt: purchase.CreatedAtUnix, UpdatedAt: purchase.UpdatedAtUnix,
+		BoughtAt: purchase.BoughtAtUnix, ListedAt: purchase.ListedAtUnix,
+		CreatedAt: purchase.CreatedAtUnix, UpdatedAt: purchase.UpdatedAtUnix,
 	}
 }
 
@@ -153,7 +161,7 @@ func newResaleCostSettingsResponse(settings resaleapp.CostSettings) resaleCostSe
 	return resaleCostSettingsResponse{
 		PlatformFeeBps: settings.PlatformFeeBps, ReturnLossBps: settings.ReturnLossBps,
 		DefaultSellShipping: centsDecimal(settings.DefaultSellShippingCents), DefaultTargetProfit: centsDecimal(settings.DefaultTargetProfitCents),
-		UpdatedAt: settings.UpdatedAtUnix,
+		PressureDays: settings.PressureDays, UpdatedAt: settings.UpdatedAtUnix,
 	}
 }
 
@@ -169,5 +177,6 @@ func (req resaleCostSettingsRequest) toCostSettings(userID int64) (resaleapp.Cos
 	return resaleapp.CostSettings{
 		UserID: userID, PlatformFeeBps: req.PlatformFeeBps, ReturnLossBps: req.ReturnLossBps,
 		DefaultSellShippingCents: shippingCents, DefaultTargetProfitCents: profitCents,
+		PressureDays: req.PressureDays,
 	}, nil
 }

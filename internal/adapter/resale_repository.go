@@ -37,7 +37,8 @@ func resalePurchaseModel(row db.ResalePurchase) resaleapp.Purchase {
 		SellShippingCents: row.SellShippingCents, TargetProfitCents: row.TargetProfitCents,
 		ExpectedPriceCents: row.ExpectedPriceCents, FloorPriceCents: row.FloorPriceCents,
 		Status: row.Status, ListedCookieID: row.ListedCookieID, ListedItemID: row.ListedItemID,
-		BoughtAtUnix: row.BoughtAtUnix, CreatedAtUnix: row.CreatedAtUnix, UpdatedAtUnix: row.UpdatedAtUnix,
+		BoughtAtUnix: row.BoughtAtUnix, ListedAtUnix: row.ListedAtUnix,
+		CreatedAtUnix: row.CreatedAtUnix, UpdatedAtUnix: row.UpdatedAtUnix,
 	}
 }
 
@@ -50,7 +51,8 @@ func resalePurchaseRow(purchase resaleapp.Purchase) db.ResalePurchase {
 		SellShippingCents: purchase.SellShippingCents, TargetProfitCents: purchase.TargetProfitCents,
 		ExpectedPriceCents: purchase.ExpectedPriceCents, FloorPriceCents: purchase.FloorPriceCents,
 		Status: purchase.Status, ListedCookieID: purchase.ListedCookieID, ListedItemID: purchase.ListedItemID,
-		BoughtAtUnix: purchase.BoughtAtUnix, CreatedAtUnix: purchase.CreatedAtUnix, UpdatedAtUnix: purchase.UpdatedAtUnix,
+		BoughtAtUnix: purchase.BoughtAtUnix, ListedAtUnix: purchase.ListedAtUnix,
+		CreatedAtUnix: purchase.CreatedAtUnix, UpdatedAtUnix: purchase.UpdatedAtUnix,
 	}
 }
 
@@ -157,7 +159,7 @@ func (r *ResaleRepository) GetCostSettings(ctx context.Context, userID int64) (r
 	return resaleapp.CostSettings{
 		UserID: row.UserID, PlatformFeeBps: row.PlatformFeeBps, ReturnLossBps: row.ReturnLossBps,
 		DefaultSellShippingCents: row.DefaultSellShippingCents, DefaultTargetProfitCents: row.DefaultTargetProfitCents,
-		UpdatedAtUnix: row.UpdatedAtUnix,
+		PressureDays: row.PressureDays, UpdatedAtUnix: row.UpdatedAtUnix,
 	}, nil
 }
 
@@ -170,7 +172,7 @@ func (r *ResaleRepository) UpsertCostSettings(ctx context.Context, settings resa
 	return r.store.ResaleCosts.Upsert(ctx, db.ResaleCostSettings{
 		UserID: settings.UserID, PlatformFeeBps: settings.PlatformFeeBps, ReturnLossBps: settings.ReturnLossBps,
 		DefaultSellShippingCents: settings.DefaultSellShippingCents, DefaultTargetProfitCents: settings.DefaultTargetProfitCents,
-		UpdatedAtUnix: settings.UpdatedAtUnix,
+		PressureDays: settings.PressureDays, UpdatedAtUnix: settings.UpdatedAtUnix,
 	})
 }
 

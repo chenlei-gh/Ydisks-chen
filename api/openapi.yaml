@@ -5941,6 +5941,293 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/purchases/{purchase_id}/sale-candidates":
+    get:
+      operationId: getApiV1ResalePurchasesBypurchase_idSaleCandidates
+      summary: 列出该采购单可登记为成交的候选订单
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: purchase_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleSaleCandidate'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/purchases/{purchase_id}/sales":
+    post:
+      operationId: postApiV1ResalePurchasesBypurchase_idSales
+      summary: 核对本地订单事实后登记一条销售单
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: purchase_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleSaleRequest'
+      responses:
+        '201':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleSale'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/sales":
+    get:
+      operationId: getApiV1ResaleSales
+      summary: 按成交时间倒序列出当前用户的全部销售单
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleSale'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/profits/summary":
+    get:
+      operationId: getApiV1ResaleProfitsSummary
+      summary: 按类目、批次与成交月份聚合毛利
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleProfitSummary'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/pressures":
+    get:
+      operationId: getApiV1ResalePressures
+      summary: 列出已上架未售且超过压货阈值的采购单与降价建议
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResalePressure'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/purchases/{purchase_id}/returns":
+    get:
+      operationId: getApiV1ResalePurchasesBypurchase_idReturns
+      summary: 列出该采购单名下的全部退货对账记录
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: purchase_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleReturn'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postApiV1ResalePurchasesBypurchase_idReturns
+      summary: 追加一条退货对账记录
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: purchase_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleReturnRequest'
+      responses:
+        '201':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleReturn'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   "/api/v1/items/publish-batches":
     get:
       operationId: getApiV1ItemsPublishBatches
@@ -11899,7 +12186,7 @@ components:
         publish_interval_seconds: {type: integer, minimum: 0, maximum: 3600}
     ResalePurchase:
       type: object
-      required: [id, source_item_id, source_url, title, category, condition_note, accessories, buy_price, buy_shipping, sell_shipping, target_profit, expected_price, floor_price, status, listed_cookie_id, listed_item_id, bought_at, created_at, updated_at]
+      required: [id, source_item_id, source_url, title, category, condition_note, accessories, buy_price, buy_shipping, sell_shipping, target_profit, expected_price, floor_price, status, listed_cookie_id, listed_item_id, bought_at, listed_at, created_at, updated_at]
       properties:
         id: {type: integer, format: int64}
         source_item_id: {type: string}
@@ -11918,6 +12205,7 @@ components:
         listed_cookie_id: {type: string}
         listed_item_id: {type: string}
         bought_at: {type: integer, format: int64}
+        listed_at: {type: integer, format: int64, description: 实际成功上架的时间，Unix 秒；0 表示未上架或迁移前上架的历史行。该字段由上架发布回写，调用方不能通过请求指定}
         created_at: {type: integer, format: int64}
         updated_at: {type: integer, format: int64}
     ResalePurchaseRequest:
@@ -11941,21 +12229,23 @@ components:
         bought_at: {type: integer, format: int64}
     ResaleCostSettings:
       type: object
-      required: [platform_fee_bps, return_loss_bps, default_sell_shipping, default_target_profit, updated_at]
+      required: [platform_fee_bps, return_loss_bps, default_sell_shipping, default_target_profit, pressure_days, updated_at]
       properties:
         platform_fee_bps: {type: integer, description: 万分比，100 表示 1%}
         return_loss_bps: {type: integer, description: 万分比，100 表示 1%}
         default_sell_shipping: {type: string, description: 元，两位小数}
         default_target_profit: {type: string, description: 元，两位小数}
+        pressure_days: {type: integer, description: 压货天数阈值，超过则给出降价建议；0 表示不提醒}
         updated_at: {type: integer, format: int64}
     ResaleCostSettingsRequest:
       type: object
-      required: [platform_fee_bps, return_loss_bps, default_sell_shipping, default_target_profit]
+      required: [platform_fee_bps, return_loss_bps, default_sell_shipping, default_target_profit, pressure_days]
       properties:
         platform_fee_bps: {type: integer, description: 万分比，100 表示 1%}
         return_loss_bps: {type: integer, description: 万分比，100 表示 1%}
         default_sell_shipping: {type: string, description: 元，两位小数, example: "10.00"}
         default_target_profit: {type: string, description: 元，两位小数, example: "10.00"}
+        pressure_days: {type: integer, minimum: 0, description: 压货天数阈值，超过则给出降价建议；0 表示不提醒，负数会被拒绝, example: 7}
     ResaleMarketSample:
       type: object
       required: [id, keyword, category, item_id, title, price, shipping, free_shipping, want_count, sold_count, condition_text, seller_id, detail_url, image_url, sampled_at, created_at]
@@ -12172,6 +12462,153 @@ components:
           type: array
           description: 实拍图的图片库主键集合；只接受图片库主键，不接受外链 URL
           items: {type: integer, format: int64}
+    ResaleSaleCandidate:
+      type: object
+      required: [order_id, cookie_id, item_id, amount, amount_price, amount_valid, quantity, order_status, buyer_id, created_at, paid_at, already_registered]
+      properties:
+        order_id: {type: string, description: 候选订单标识；登记成交时按它关联本地订单事实}
+        cookie_id: {type: string, description: 订单所属账号标识，用于与采购单的上架账号人工核对}
+        item_id: {type: string, description: 订单商品标识，用于与采购单的上架商品人工核对}
+        amount: {type: string, description: 订单金额原文，可能带货币符号与千位分隔符，也可能为空串；只用于人工核对}
+        amount_price: {type: string, description: 换算后的成交金额，元，两位小数；amount_valid 为 false 时恒为 0.00}
+        amount_valid: {type: boolean, description: 金额是否可解析；为 false 时该候选禁止登记成交}
+        quantity: {type: string, description: 订单数量原文，只作展示，不参与任何算术}
+        order_status: {type: string, description: 归一后的订单状态文本；原文为空串时归一为 unknown}
+        buyer_id: {type: string, description: 买家标识，只作人工核对}
+        created_at: {type: string, description: 订单创建时间原文；平台格式未实测，因此按字符串原样返回}
+        paid_at: {type: string, description: 订单付款时间原文；平台格式未实测，因此按字符串原样返回}
+        already_registered: {type: boolean, description: 该订单是否已登记过销售单；前端据此禁用而不是隐藏}
+    ResaleSale:
+      type: object
+      required: [id, purchase_id, order_id, cookie_id, item_id, amount, quantity, order_status, returned, sold_at, created_at, updated_at]
+      properties:
+        id: {type: integer, format: int64, description: 销售单主键}
+        purchase_id: {type: integer, format: int64, description: 成交对应的采购单主键}
+        order_id: {type: string, description: 本地订单表中的订单标识；同一订单只能登记一条销售单}
+        cookie_id: {type: string, description: 成交账号标识，取自订单的账号列}
+        item_id: {type: string, description: 成交商品标识，取自订单的商品列}
+        amount: {type: string, description: 整单成交金额，元，两位小数}
+        quantity: {type: string, description: 订单数量原文，只作展示}
+        order_status: {type: string, description: 登记时的订单状态原文（已归一）}
+        returned: {type: boolean, description: 该销售单是否已发生卖出退货；毛利口径只统计未退货的成交}
+        sold_at: {type: integer, format: int64, description: 成交时间，Unix 秒}
+        created_at: {type: integer, format: int64, description: 记录创建时间，Unix 秒}
+        updated_at: {type: integer, format: int64, description: 最近更新时间，Unix 秒}
+    ResaleSaleRequest:
+      type: object
+      required: [order_id]
+      properties:
+        order_id: {type: string, description: 要登记为成交的订单标识，必填且必须在本地订单表中存在, example: "ord-1"}
+        sold_at: {type: integer, format: int64, description: 成交时间，Unix 秒；0 表示由服务按当前时间写入，负数会被拒绝, example: 1}
+    ResaleReturn:
+      type: object
+      required: [id, purchase_id, sale_id, kind, responsibility, refund, actual_loss, note, occurred_at, created_at]
+      properties:
+        id: {type: integer, format: int64, description: 退货记录主键}
+        purchase_id: {type: integer, format: int64, description: 退货对应的采购单主键，也是本记录的归属键}
+        sale_id: {type: integer, format: int64, description: 卖出退货指向的销售单主键；买入退款恒为 0}
+        kind: {type: string, enum: [sell_return, buy_refund], description: 退货类型}
+        responsibility: {type: string, enum: [seller, buyer, carrier, platform], description: 责任方}
+        refund: {type: string, description: 退款金额，元，两位小数；0.00 表示未填写或全额不退}
+        actual_loss: {type: string, description: 使用者填写的实际损失，元，两位小数；系统只原样呈现，不重算也不覆盖}
+        note: {type: string, description: 退货说明文本；为空串表示未填写}
+        occurred_at: {type: integer, format: int64, description: 退货实际发生时间，Unix 秒}
+        created_at: {type: integer, format: int64, description: 记录写入时间，Unix 秒}
+    ResaleReturnRequest:
+      type: object
+      required: [kind, responsibility]
+      properties:
+        sale_id: {type: integer, format: int64, description: 卖出退货指向的销售单主键；买入退款必须为 0，卖出退货必须大于 0, example: 1}
+        kind: {type: string, enum: [sell_return, buy_refund], description: 退货类型，只能是 sell_return 或 buy_refund, example: "sell_return"}
+        responsibility: {type: string, enum: [seller, buyer, carrier, platform], description: 责任方, example: "buyer"}
+        refund: {type: string, description: 退款金额，元，两位小数；空串按 0 处理，负数会被拒绝, example: "10.00"}
+        actual_loss: {type: string, description: 实际损失，元，两位小数；空串按 0 处理，负数会被拒绝, example: "15.00"}
+        note: {type: string, description: 退货说明文本，长度上限由应用层校验, example: "买家收到后以成色不符要求退货"}
+        occurred_at: {type: integer, format: int64, description: 退货实际发生时间，Unix 秒；0 表示由服务按当前时间写入，负数会被拒绝, example: 1}
+    ResaleProfitTotals:
+      type: object
+      required: [sale_count, gross, platform_fee, return_loss, estimated_net, actual_loss, actual_net]
+      properties:
+        sale_count: {type: integer, description: 参与统计的未退货成交笔数；已退货的成交不计入}
+        gross: {type: string, description: 毛利合计，元，两位小数：售价减买入价减买入运费减卖出运费；可为负}
+        platform_fee: {type: string, description: 平台服务费合计，元，两位小数，已向下取整}
+        return_loss: {type: string, description: 按售价比例折算的退货损耗预期值合计，元，两位小数，已向下取整；与 actual_loss 并列呈现、不得叠加}
+        estimated_net: {type: string, description: 预估净利合计，元，两位小数：毛利减平台服务费减退货损耗；可为负}
+        actual_loss: {type: string, description: 已发生的实际损失合计，元，两位小数，按采购单归属}
+        actual_net: {type: string, description: 实际净利合计，元，两位小数：毛利减平台服务费减实际损失；可为负}
+    ResaleProfitCategoryRow:
+      type: object
+      required: [category, totals]
+      properties:
+        category: {type: string, description: 采购单类目文本；采购单读不到时为空串}
+        totals: {$ref: '#/components/schemas/ResaleProfitTotals'}
+    ResaleProfitPurchaseRow:
+      type: object
+      required: [purchase_id, title, category, cost_known, totals]
+      properties:
+        purchase_id: {type: integer, format: int64, description: 采购单主键}
+        title: {type: string, description: 采购单标题；采购单读不到时为「未知批次」，其成交仍然计入，不得丢弃}
+        category: {type: string, description: 采购单类目文本；采购单读不到时为空串}
+        cost_known: {type: boolean, description: 买入成本是否可读；为 false 时成本按 0 计入，毛利偏高，只用于提示}
+        totals: {$ref: '#/components/schemas/ResaleProfitTotals'}
+    ResaleProfitMonthRow:
+      type: object
+      required: [month, sale_count, gross, platform_fee, return_loss, estimated_net]
+      properties:
+        month: {type: string, description: 成交月份，格式为 YYYY-MM（UTC）}
+        sale_count: {type: integer, description: 该月的未退货成交笔数}
+        gross: {type: string, description: 该月的毛利合计，元，两位小数；可为负}
+        platform_fee: {type: string, description: 该月的平台服务费合计，元，两位小数}
+        return_loss: {type: string, description: 该月的退货损耗预期值合计，元，两位小数}
+        estimated_net: {type: string, description: 该月的预估净利合计，元，两位小数；可为负}
+    ResaleProfitSummary:
+      type: object
+      required: [totals, by_category, by_purchase, by_month, truncated, warnings]
+      properties:
+        totals: {$ref: '#/components/schemas/ResaleProfitTotals'}
+        by_category:
+          type: array
+          description: 按类目聚合的行，按实际净利降序；无成交时为空数组
+          items:
+            $ref: '#/components/schemas/ResaleProfitCategoryRow'
+        by_purchase:
+          type: array
+          description: 按批次聚合的行，按实际净利降序；无成交时为空数组
+          items:
+            $ref: '#/components/schemas/ResaleProfitPurchaseRow'
+        by_month:
+          type: array
+          description: 按成交月份聚合的行，按月份倒序；无成交时为空数组
+          items:
+            $ref: '#/components/schemas/ResaleProfitMonthRow'
+        truncated: {type: boolean, description: 明细读取可能已被硬上限截断；为 true 时看板不得被当作完整数据}
+        warnings:
+          type: array
+          description: 可直接展示的中文警示；无警示时为空数组
+          items: {type: string}
+    ResalePressureAdvice:
+      type: object
+      required: [pressure_days, threshold_days, over_days, expected_price, floor_price, suggested_price, actual_drop, reason]
+      properties:
+        pressure_days: {type: integer, description: 已压货天数，从上架时间算起}
+        threshold_days: {type: integer, description: 使用者设定的压货天数阈值}
+        over_days: {type: integer, description: 超出阈值的天数，恒为正}
+        expected_price: {type: string, description: 预期售价，元，两位小数；0.00 表示尚未校准，此时建议价与下探幅度都是 0.00}
+        floor_price: {type: string, description: 冻结底价，元，两位小数；建议价不得跌破它}
+        suggested_price: {type: string, description: 建议售价，元，两位小数；预期售价未校准时为 0.00}
+        actual_drop: {type: string, description: 实际建议下探幅度，元，两位小数，不小于 0；预期售价未校准时为 0.00}
+        reason: {type: string, description: 可直接展示的中文说明}
+    ResalePressure:
+      type: object
+      required: [purchase_id, title, category, listed_cookie_id, listed_item_id, listed_at, advice]
+      properties:
+        purchase_id: {type: integer, format: int64, description: 采购单主键}
+        title: {type: string, description: 采购单标题}
+        category: {type: string, description: 采购单类目文本}
+        listed_cookie_id: {type: string, description: 上架账号标识}
+        listed_item_id: {type: string, description: 上架后的平台商品标识}
+        listed_at: {type: integer, format: int64, description: 上架时间，Unix 秒，恒为正}
+        advice: {$ref: '#/components/schemas/ResalePressureAdvice'}
     ErrorResponse:
       type: object
       required: [code, message]

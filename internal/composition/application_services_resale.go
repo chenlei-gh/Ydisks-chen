@@ -10,11 +10,20 @@ import (
 )
 
 // buildResaleService 构造转卖工作台全部应用服务集合：采购台账、成本底价、行情搜索与样本、选品池、四层筛选、
-// 验货记录与上架门禁、上架草稿与发布编排。
+// 验货记录与上架门禁、上架草稿与发布编排、销售单登记、退货对账、毛利看板与压货提醒。
 //
-// 台账、底价、行情样本、选品池、验货记录与草稿共用同一组数据库适配器，因此一次构造即可同时满足多个消费者端口。
+// 台账、底价、行情样本、选品池、验货记录、草稿、销售单、退货与写入事务共用同一组数据库适配器，
+// 因此一次构造即可同时满足多个消费者端口：采购台账适配器同时满足采购单读取与成本参数读取，
+// 销售单适配器同时满足销售单读取与已售耗时明细读取。
 // 行情搜索需要平台客户端：clientProvider 由组合根注入，适配器内部不得自行构造平台客户端，
 // 否则会绕开账号级节流器。
+//
+// 装配顺序有单向依赖：毛利服务是筛选服务的类目流动性来源，因此必须先构造毛利服务再构造筛选服务，
+// 依赖方向单向无环，两者之间不需要延迟注入或运行时 setter。
+//
+// 销售单、退货与写入事务是本批次新增的必需能力，没有降级形态：三者任一缺失都会让成交登记、退货对账与
+// 毛利核算失去唯一数据来源，因此必须拒绝装配而不是半装配——半装配会让毛利看板把「读不到数据」
+// 呈现成「零损失」，比直接启动失败危险得多。
 //
 // libraryService 与 singlePublish 供草稿发布适配器使用：发布必须复用既有单品发布能力（走操作账本），
 // 图片字节必须来自图片库（带归属校验）。两者都允许为 nil，此时发布能力降级为缺失，
@@ -47,6 +56,21 @@ func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Se
 	if draftRepository == nil {
 		return nil, fmt.Errorf("转卖上架草稿数据库适配器未初始化")
 	}
+	// saleRepository 是销售单数据库适配器，同时提供已售耗时明细；缺失时成交登记与流动性参照都失去数据来源，必须报错而不是半装配。
+	saleRepository := dependencies.ResaleDependencies.NewResaleSaleRepository()
+	if saleRepository == nil {
+		return nil, fmt.Errorf("转卖销售单数据库适配器未初始化")
+	}
+	// returnRepository 是退货对账数据库适配器；缺失时实际损失无处落库，毛利看板会把故障呈现成零损失，必须报错而不是半装配。
+	returnRepository := dependencies.ResaleDependencies.NewResaleReturnRepository()
+	if returnRepository == nil {
+		return nil, fmt.Errorf("转卖退货对账数据库适配器未初始化")
+	}
+	// writeUnitOfWork 是转卖跨仓储写入事务适配器；缺失时登记成交与登记退货都无法原子提交，必须报错而不是半装配。
+	writeUnitOfWork := dependencies.ResaleDependencies.NewResaleWriteUnitOfWork()
+	if writeUnitOfWork == nil {
+		return nil, fmt.Errorf("转卖写入事务适配器未初始化")
+	}
 	// ledger、ledgerErr 是采购台账应用服务及其构造错误。
 	ledger, ledgerErr := resaleapp.NewService(repository, repository)
 	if ledgerErr != nil {
@@ -74,8 +98,24 @@ func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Se
 	if candidatesErr != nil {
 		return nil, fmt.Errorf("构造选品池服务失败: %w", candidatesErr)
 	}
-	// screening、screeningErr 是四层筛选应用服务及其构造错误；成本参数与行情样本与上面共用同一仓储。
-	screening, screeningErr := resaleapp.NewScreeningService(candidateRepository, repository, marketRepository)
+	// sales、salesErr 是销售单登记与列表应用服务及其构造错误；候选订单读取与跨仓储原子写入都复用上面已构造的适配器。
+	sales, salesErr := resaleapp.NewSaleService(saleRepository, repository, writeUnitOfWork)
+	if salesErr != nil {
+		return nil, fmt.Errorf("构造销售单服务失败: %w", salesErr)
+	}
+	// returns、returnsErr 是退货对账应用服务及其构造错误；卖出退货指向的销售单归属由销售单适配器校验。
+	returns, returnsErr := resaleapp.NewReturnService(returnRepository, repository, saleRepository, writeUnitOfWork)
+	if returnsErr != nil {
+		return nil, fmt.Errorf("构造退货对账服务失败: %w", returnsErr)
+	}
+	// profits、profitsErr 是毛利看板与压货提醒应用服务及其构造错误；销售单适配器同时提供已售耗时明细端口。
+	profits, profitsErr := resaleapp.NewProfitService(repository, saleRepository, returnRepository, repository, saleRepository)
+	if profitsErr != nil {
+		return nil, fmt.Errorf("构造毛利服务失败: %w", profitsErr)
+	}
+	// screening、screeningErr 是四层筛选应用服务及其构造错误；成本参数与行情样本与上面共用同一仓储，
+	// 类目流动性由上面已构造的毛利服务提供，因此本行必须排在毛利服务构造之后。
+	screening, screeningErr := resaleapp.NewScreeningService(candidateRepository, repository, marketRepository, profits)
 	if screeningErr != nil {
 		return nil, fmt.Errorf("构造筛选服务失败: %w", screeningErr)
 	}
@@ -93,7 +133,7 @@ func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Se
 	if draftsErr != nil {
 		return nil, fmt.Errorf("构造上架草稿服务失败: %w", draftsErr)
 	}
-	return resaleapp.NewServiceSet(ledger, floors, market, candidates, screening, inspections, drafts), nil
+	return resaleapp.NewServiceSet(ledger, floors, market, candidates, screening, inspections, drafts, sales, returns, profits), nil
 }
 
 // buildResaleCandidateParser 构造选品解析适配器，任何失败都降级为 nil。

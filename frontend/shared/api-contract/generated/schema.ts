@@ -1648,6 +1648,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/purchases/{purchase_id}/sale-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出该采购单可登记为成交的候选订单 */
+        get: operations["getApiV1ResalePurchasesBypurchase_idSaleCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}/sales": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 核对本地订单事实后登记一条销售单 */
+        post: operations["postApiV1ResalePurchasesBypurchase_idSales"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/sales": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按成交时间倒序列出当前用户的全部销售单 */
+        get: operations["getApiV1ResaleSales"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/profits/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按类目、批次与成交月份聚合毛利 */
+        get: operations["getApiV1ResaleProfitsSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/pressures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出已上架未售且超过压货阈值的采购单与降价建议 */
+        get: operations["getApiV1ResalePressures"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}/returns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出该采购单名下的全部退货对账记录 */
+        get: operations["getApiV1ResalePurchasesBypurchase_idReturns"];
+        put?: never;
+        /** 追加一条退货对账记录 */
+        post: operations["postApiV1ResalePurchasesBypurchase_idReturns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/publish-batches": {
         parameters: {
             query?: never;
@@ -4412,6 +4515,11 @@ export interface components {
             listed_item_id: string;
             /** Format: int64 */
             bought_at: number;
+            /**
+             * Format: int64
+             * @description 实际成功上架的时间，Unix 秒；0 表示未上架或迁移前上架的历史行。该字段由上架发布回写，调用方不能通过请求指定
+             */
+            listed_at: number;
             /** Format: int64 */
             created_at: number;
             /** Format: int64 */
@@ -4465,6 +4573,8 @@ export interface components {
             default_sell_shipping: string;
             /** @description 元，两位小数 */
             default_target_profit: string;
+            /** @description 压货天数阈值，超过则给出降价建议；0 表示不提醒 */
+            pressure_days: number;
             /** Format: int64 */
             updated_at: number;
         };
@@ -4483,6 +4593,11 @@ export interface components {
              * @example 10.00
              */
             default_target_profit: string;
+            /**
+             * @description 压货天数阈值，超过则给出降价建议；0 表示不提醒，负数会被拒绝
+             * @example 7
+             */
+            pressure_days: number;
         };
         ResaleMarketSample: {
             /**
@@ -4866,6 +4981,271 @@ export interface components {
             tb_cat_id?: string;
             /** @description 实拍图的图片库主键集合；只接受图片库主键，不接受外链 URL */
             image_ids?: number[];
+        };
+        ResaleSaleCandidate: {
+            /** @description 候选订单标识；登记成交时按它关联本地订单事实 */
+            order_id: string;
+            /** @description 订单所属账号标识，用于与采购单的上架账号人工核对 */
+            cookie_id: string;
+            /** @description 订单商品标识，用于与采购单的上架商品人工核对 */
+            item_id: string;
+            /** @description 订单金额原文，可能带货币符号与千位分隔符，也可能为空串；只用于人工核对 */
+            amount: string;
+            /** @description 换算后的成交金额，元，两位小数；amount_valid 为 false 时恒为 0.00 */
+            amount_price: string;
+            /** @description 金额是否可解析；为 false 时该候选禁止登记成交 */
+            amount_valid: boolean;
+            /** @description 订单数量原文，只作展示，不参与任何算术 */
+            quantity: string;
+            /** @description 归一后的订单状态文本；原文为空串时归一为 unknown */
+            order_status: string;
+            /** @description 买家标识，只作人工核对 */
+            buyer_id: string;
+            /** @description 订单创建时间原文；平台格式未实测，因此按字符串原样返回 */
+            created_at: string;
+            /** @description 订单付款时间原文；平台格式未实测，因此按字符串原样返回 */
+            paid_at: string;
+            /** @description 该订单是否已登记过销售单；前端据此禁用而不是隐藏 */
+            already_registered: boolean;
+        };
+        ResaleSale: {
+            /**
+             * Format: int64
+             * @description 销售单主键
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description 成交对应的采购单主键
+             */
+            purchase_id: number;
+            /** @description 本地订单表中的订单标识；同一订单只能登记一条销售单 */
+            order_id: string;
+            /** @description 成交账号标识，取自订单的账号列 */
+            cookie_id: string;
+            /** @description 成交商品标识，取自订单的商品列 */
+            item_id: string;
+            /** @description 整单成交金额，元，两位小数 */
+            amount: string;
+            /** @description 订单数量原文，只作展示 */
+            quantity: string;
+            /** @description 登记时的订单状态原文（已归一） */
+            order_status: string;
+            /** @description 该销售单是否已发生卖出退货；毛利口径只统计未退货的成交 */
+            returned: boolean;
+            /**
+             * Format: int64
+             * @description 成交时间，Unix 秒
+             */
+            sold_at: number;
+            /**
+             * Format: int64
+             * @description 记录创建时间，Unix 秒
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description 最近更新时间，Unix 秒
+             */
+            updated_at: number;
+        };
+        ResaleSaleRequest: {
+            /**
+             * @description 要登记为成交的订单标识，必填且必须在本地订单表中存在
+             * @example ord-1
+             */
+            order_id: string;
+            /**
+             * Format: int64
+             * @description 成交时间，Unix 秒；0 表示由服务按当前时间写入，负数会被拒绝
+             * @example 1
+             */
+            sold_at?: number;
+        };
+        ResaleReturn: {
+            /**
+             * Format: int64
+             * @description 退货记录主键
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description 退货对应的采购单主键，也是本记录的归属键
+             */
+            purchase_id: number;
+            /**
+             * Format: int64
+             * @description 卖出退货指向的销售单主键；买入退款恒为 0
+             */
+            sale_id: number;
+            /**
+             * @description 退货类型
+             * @enum {string}
+             */
+            kind: "sell_return" | "buy_refund";
+            /**
+             * @description 责任方
+             * @enum {string}
+             */
+            responsibility: "seller" | "buyer" | "carrier" | "platform";
+            /** @description 退款金额，元，两位小数；0.00 表示未填写或全额不退 */
+            refund: string;
+            /** @description 使用者填写的实际损失，元，两位小数；系统只原样呈现，不重算也不覆盖 */
+            actual_loss: string;
+            /** @description 退货说明文本；为空串表示未填写 */
+            note: string;
+            /**
+             * Format: int64
+             * @description 退货实际发生时间，Unix 秒
+             */
+            occurred_at: number;
+            /**
+             * Format: int64
+             * @description 记录写入时间，Unix 秒
+             */
+            created_at: number;
+        };
+        ResaleReturnRequest: {
+            /**
+             * Format: int64
+             * @description 卖出退货指向的销售单主键；买入退款必须为 0，卖出退货必须大于 0
+             * @example 1
+             */
+            sale_id?: number;
+            /**
+             * @description 退货类型，只能是 sell_return 或 buy_refund
+             * @example sell_return
+             * @enum {string}
+             */
+            kind: "sell_return" | "buy_refund";
+            /**
+             * @description 责任方
+             * @example buyer
+             * @enum {string}
+             */
+            responsibility: "seller" | "buyer" | "carrier" | "platform";
+            /**
+             * @description 退款金额，元，两位小数；空串按 0 处理，负数会被拒绝
+             * @example 10.00
+             */
+            refund?: string;
+            /**
+             * @description 实际损失，元，两位小数；空串按 0 处理，负数会被拒绝
+             * @example 15.00
+             */
+            actual_loss?: string;
+            /**
+             * @description 退货说明文本，长度上限由应用层校验
+             * @example 买家收到后以成色不符要求退货
+             */
+            note?: string;
+            /**
+             * Format: int64
+             * @description 退货实际发生时间，Unix 秒；0 表示由服务按当前时间写入，负数会被拒绝
+             * @example 1
+             */
+            occurred_at?: number;
+        };
+        ResaleProfitTotals: {
+            /** @description 参与统计的未退货成交笔数；已退货的成交不计入 */
+            sale_count: number;
+            /** @description 毛利合计，元，两位小数：售价减买入价减买入运费减卖出运费；可为负 */
+            gross: string;
+            /** @description 平台服务费合计，元，两位小数，已向下取整 */
+            platform_fee: string;
+            /** @description 按售价比例折算的退货损耗预期值合计，元，两位小数，已向下取整；与 actual_loss 并列呈现、不得叠加 */
+            return_loss: string;
+            /** @description 预估净利合计，元，两位小数：毛利减平台服务费减退货损耗；可为负 */
+            estimated_net: string;
+            /** @description 已发生的实际损失合计，元，两位小数，按采购单归属 */
+            actual_loss: string;
+            /** @description 实际净利合计，元，两位小数：毛利减平台服务费减实际损失；可为负 */
+            actual_net: string;
+        };
+        ResaleProfitCategoryRow: {
+            /** @description 采购单类目文本；采购单读不到时为空串 */
+            category: string;
+            totals: components["schemas"]["ResaleProfitTotals"];
+        };
+        ResaleProfitPurchaseRow: {
+            /**
+             * Format: int64
+             * @description 采购单主键
+             */
+            purchase_id: number;
+            /** @description 采购单标题；采购单读不到时为「未知批次」，其成交仍然计入，不得丢弃 */
+            title: string;
+            /** @description 采购单类目文本；采购单读不到时为空串 */
+            category: string;
+            /** @description 买入成本是否可读；为 false 时成本按 0 计入，毛利偏高，只用于提示 */
+            cost_known: boolean;
+            totals: components["schemas"]["ResaleProfitTotals"];
+        };
+        ResaleProfitMonthRow: {
+            /** @description 成交月份，格式为 YYYY-MM（UTC） */
+            month: string;
+            /** @description 该月的未退货成交笔数 */
+            sale_count: number;
+            /** @description 该月的毛利合计，元，两位小数；可为负 */
+            gross: string;
+            /** @description 该月的平台服务费合计，元，两位小数 */
+            platform_fee: string;
+            /** @description 该月的退货损耗预期值合计，元，两位小数 */
+            return_loss: string;
+            /** @description 该月的预估净利合计，元，两位小数；可为负 */
+            estimated_net: string;
+        };
+        ResaleProfitSummary: {
+            totals: components["schemas"]["ResaleProfitTotals"];
+            /** @description 按类目聚合的行，按实际净利降序；无成交时为空数组 */
+            by_category: components["schemas"]["ResaleProfitCategoryRow"][];
+            /** @description 按批次聚合的行，按实际净利降序；无成交时为空数组 */
+            by_purchase: components["schemas"]["ResaleProfitPurchaseRow"][];
+            /** @description 按成交月份聚合的行，按月份倒序；无成交时为空数组 */
+            by_month: components["schemas"]["ResaleProfitMonthRow"][];
+            /** @description 明细读取可能已被硬上限截断；为 true 时看板不得被当作完整数据 */
+            truncated: boolean;
+            /** @description 可直接展示的中文警示；无警示时为空数组 */
+            warnings: string[];
+        };
+        ResalePressureAdvice: {
+            /** @description 已压货天数，从上架时间算起 */
+            pressure_days: number;
+            /** @description 使用者设定的压货天数阈值 */
+            threshold_days: number;
+            /** @description 超出阈值的天数，恒为正 */
+            over_days: number;
+            /** @description 预期售价，元，两位小数；0.00 表示尚未校准，此时建议价与下探幅度都是 0.00 */
+            expected_price: string;
+            /** @description 冻结底价，元，两位小数；建议价不得跌破它 */
+            floor_price: string;
+            /** @description 建议售价，元，两位小数；预期售价未校准时为 0.00 */
+            suggested_price: string;
+            /** @description 实际建议下探幅度，元，两位小数，不小于 0；预期售价未校准时为 0.00 */
+            actual_drop: string;
+            /** @description 可直接展示的中文说明 */
+            reason: string;
+        };
+        ResalePressure: {
+            /**
+             * Format: int64
+             * @description 采购单主键
+             */
+            purchase_id: number;
+            /** @description 采购单标题 */
+            title: string;
+            /** @description 采购单类目文本 */
+            category: string;
+            /** @description 上架账号标识 */
+            listed_cookie_id: string;
+            /** @description 上架后的平台商品标识 */
+            listed_item_id: string;
+            /**
+             * Format: int64
+             * @description 上架时间，Unix 秒，恒为正
+             */
+            listed_at: number;
+            advice: components["schemas"]["ResalePressureAdvice"];
         };
         ErrorResponse: {
             code: string;
@@ -13436,6 +13816,396 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResalePurchasesBypurchase_idSaleCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleSaleCandidate"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchasesBypurchase_idSales: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleSaleRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleSale"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleSales: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleSale"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleProfitsSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleProfitSummary"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResalePressures: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResalePressure"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResalePurchasesBypurchase_idReturns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleReturn"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchasesBypurchase_idReturns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleReturnRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleReturn"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

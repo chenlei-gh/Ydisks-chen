@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   addResaleCandidate,
   addResaleInspection,
+  addResaleReturn,
   createResaleDraft,
   createResalePurchase,
   deleteResaleCandidate,
@@ -13,12 +14,18 @@ import {
   listResaleCandidates,
   listResaleDrafts,
   listResaleInspections,
+  listResalePressures,
   listResalePurchases,
+  listResaleReturns,
+  listResaleSaleCandidates,
+  listResaleSales,
   publishResaleDraft,
   recommendDraftCategory,
+  registerResaleSale,
   saveResaleCostSettings,
   screenResaleCandidate,
   searchResaleMarket,
+  summarizeResaleProfits,
   updateResaleCandidateDecision,
   updateResaleDraft,
   updateResalePurchase,
@@ -35,9 +42,16 @@ import type {
   ResaleInspection,
   ResaleInspectionDraft,
   ResaleMarketSearchResult,
+  ResalePressure,
+  ResaleProfitSummary,
   ResalePurchase,
   ResalePurchaseDraft,
   ResalePurchaseStatus,
+  ResaleReturn,
+  ResaleReturnDraft,
+  ResaleSale,
+  ResaleSaleCandidate,
+  ResaleSaleDraft,
   ResaleScreeningResult,
 } from './types';
 
@@ -1075,4 +1089,414 @@ export const useResaleDrafts = (): ResaleDraftsHookResult => {
     loading, loadingOptions, saving, recommending, error,
     loadDrafts, loadOptions, checkGate, createDraft, updateDraft, removeDraft, publishDraft, recommendCategory,
   };
+};
+
+// ResaleSalesHookResult 描述成交登记页面需要的采购单选择、候选订单、销售单、退货记录与竞态状态。
+export type ResaleSalesHookResult = {
+  /** purchases 是当前用户的采购台账，仅用于选择要登记成交的采购单；该读取不发起任何平台请求。 */
+  purchases: ResalePurchase[];
+  /** purchaseId 是使用者选定的采购单主键；null 表示尚未选择。 */
+  purchaseId: number | null;
+  /** candidates 是选定采购单可登记为成交的候选订单；金额不可解析或已登记的候选仍然列出，由页面禁用而不是隐藏。 */
+  candidates: ResaleSaleCandidate[];
+  /** sales 是当前用户的全部销售单，按成交时间倒序。 */
+  sales: ResaleSale[];
+  /** returns 是选定采购单名下的全部退货对账记录。 */
+  returns: ResaleReturn[];
+  /** loading 表示采购台账、候选、销售单或退货读取是否正在等待。 */
+  loading: boolean;
+  /** saving 表示登记成交或登记退货请求是否正在等待。 */
+  saving: boolean;
+  /** error 是最近一次真实请求的用户可见错误。 */
+  error: string;
+  /** loadPurchases 取消旧读取请求并加载最新采购台账。 */
+  loadPurchases: () => Promise<void>;
+  /** changePurchaseId 切换采购单并重新读取其候选订单与退货记录；null 表示清空选择并清空两个列表。 */
+  changePurchaseId: (id: number | null) => Promise<void>;
+  /** loadCandidates 取消旧读取请求并加载选定采购单的候选订单；未选择采购单时只清空列表而不发起请求。 */
+  loadCandidates: () => Promise<void>;
+  /** loadSales 取消旧读取请求并加载当前用户的全部销售单。 */
+  loadSales: () => Promise<void>;
+  /** registerSale 为选定采购单登记一条销售单并刷新候选与销售单；未选择采购单时拒绝提交并抛出可读错误。 */
+  registerSale: (draft: ResaleSaleDraft) => Promise<void>;
+  /** addReturn 为选定采购单追加一条退货对账记录并刷新退货与销售单；未选择采购单时拒绝提交并抛出可读错误。 */
+  addReturn: (draft: ResaleReturnDraft) => Promise<void>;
+};
+
+// useResaleSales 集中管理成交登记与退货对账请求的取消、最新代次与变更后唯一刷新；全部端点只读本地数据，不发起任何平台请求。
+export const useResaleSales = (): ResaleSalesHookResult => {
+  // purchases 保存用于选择登记对象的采购台账。
+  const [purchases, setPurchases] = useState<ResalePurchase[]>([]);
+  // purchaseId 保存使用者选定的采购单主键；null 表示尚未选择。
+  const [purchaseId, setPurchaseId] = useState<number | null>(null);
+  // candidates 保存选定采购单可登记为成交的候选订单。
+  const [candidates, setCandidates] = useState<ResaleSaleCandidate[]>([]);
+  // sales 保存当前用户的全部销售单，按成交时间倒序。
+  const [sales, setSales] = useState<ResaleSale[]>([]);
+  // returns 保存选定采购单名下的退货对账记录。
+  const [returns, setReturns] = useState<ResaleReturn[]>([]);
+  // loading 表示采购台账、候选、销售单或退货读取正在进行。
+  const [loading, setLoading] = useState(true);
+  // saving 表示登记成交或登记退货请求正在进行，防止重复提交。
+  const [saving, setSaving] = useState(false);
+  // error 保存最近一次真实请求失败的用户可见错误。
+  const [error, setError] = useState('');
+  // purchasesControllerRef 保存当前采购台账读取控制器，重新读取时先取消旧请求。
+  const purchasesControllerRef = useRef<AbortController | null>(null);
+  // candidatesControllerRef 保存当前候选订单读取控制器，开始新读取时先取消旧请求。
+  const candidatesControllerRef = useRef<AbortController | null>(null);
+  // salesControllerRef 保存当前销售单列表请求控制器，开始新读取时先取消旧请求。
+  const salesControllerRef = useRef<AbortController | null>(null);
+  // returnsControllerRef 保存当前退货记录读取控制器，开始新读取时先取消旧请求。
+  const returnsControllerRef = useRef<AbortController | null>(null);
+  // actionControllerRef 保存当前变更请求控制器，卸载时统一取消。
+  const actionControllerRef = useRef<AbortController | null>(null);
+  // purchasesGenerationRef 标记采购台账读取的最新代次，旧响应不能覆盖最新台账。
+  const purchasesGenerationRef = useRef(0);
+  // candidatesGenerationRef 标记候选订单读取的最新代次，切换采购单后旧响应不能覆盖新选择。
+  const candidatesGenerationRef = useRef(0);
+  // salesGenerationRef 标记销售单列表读取的最新代次。
+  const salesGenerationRef = useRef(0);
+  // returnsGenerationRef 标记退货记录读取的最新代次，切换采购单后旧响应不能覆盖新选择。
+  const returnsGenerationRef = useRef(0);
+  // mountedRef 防止卸载后的异步回调修改 React 状态。
+  const mountedRef = useRef(true);
+  // purchaseIdRef 保存最新选定的采购单主键，使读取与变更回调无需依赖状态即可读取当前值。
+  const purchaseIdRef = useRef<number | null>(null);
+  // actionInFlightRef 记录变更请求是否正在进行；守卫不依赖渲染时机，同一事件循环内的连击也能被拦截。
+  const actionInFlightRef = useRef(false);
+
+  // loadPurchases 取消旧读取请求并只允许最新代次写入采购台账。
+  const loadPurchases = useCallback(/* loadPurchasesCallback 只允许最新读取请求写入采购台账。 */ async (): Promise<void> => {
+    // generation 保存本次台账读取的最新代次。
+    const generation = ++purchasesGenerationRef.current;
+    purchasesControllerRef.current?.abort();
+    // controller 控制本次台账读取请求的取消生命周期。
+    const controller = new AbortController();
+    purchasesControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // result 保存本次读取返回的采购台账；空串状态表示读取全部状态。
+      const result = await listResalePurchases('', { signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === purchasesGenerationRef.current) setPurchases(result);
+    } catch (/* purchasesError 是本次采购台账读取失败原因。 */ purchasesError) {
+      if (!isAbortError(purchasesError) && mountedRef.current && generation === purchasesGenerationRef.current) {
+        setError((purchasesError as Error).message);
+        throw purchasesError;
+      }
+    } finally {
+      if (mountedRef.current && generation === purchasesGenerationRef.current) setLoading(false);
+    }
+  }, []);
+
+  // loadSales 取消旧读取请求并只允许最新代次写入销售单列表。
+  const loadSales = useCallback(/* loadSalesCallback 只允许最新读取请求写入销售单列表。 */ async (): Promise<void> => {
+    // generation 保存本次销售单读取的最新代次。
+    const generation = ++salesGenerationRef.current;
+    salesControllerRef.current?.abort();
+    // controller 控制本次销售单读取请求的取消生命周期。
+    const controller = new AbortController();
+    salesControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // result 保存本次读取返回的销售单列表。
+      const result = await listResaleSales({ signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === salesGenerationRef.current) setSales(result);
+    } catch (/* salesError 是本次销售单列表读取失败原因。 */ salesError) {
+      if (!isAbortError(salesError) && mountedRef.current && generation === salesGenerationRef.current) {
+        setError((salesError as Error).message);
+        throw salesError;
+      }
+    } finally {
+      if (mountedRef.current && generation === salesGenerationRef.current) setLoading(false);
+    }
+  }, []);
+
+  // loadCandidates 取消旧读取请求并只允许最新代次写入候选订单；未选择采购单时只清空列表而不发起请求。
+  const loadCandidates = useCallback(/* loadCandidatesCallback 只允许最新读取请求写入候选订单。 */ async (): Promise<void> => {
+    // generation 保存本次候选读取的最新代次。
+    const generation = ++candidatesGenerationRef.current;
+    candidatesControllerRef.current?.abort();
+    // currentPurchaseId 是发起请求时选定的采购单主键；在飞期间切换选择由代次保护丢弃旧响应。
+    const currentPurchaseId = purchaseIdRef.current;
+    if (currentPurchaseId === null) {
+      if (mountedRef.current) {
+        setCandidates([]);
+        setLoading(false);
+      }
+      return;
+    }
+    // controller 控制本次候选读取请求的取消生命周期。
+    const controller = new AbortController();
+    candidatesControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // result 保存本次读取返回的候选订单。
+      const result = await listResaleSaleCandidates(currentPurchaseId, { signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === candidatesGenerationRef.current) setCandidates(result);
+    } catch (/* candidatesError 是本次候选订单读取失败原因。 */ candidatesError) {
+      if (!isAbortError(candidatesError) && mountedRef.current && generation === candidatesGenerationRef.current) {
+        setError((candidatesError as Error).message);
+        throw candidatesError;
+      }
+    } finally {
+      if (mountedRef.current && generation === candidatesGenerationRef.current) setLoading(false);
+    }
+  }, []);
+
+  // loadReturns 取消旧读取请求并只允许最新代次写入退货记录；未选择采购单时只清空列表而不发起请求。
+  const loadReturns = useCallback(/* loadReturnsCallback 只允许最新读取请求写入退货记录。 */ async (): Promise<void> => {
+    // generation 保存本次退货读取的最新代次。
+    const generation = ++returnsGenerationRef.current;
+    returnsControllerRef.current?.abort();
+    // currentPurchaseId 是发起请求时选定的采购单主键；在飞期间切换选择由代次保护丢弃旧响应。
+    const currentPurchaseId = purchaseIdRef.current;
+    if (currentPurchaseId === null) {
+      if (mountedRef.current) {
+        setReturns([]);
+        setLoading(false);
+      }
+      return;
+    }
+    // controller 控制本次退货读取请求的取消生命周期。
+    const controller = new AbortController();
+    returnsControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // result 保存本次读取返回的退货记录。
+      const result = await listResaleReturns(currentPurchaseId, { signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === returnsGenerationRef.current) setReturns(result);
+    } catch (/* returnsError 是本次退货记录读取失败原因。 */ returnsError) {
+      if (!isAbortError(returnsError) && mountedRef.current && generation === returnsGenerationRef.current) {
+        setError((returnsError as Error).message);
+        throw returnsError;
+      }
+    } finally {
+      if (mountedRef.current && generation === returnsGenerationRef.current) setLoading(false);
+    }
+  }, []);
+
+  // changePurchaseId 记录新选定的采购单并触发一次受代次保护的候选与退货读取；两个读取互不依赖，因此同时发起。
+  const changePurchaseId = useCallback(/* changePurchaseIdCallback 记录选择并触发一次候选与退货刷新。 */ async (id: number | null): Promise<void> => {
+    purchaseIdRef.current = id;
+    setPurchaseId(id);
+    // results 保存两个并行读取的成败；任一失败都由各自的回调抛出，这里只关心是否全部成功。
+    const results = await Promise.allSettled([loadCandidates(), loadReturns()]);
+    // rejected 是本次并行读取中失败的那些原因；取消造成的失败不算真实错误。
+    const rejected = results.filter(/* result 是单个读取的成败结果。 */ result => result.status === 'rejected').map(/* result 是已确认为失败的单个读取结果。 */ result => (result as PromiseRejectedResult).reason);
+    // failure 是第一个非取消的真实失败原因；全部成功或全部为取消时保持 undefined。
+    const failure = rejected.find(/* reason 是单个读取失败原因。 */ reason => !isAbortError(reason));
+    if (failure !== undefined) throw failure;
+  }, [loadCandidates, loadReturns]);
+
+  // runSaleAction 串行化一次变更并在成功后刷新受影响的三份本地列表；刷新失败保留变更成功语义并给出可读提示。
+  const runSaleAction = useCallback(/* runSaleActionCallback 执行一次变更并在成功后刷新候选、退货与销售单。 */ async (
+    action: /* action 是本次要执行的变更请求。 */ (signal: AbortSignal) => Promise<void>,
+    failureLabel: /* failureLabel 是变更成功后刷新失败时使用的可读前缀。 */ string,
+  ): Promise<void> => {
+    if (actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+    setSaving(true);
+    setError('');
+    candidatesControllerRef.current?.abort();
+    returnsControllerRef.current?.abort();
+    salesControllerRef.current?.abort();
+    actionControllerRef.current?.abort();
+    // controller 控制本次变更请求的取消生命周期。
+    const controller = new AbortController();
+    actionControllerRef.current = controller;
+    ++candidatesGenerationRef.current;
+    ++returnsGenerationRef.current;
+    ++salesGenerationRef.current;
+    try {
+      try {
+        await action(controller.signal);
+      } catch (/* actionError 是本次变更失败原因。 */ actionError) {
+        if (!isAbortError(actionError) && mountedRef.current) {
+          setError((actionError as Error).message);
+          throw actionError;
+        }
+        return;
+      }
+      if (!controller.signal.aborted && mountedRef.current) {
+        try {
+          // refreshResults 保存三份并行刷新的成败；任一真实失败都只提示而不撤销已完成的变更。
+          const refreshResults = await Promise.allSettled([loadCandidates(), loadReturns(), loadSales()]);
+          // refreshFailure 是第一个非取消的刷新失败原因；全部成功时保持 undefined。
+          const refreshFailure = refreshResults
+            .filter(/* result 是单个刷新读取的成败结果。 */ result => result.status === 'rejected')
+            .map(/* result 是已确认为失败的单个刷新结果。 */ result => (result as PromiseRejectedResult).reason)
+            .find(/* reason 是单个刷新失败原因。 */ reason => !isAbortError(reason));
+          if (refreshFailure !== undefined && mountedRef.current) setError(`${failureLabel}，但列表刷新失败：${(refreshFailure as Error).message}`);
+        } catch (/* refreshError 是变更成功后刷新阶段意外抛出失败原因。 */ refreshError) {
+          if (!isAbortError(refreshError) && mountedRef.current) setError(`${failureLabel}，但列表刷新失败：${(refreshError as Error).message}`);
+        }
+      }
+    } finally {
+      actionInFlightRef.current = false;
+      if (mountedRef.current) setSaving(false);
+    }
+  }, [loadCandidates, loadReturns, loadSales]);
+
+  // registerSale 为选定采购单登记一条销售单并刷新候选、退货与销售单；未选择采购单时拒绝提交。
+  const registerSale = useCallback(/* registerSaleCallback 登记销售单并刷新受影响列表。 */ async (draft: ResaleSaleDraft): Promise<void> => {
+    // currentPurchaseId 是发起登记时选定的采购单主键；没有选择时不允许凭空写一条销售单。
+    const currentPurchaseId = purchaseIdRef.current;
+    if (currentPurchaseId === null) {
+      if (mountedRef.current) setError('请先选择要登记成交的采购单');
+      throw new Error('请先选择要登记成交的采购单');
+    }
+    await runSaleAction(/* saleAction 按采购单主键提交销售单登记请求。 */ async signal => {
+      await registerResaleSale(currentPurchaseId, draft, { signal });
+    }, '销售单已登记');
+  }, [runSaleAction]);
+
+  // addReturn 为选定采购单追加一条退货对账记录并刷新候选、退货与销售单；未选择采购单时拒绝提交。
+  const addReturn = useCallback(/* addReturnCallback 追加退货记录并刷新受影响列表。 */ async (draft: ResaleReturnDraft): Promise<void> => {
+    // currentPurchaseId 是发起退货登记时选定的采购单主键；没有选择时不允许凭空写一条退货记录。
+    const currentPurchaseId = purchaseIdRef.current;
+    if (currentPurchaseId === null) {
+      if (mountedRef.current) setError('请先选择要登记退货的采购单');
+      throw new Error('请先选择要登记退货的采购单');
+    }
+    await runSaleAction(/* returnAction 按采购单主键提交退货登记请求。 */ async signal => {
+      await addResaleReturn(currentPurchaseId, draft, { signal });
+    }, '退货记录已登记');
+  }, [runSaleAction]);
+
+  useEffect(/* 当前副作用管理组件挂载状态，并在卸载时取消请求和推进代次。 */ () => {
+    // mountedRef 在 effect 重新建立时恢复为可写状态，兼容 React StrictMode 的开发期模拟重挂载。
+    mountedRef.current = true;
+    return /* 当前清理函数释放所有请求控制器并推进代次。 */ () => {
+      mountedRef.current = false;
+      ++purchasesGenerationRef.current;
+      ++candidatesGenerationRef.current;
+      ++salesGenerationRef.current;
+      ++returnsGenerationRef.current;
+      purchasesControllerRef.current?.abort();
+      candidatesControllerRef.current?.abort();
+      salesControllerRef.current?.abort();
+      returnsControllerRef.current?.abort();
+      actionControllerRef.current?.abort();
+    };
+  }, []);
+
+  return { purchases, purchaseId, candidates, sales, returns, loading, saving, error, loadPurchases, changePurchaseId, loadCandidates, loadSales, registerSale, addReturn };
+};
+
+// ResaleProfitsHookResult 描述毛利看板页面需要的汇总、压货提醒与竞态状态。
+export type ResaleProfitsHookResult = {
+  /** summary 是最近一次成功读取的毛利看板；尚未读取成功时为 null。 */
+  summary: ResaleProfitSummary | null;
+  /** pressures 是已上架未售且超过压货阈值的采购单与降价建议；阈值为 0 时恒为空列表。 */
+  pressures: ResalePressure[];
+  /** loading 表示毛利看板或压货提醒读取是否正在等待。 */
+  loading: boolean;
+  /** error 是最近一次真实请求的用户可见错误。 */
+  error: string;
+  /** loadProfits 取消旧读取请求并加载最新毛利看板。 */
+  loadProfits: () => Promise<void>;
+  /** loadPressures 取消旧读取请求并加载最新压货提醒。 */
+  loadPressures: () => Promise<void>;
+};
+
+// useResaleProfits 集中管理毛利看板与压货提醒读取的取消与最新代次；两个读取互不依赖，因此由页面并行发起。
+// 压货提醒只提示，本 Hook 不提供任何改价入口。
+export const useResaleProfits = (): ResaleProfitsHookResult => {
+  // summary 保存当前唯一有效请求返回的毛利看板。
+  const [summary, setSummary] = useState<ResaleProfitSummary | null>(null);
+  // pressures 保存当前唯一有效请求返回的压货提醒。
+  const [pressures, setPressures] = useState<ResalePressure[]>([]);
+  // loading 表示毛利看板或压货提醒读取正在进行。
+  const [loading, setLoading] = useState(true);
+  // error 保存最近一次真实请求失败的用户可见错误。
+  const [error, setError] = useState('');
+  // summaryControllerRef 保存当前毛利看板读取控制器，重新读取时先取消旧请求。
+  const summaryControllerRef = useRef<AbortController | null>(null);
+  // pressuresControllerRef 保存当前压货提醒读取控制器，重新读取时先取消旧请求。
+  const pressuresControllerRef = useRef<AbortController | null>(null);
+  // summaryGenerationRef 标记毛利看板读取的最新代次，旧响应不能覆盖最新看板。
+  const summaryGenerationRef = useRef(0);
+  // pressuresGenerationRef 标记压货提醒读取的最新代次，旧响应不能覆盖最新提醒。
+  const pressuresGenerationRef = useRef(0);
+  // mountedRef 防止卸载后的异步回调修改 React 状态。
+  const mountedRef = useRef(true);
+
+  // loadProfits 取消旧读取请求并只允许最新代次写入毛利看板。
+  const loadProfits = useCallback(/* loadProfitsCallback 只允许最新读取请求写入毛利看板。 */ async (): Promise<void> => {
+    // generation 保存本次毛利看板读取的最新代次。
+    const generation = ++summaryGenerationRef.current;
+    summaryControllerRef.current?.abort();
+    // controller 控制本次毛利看板读取请求的取消生命周期。
+    const controller = new AbortController();
+    summaryControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // result 保存本次读取返回的毛利看板。
+      const result = await summarizeResaleProfits({ signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === summaryGenerationRef.current) setSummary(result);
+    } catch (/* summaryError 是本次毛利看板读取失败原因。 */ summaryError) {
+      if (!isAbortError(summaryError) && mountedRef.current && generation === summaryGenerationRef.current) {
+        setError((summaryError as Error).message);
+        throw summaryError;
+      }
+    } finally {
+      if (mountedRef.current && generation === summaryGenerationRef.current) setLoading(false);
+    }
+  }, []);
+
+  // loadPressures 取消旧读取请求并只允许最新代次写入压货提醒。
+  const loadPressures = useCallback(/* loadPressuresCallback 只允许最新读取请求写入压货提醒。 */ async (): Promise<void> => {
+    // generation 保存本次压货提醒读取的最新代次。
+    const generation = ++pressuresGenerationRef.current;
+    pressuresControllerRef.current?.abort();
+    // controller 控制本次压货提醒读取请求的取消生命周期。
+    const controller = new AbortController();
+    pressuresControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // result 保存本次读取返回的压货提醒。
+      const result = await listResalePressures({ signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === pressuresGenerationRef.current) setPressures(result);
+    } catch (/* pressuresError 是本次压货提醒读取失败原因。 */ pressuresError) {
+      if (!isAbortError(pressuresError) && mountedRef.current && generation === pressuresGenerationRef.current) {
+        setError((pressuresError as Error).message);
+        throw pressuresError;
+      }
+    } finally {
+      if (mountedRef.current && generation === pressuresGenerationRef.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(/* 当前副作用管理组件挂载状态，并在卸载时取消请求和推进代次。 */ () => {
+    // mountedRef 在 effect 重新建立时恢复为可写状态，兼容 React StrictMode 的开发期模拟重挂载。
+    mountedRef.current = true;
+    return /* 当前清理函数释放所有请求控制器并推进代次。 */ () => {
+      mountedRef.current = false;
+      ++summaryGenerationRef.current;
+      ++pressuresGenerationRef.current;
+      summaryControllerRef.current?.abort();
+      pressuresControllerRef.current?.abort();
+    };
+  }, []);
+
+  return { summary, pressures, loading, error, loadProfits, loadPressures };
 };

@@ -40,6 +40,8 @@ export interface ResalePurchase {
   listedItemId: string;
   /** boughtAt 是买入时间（Unix 秒），0 表示未填写。 */
   boughtAt: number;
+  /** listedAt 是实际成功上架时间（Unix 秒）；0 表示未上架或迁移前上架的历史行，调用方不能通过请求指定。 */
+  listedAt: number;
   /** createdAt 是记录创建时间（Unix 秒）。 */
   createdAt: number;
   /** updatedAt 是最近更新时间（Unix 秒）。 */
@@ -90,6 +92,8 @@ export interface ResaleCostSettings {
   defaultSellShipping: string;
   /** defaultTargetProfit 是默认目标毛利，单位为元。 */
   defaultTargetProfit: string;
+  /** pressureDays 是压货天数阈值，超过则给出降价建议；0 表示不提醒。 */
+  pressureDays: number;
   /** updatedAt 是最近更新时间（Unix 秒）；从未保存过时为 0。 */
   updatedAt: number;
 }
@@ -104,6 +108,8 @@ export interface ResaleCostSettingsDraft {
   defaultSellShipping: string;
   /** defaultTargetProfit 是默认目标毛利，单位为元。 */
   defaultTargetProfit: string;
+  /** pressureDays 是压货天数阈值，单位为天；0 表示关闭压货提醒。 */
+  pressureDays: number;
 }
 
 /** RESALE_STATUS_LABELS 保存状态到中文标签的固定映射，供列表与筛选共用。 */
@@ -144,6 +150,7 @@ export const emptyResaleCostSettingsDraft = (): ResaleCostSettingsDraft => ({
   returnLossBps: 0,
   defaultSellShipping: '0.00',
   defaultTargetProfit: '0.00',
+  pressureDays: 0,
 });
 
 /** ResaleMarketSample 是行情样本页面使用的服务端模型；金额保留服务端元字符串，卖家标识与详情链接只供人工核对。 */
@@ -600,4 +607,280 @@ export const emptyResaleDraftDraft = (): ResaleDraftDraft => ({
   channelCatId: '',
   tbCatId: '',
   imageIds: [],
+});
+
+/**
+ * ResaleSaleCandidate 是可登记成交候选页面使用的服务端模型。
+ * 候选来自本地订单表，金额原文只供人工核对；amountValid 为 false 时该候选禁止登记成交。
+ */
+export interface ResaleSaleCandidate {
+  /** orderId 是候选订单标识；登记成交时按它关联本地订单事实。 */
+  orderId: string;
+  /** cookieId 是订单所属账号标识，用于与采购单的上架账号人工核对。 */
+  cookieId: string;
+  /** itemId 是订单商品标识，用于与采购单的上架商品人工核对。 */
+  itemId: string;
+  /** amount 是订单金额原文，可能带货币符号与千位分隔符，也可能为空串；只用于人工核对。 */
+  amount: string;
+  /** amountPrice 是换算后的成交金额，单位为元；amountValid 为 false 时恒为 "0.00"，不得当成免费成交。 */
+  amountPrice: string;
+  /** amountValid 表示金额是否可解析；为 false 时该候选必须禁用登记而不是隐藏。 */
+  amountValid: boolean;
+  /** quantity 是订单数量原文，只作展示，不参与任何算术。 */
+  quantity: string;
+  /** orderStatus 是归一后的订单状态文本；原文为空串时归一为 unknown。 */
+  orderStatus: string;
+  /** buyerId 是买家标识，只作人工核对。 */
+  buyerId: string;
+  /** createdAt 是订单创建时间原文；平台格式未实测，因此按字符串原样保留，页面不做时间换算。 */
+  createdAt: string;
+  /** paidAt 是订单付款时间原文；平台格式未实测，因此按字符串原样保留，页面不做时间换算。 */
+  paidAt: string;
+  /** alreadyRegistered 表示该订单是否已登记过销售单；页面据此禁用而不是隐藏。 */
+  alreadyRegistered: boolean;
+}
+
+/** ResaleSale 是销售单页面使用的服务端模型；金额保留服务端给出的元字符串，页面不重算。 */
+export interface ResaleSale {
+  /** id 是销售单主键。 */
+  id: number;
+  /** purchaseId 是成交对应的采购单主键。 */
+  purchaseId: number;
+  /** orderId 是本地订单表中的订单标识；同一订单只能登记一条销售单。 */
+  orderId: string;
+  /** cookieId 是成交账号标识，取自订单的账号列。 */
+  cookieId: string;
+  /** itemId 是成交商品标识，取自订单的商品列。 */
+  itemId: string;
+  /** amount 是整单成交金额，单位为元。 */
+  amount: string;
+  /** quantity 是订单数量原文，只作展示。 */
+  quantity: string;
+  /** orderStatus 是登记时的订单状态原文（已归一）。 */
+  orderStatus: string;
+  /** returned 表示该销售单是否已发生卖出退货；毛利口径只统计未退货的成交。 */
+  returned: boolean;
+  /** soldAt 是成交时间（Unix 秒）。 */
+  soldAt: number;
+  /** createdAt 是记录创建时间（Unix 秒）。 */
+  createdAt: number;
+  /** updatedAt 是最近更新时间（Unix 秒）。 */
+  updatedAt: number;
+}
+
+/** ResaleSaleDraft 是销售单登记提交的草稿；只有订单标识与成交时间可写，其余字段都是服务端事实。 */
+export interface ResaleSaleDraft {
+  /** orderId 是要登记为成交的订单标识，必填且必须在本地订单表中存在。 */
+  orderId: string;
+  /** soldAt 是成交时间（Unix 秒）；0 表示由服务端按当前时间写入，负数会被拒绝。 */
+  soldAt: number;
+}
+
+/** ResaleReturnKind 是退货类型；卖出退货必须指向一条销售单，买入退款不得指定销售单。 */
+export type ResaleReturnKind = 'sell_return' | 'buy_refund';
+
+/** ResaleReturnResponsibility 是退货责任方，只用于售后归因，不参与任何金额重算。 */
+export type ResaleReturnResponsibility = 'seller' | 'buyer' | 'carrier' | 'platform';
+
+/** ResaleReturn 是退货对账页面使用的服务端模型；实际损失由使用者填写，系统只原样呈现，不重算也不覆盖。 */
+export interface ResaleReturn {
+  /** id 是退货记录主键。 */
+  id: number;
+  /** purchaseId 是退货对应的采购单主键，也是本记录的归属键。 */
+  purchaseId: number;
+  /** saleId 是卖出退货指向的销售单主键；买入退款恒为 0。 */
+  saleId: number;
+  /** kind 是退货类型。 */
+  kind: ResaleReturnKind;
+  /** responsibility 是责任方。 */
+  responsibility: ResaleReturnResponsibility;
+  /** refund 是退款金额，单位为元；"0.00" 表示未填写或全额不退。 */
+  refund: string;
+  /** actualLoss 是使用者填写的实际损失，单位为元；系统只原样呈现，不与退货损耗叠加。 */
+  actualLoss: string;
+  /** note 是退货说明文本；为空串表示未填写。 */
+  note: string;
+  /** occurredAt 是退货实际发生时间（Unix 秒）。 */
+  occurredAt: number;
+  /** createdAt 是记录写入时间（Unix 秒）。 */
+  createdAt: number;
+}
+
+/** ResaleReturnDraft 是退货登记提交的草稿；类型与责任方为空串表示尚未选择，转换请求时直接抛出，绝不静默取默认值。 */
+export interface ResaleReturnDraft {
+  /** saleId 是卖出退货指向的销售单主键；买入退款必须保持 0，卖出退货必须大于 0。 */
+  saleId: number;
+  /** kind 是退货类型；空串表示尚未选择。 */
+  kind: ResaleReturnKind | '';
+  /** responsibility 是责任方；空串表示尚未选择。 */
+  responsibility: ResaleReturnResponsibility | '';
+  /** refund 是退款金额，单位为元；空串按 0 处理，负数会被服务端拒绝。 */
+  refund: string;
+  /** actualLoss 是实际损失，单位为元；空串按 0 处理，负数会被服务端拒绝。 */
+  actualLoss: string;
+  /** note 是退货说明文本；空串表示未填写。 */
+  note: string;
+  /** occurredAt 是退货实际发生时间（Unix 秒）；0 表示由服务端按当前时间写入。 */
+  occurredAt: number;
+}
+
+/** RESALE_RETURN_KIND_LABELS 保存退货类型到中文标签的固定映射。 */
+export const RESALE_RETURN_KIND_LABELS: Readonly<Record<ResaleReturnKind, string>> = {
+  sell_return: '卖出退货',
+  buy_refund: '买入退款',
+};
+
+/** RESALE_RETURN_KIND_OPTIONS 保存退货类型选择器使用的可选顺序；不提供空串选项，避免出现「未选择即卖出退货」。 */
+export const RESALE_RETURN_KIND_OPTIONS: readonly ResaleReturnKind[] = ['sell_return', 'buy_refund'];
+
+/** RESALE_RETURN_RESPONSIBILITY_LABELS 保存责任方到中文标签的固定映射。 */
+export const RESALE_RETURN_RESPONSIBILITY_LABELS: Readonly<Record<ResaleReturnResponsibility, string>> = {
+  seller: '卖家',
+  buyer: '买家',
+  carrier: '承运方',
+  platform: '平台',
+};
+
+/** RESALE_RETURN_RESPONSIBILITY_OPTIONS 保存责任方选择器使用的可选顺序；不提供空串选项，避免出现「未选择即某一方」。 */
+export const RESALE_RETURN_RESPONSIBILITY_OPTIONS: readonly ResaleReturnResponsibility[] = ['seller', 'buyer', 'carrier', 'platform'];
+
+/**
+ * RESALE_ORDER_STATUS_LABELS 保存归一后订单状态到中文标签的固定映射。
+ * 键名与后端归一结果一致；未知取值由调用方回落到原始标识，避免出现空白标签。
+ */
+export const RESALE_ORDER_STATUS_LABELS: Readonly<Record<string, string>> = {
+  pending_ship: '待发货',
+  shipped: '已发货',
+  completed: '已完成',
+  refunding: '退款中',
+  processing: '处理中',
+  cancelled: '已取消',
+  unknown: '状态未知',
+};
+
+/** ResaleProfitTotals 是毛利汇总行使用的金额集合；六个金额单位都是元且可为负，页面必须按带符号金额展示。 */
+export interface ResaleProfitTotals {
+  /** saleCount 是参与统计的未退货成交笔数；已退货的成交不计入。 */
+  saleCount: number;
+  /** gross 是毛利合计，单位为元：售价减买入价减买入运费减卖出运费；可为负。 */
+  gross: string;
+  /** platformFee 是平台服务费合计，单位为元。 */
+  platformFee: string;
+  /** returnLoss 是按售价比例折算的退货损耗预期值合计，单位为元；与 actualLoss 并列呈现、不得叠加。 */
+  returnLoss: string;
+  /** estimatedNet 是预估净利合计，单位为元：毛利减平台服务费减退货损耗；可为负。 */
+  estimatedNet: string;
+  /** actualLoss 是已发生的实际损失合计，单位为元，按采购单归属。 */
+  actualLoss: string;
+  /** actualNet 是实际净利合计，单位为元：毛利减平台服务费减实际损失；可为负。 */
+  actualNet: string;
+}
+
+/** ResaleProfitCategoryRow 是按类目聚合的毛利行；类目读不到时为空串。 */
+export interface ResaleProfitCategoryRow {
+  /** category 是采购单类目文本；采购单读不到时为空串。 */
+  category: string;
+  /** totals 是该类目的金额集合。 */
+  totals: ResaleProfitTotals;
+}
+
+/** ResaleProfitPurchaseRow 是按批次聚合的毛利行；costKnown 为 false 时毛利偏高，只用于提示。 */
+export interface ResaleProfitPurchaseRow {
+  /** purchaseId 是采购单主键。 */
+  purchaseId: number;
+  /** title 是采购单标题；采购单读不到时为「未知批次」，其成交仍然计入、不得丢弃。 */
+  title: string;
+  /** category 是采购单类目文本；采购单读不到时为空串。 */
+  category: string;
+  /** costKnown 表示买入成本是否可读；为 false 时成本按 0 计入，毛利偏高。 */
+  costKnown: boolean;
+  /** totals 是该批次的金额集合。 */
+  totals: ResaleProfitTotals;
+}
+
+/** ResaleProfitMonthRow 是按成交月份聚合的毛利行；该口径不含实际损失，因此没有 actualLoss 与 actualNet。 */
+export interface ResaleProfitMonthRow {
+  /** month 是成交月份，格式为 YYYY-MM（UTC）。 */
+  month: string;
+  /** saleCount 是该月的未退货成交笔数。 */
+  saleCount: number;
+  /** gross 是该月的毛利合计，单位为元；可为负。 */
+  gross: string;
+  /** platformFee 是该月的平台服务费合计，单位为元。 */
+  platformFee: string;
+  /** returnLoss 是该月的退货损耗预期值合计，单位为元。 */
+  returnLoss: string;
+  /** estimatedNet 是该月的预估净利合计，单位为元；可为负。 */
+  estimatedNet: string;
+}
+
+/** ResaleProfitSummary 是毛利看板页面使用的服务端模型；truncated 为 true 时看板不得被当作完整数据。 */
+export interface ResaleProfitSummary {
+  /** totals 是全部未退货成交的金额集合。 */
+  totals: ResaleProfitTotals;
+  /** byCategory 是按类目聚合的行，按实际净利降序；无成交时为空数组。 */
+  byCategory: ResaleProfitCategoryRow[];
+  /** byPurchase 是按批次聚合的行，按实际净利降序；无成交时为空数组。 */
+  byPurchase: ResaleProfitPurchaseRow[];
+  /** byMonth 是按成交月份聚合的行，按月份倒序；无成交时为空数组。 */
+  byMonth: ResaleProfitMonthRow[];
+  /** truncated 表示明细读取可能已被硬上限截断；为 true 时页面必须显式提示数据不完整。 */
+  truncated: boolean;
+  /** warnings 是可直接展示的中文警示；无警示时为空数组。 */
+  warnings: string[];
+}
+
+/** ResalePressureAdvice 是压货降价建议；预期售价未校准时建议价与下探幅度都是 "0.00"，页面不得当成真实定价。 */
+export interface ResalePressureAdvice {
+  /** pressureDays 是已压货天数，从上架时间算起。 */
+  pressureDays: number;
+  /** thresholdDays 是使用者设定的压货天数阈值。 */
+  thresholdDays: number;
+  /** overDays 是超出阈值的天数，恒为正。 */
+  overDays: number;
+  /** expectedPrice 是预期售价，单位为元；"0.00" 表示尚未校准。 */
+  expectedPrice: string;
+  /** floorPrice 是冻结底价，单位为元；建议价不得跌破它。 */
+  floorPrice: string;
+  /** suggestedPrice 是建议售价，单位为元；预期售价未校准时为 "0.00"。 */
+  suggestedPrice: string;
+  /** actualDrop 是实际建议下探幅度，单位为元，不小于 0；预期售价未校准时为 "0.00"。 */
+  actualDrop: string;
+  /** reason 是可直接展示的中文说明。 */
+  reason: string;
+}
+
+/** ResalePressure 是压货提醒页面使用的服务端模型；提醒只提示，不触发任何改价。 */
+export interface ResalePressure {
+  /** purchaseId 是采购单主键。 */
+  purchaseId: number;
+  /** title 是采购单标题。 */
+  title: string;
+  /** category 是采购单类目文本。 */
+  category: string;
+  /** listedCookieId 是上架账号标识。 */
+  listedCookieId: string;
+  /** listedItemId 是上架后的平台商品标识。 */
+  listedItemId: string;
+  /** listedAt 是上架时间（Unix 秒），恒为正。 */
+  listedAt: number;
+  /** advice 是该采购单的降价建议。 */
+  advice: ResalePressureAdvice;
+}
+
+/** emptyResaleSaleDraft 返回一份空白销售单登记草稿；订单标识必填，成交时间 0 表示交给服务端按当前时间写入。 */
+export const emptyResaleSaleDraft = (): ResaleSaleDraft => ({
+  orderId: '',
+  soldAt: 0,
+});
+
+/** emptyResaleReturnDraft 返回一份尚未选择类型与责任方的退货草稿；页面必须要求使用者显式选定后才能提交。 */
+export const emptyResaleReturnDraft = (): ResaleReturnDraft => ({
+  saleId: 0,
+  kind: '',
+  responsibility: '',
+  refund: '',
+  actualLoss: '',
+  note: '',
+  occurredAt: 0,
 });

@@ -71,6 +71,32 @@ func (d *ResaleDependencies) NewResaleInspectionRepository() *ResaleInspectionRe
 	return NewResaleInspectionRepository(d.store)
 }
 
+// NewResaleSaleRepository 创建销售单仓储适配器；nil 接收者返回 nil 以便组合根统一判空。
+// 该适配器同时满足销售单读取端口与流动性明细读取端口，金额换算与订单状态归一都在其中完成。
+func (d *ResaleDependencies) NewResaleSaleRepository() *ResaleSaleRepository {
+	if d == nil {
+		return nil
+	}
+	return NewResaleSaleRepository(d.store)
+}
+
+// NewResaleReturnRepository 创建退货对账仓储适配器；nil 接收者返回 nil 以便组合根统一判空。
+func (d *ResaleDependencies) NewResaleReturnRepository() *ResaleReturnRepository {
+	if d == nil {
+		return nil
+	}
+	return NewResaleReturnRepository(d.store)
+}
+
+// NewResaleWriteUnitOfWork 创建转卖跨仓储写入事务适配器；nil 接收者返回 nil 以便组合根统一判空。
+// 登记销售单与登记退货都是跨仓储写入，必须走该事务边界，不得由调用方直接开启数据库事务。
+func (d *ResaleDependencies) NewResaleWriteUnitOfWork() *ResaleWriteUnitOfWork {
+	if d == nil {
+		return nil
+	}
+	return NewResaleWriteUnitOfWork(d.store)
+}
+
 // NewResaleDraftRepository 创建上架草稿仓储适配器；nil 接收者返回 nil 以便组合根统一判空。
 func (d *ResaleDependencies) NewResaleDraftRepository() *ResaleDraftRepository {
 	if d == nil {

@@ -9,8 +9,12 @@ import type {
   ResaleInspectionResult,
   ResaleMarketSample,
   ResaleMarketStats,
+  ResalePressureAdvice,
   ResalePurchase,
   ResalePurchaseDraft,
+  ResaleReturnKind,
+  ResaleReturnResponsibility,
+  ResaleSaleCandidate,
 } from './types';
 import {
   emptyResaleCostSettingsDraft,
@@ -18,6 +22,9 @@ import {
   RESALE_CONFIDENCE_LEVEL_LABELS,
   RESALE_DRAFT_STATUS_LABELS,
   RESALE_INSPECTION_RESULT_LABELS,
+  RESALE_ORDER_STATUS_LABELS,
+  RESALE_RETURN_KIND_LABELS,
+  RESALE_RETURN_RESPONSIBILITY_LABELS,
   RESALE_SCREENING_LAYER_LABELS,
 } from './types';
 
@@ -80,6 +87,7 @@ export const settingsToDraft = (settings: ResaleCostSettings | null): ResaleCost
   returnLossBps: settings.returnLossBps,
   defaultSellShipping: settings.defaultSellShipping,
   defaultTargetProfit: settings.defaultTargetProfit,
+  pressureDays: settings.pressureDays,
 });
 
 /** formatMarketPrice 把行情样本在售价转换为展示文本；"0.00" 表示平台未给价，不得展示成免费。 */
@@ -203,3 +211,70 @@ export const draftToEditDraft = (draft: ResaleDraft): ResaleDraftDraft => ({
   tbCatId: draft.tbCatId,
   imageIds: [...draft.imageIds],
 });
+
+/** formatOrderStatus 把归一后的订单状态转换为中文标签；未知取值回落到原始标识，避免出现空白标签。 */
+export const formatOrderStatus = (status: string): string => RESALE_ORDER_STATUS_LABELS[status] ?? status;
+
+/**
+ * formatSaleAmount 把可登记候选的成交金额转换为展示文本。
+ * 金额不可解析时必须显式说明而不是展示零元：零元会被误读为免费成交，进而让毛利核算变成假账。
+ */
+export const formatSaleAmount = (candidate: ResaleSaleCandidate): string => (candidate.amountValid ? formatYuan(candidate.amountPrice) : '金额无法解析');
+
+/**
+ * saleCandidateBlockReason 返回该候选不能登记成交的原因；空串表示可以登记。
+ * 页面必须据此禁用登记按钮而不是隐藏整条候选：隐藏会让使用者以为订单丢了。
+ * 两个原因同时成立时优先提示已登记，因为那代表该订单的毛利已经入账。
+ */
+export const saleCandidateBlockReason = (candidate: ResaleSaleCandidate): string => {
+  if (candidate.alreadyRegistered) return '该订单已登记过销售单';
+  if (!candidate.amountValid) return '订单金额无法解析，不能登记成交';
+  return '';
+};
+
+/** formatOrderQuantity 把订单数量原文转换为展示文本；平台未给出数量时不得渲染成 0 件。 */
+export const formatOrderQuantity = (quantity: string): string => {
+  // trimmed 是去除首尾空白后的数量原文。
+  const trimmed = quantity.trim();
+  return trimmed === '' ? '平台未给出数量' : trimmed;
+};
+
+/** formatOrderRawTime 把订单时间原文转换为展示文本；平台格式未实测，因此原样展示而不做任何解析。 */
+export const formatOrderRawTime = (raw: string): string => {
+  // trimmed 是去除首尾空白后的时间原文。
+  const trimmed = raw.trim();
+  return trimmed === '' ? '平台未给出时间' : trimmed;
+};
+
+/** formatReturnKind 把退货类型转换为中文标签；未知取值回落到原始标识，避免出现空白标签。 */
+export const formatReturnKind = (kind: ResaleReturnKind | string): string => RESALE_RETURN_KIND_LABELS[kind as ResaleReturnKind] ?? kind;
+
+/** formatReturnResponsibility 把责任方转换为中文标签；未知取值回落到原始标识，避免出现空白标签。 */
+export const formatReturnResponsibility = (responsibility: ResaleReturnResponsibility | string): string => RESALE_RETURN_RESPONSIBILITY_LABELS[responsibility as ResaleReturnResponsibility] ?? responsibility;
+
+/** formatReturnSaleTarget 把退货指向的销售单转换为展示文本；买入退款没有销售单，主键恒为 0。 */
+export const formatReturnSaleTarget = (saleId: number): string => (saleId > 0 ? `销售单 #${saleId}` : '不指向销售单');
+
+/** formatSaleReturned 把销售单是否已退货转换为展示文本；已退货的成交不计入毛利统计，必须一眼可辨。 */
+export const formatSaleReturned = (returned: boolean): string => (returned ? '已退货' : '未退货');
+
+/** formatPressureSuggestedPrice 把压货建议售价转换为展示文本；预期售价未校准时不得把零值建议价当成真实定价。 */
+export const formatPressureSuggestedPrice = (advice: ResalePressureAdvice): string => {
+  // trimmed 是去除首尾空白后的建议售价。
+  const trimmed = advice.suggestedPrice.trim();
+  return trimmed === '' || trimmed === '0.00' ? '无法给出建议价' : formatYuan(trimmed);
+};
+
+/**
+ * formatPressureAdviceText 把压货建议拼接为一句可直接展示的中文说明。
+ * 建议只用于提示：页面不得据此自动改价，也不得把未校准的零值建议价呈现为可执行动作。
+ */
+export const formatPressureAdviceText = (advice: ResalePressureAdvice): string => {
+  // suggestedText 是建议售价的展示文本；未校准时它已经是「无法给出建议价」。
+  const suggestedText = formatPressureSuggestedPrice(advice);
+  if (suggestedText === '无法给出建议价') return `${advice.reason}（冻结底价 ${formatYuan(advice.floorPrice)}）`;
+  return `已压货 ${advice.pressureDays} 天，超出阈值 ${advice.overDays} 天；建议降到 ${suggestedText}，下调 ${formatYuan(advice.actualDrop)}，不得跌破冻结底价 ${formatYuan(advice.floorPrice)}。`;
+};
+
+/** formatProfitTruncation 把毛利明细是否被硬上限截断转换为展示文本；空串表示数据完整，不需要提示。 */
+export const formatProfitTruncation = (truncated: boolean): string => (truncated ? '明细读取已达硬上限，看板数据不完整，不能当作全量统计。' : '');

@@ -45,6 +45,9 @@ type ResalePurchase struct {
 	ListedItemID string
 	// BoughtAtUnix 是买入时间（Unix 秒），0 表示未填写。
 	BoughtAtUnix int64
+	// ListedAtUnix 是实际成功上架的时间（Unix 秒），由上架草稿发布成功时回写；0 表示未上架或迁移前上架的历史行。
+	// 压货天数必须从上架算起而不是从创建时间算起：本列是唯一权威起点，0 一律不计入压货。
+	ListedAtUnix int64
 	// CreatedAtUnix 是记录创建时间（Unix 秒）。
 	CreatedAtUnix int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
@@ -64,6 +67,9 @@ type ResaleCostSettings struct {
 	DefaultSellShippingCents int64
 	// DefaultTargetProfitCents 是默认目标毛利，单位为分。
 	DefaultTargetProfitCents int64
+	// PressureDays 是压货天数阈值，超过则给出降价建议；0 表示不提醒。
+	// 该阈值只用于提示，本仓库没有任何自动改价能力，也不调用任何改价接口。
+	PressureDays int
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
 	UpdatedAtUnix int64
 }
@@ -77,9 +83,10 @@ type ResalePurchases struct {
 }
 
 // resalePurchaseColumns 是读取采购单时统一使用的列清单。
+// 列顺序必须与 scanResalePurchase、Create 与 Update 的参数顺序完全一致，改动时四处同步。
 const resalePurchaseColumns = `id,user_id,source_item_id,source_url,title,category,condition_note,accessories,` +
 	`buy_price_cents,buy_shipping_cents,sell_shipping_cents,target_profit_cents,expected_price_cents,floor_price_cents,` +
-	`status,listed_cookie_id,listed_item_id,bought_at_unix,created_at_unix,updated_at_unix`
+	`status,listed_cookie_id,listed_item_id,bought_at_unix,listed_at_unix,created_at_unix,updated_at_unix`
 
 // scanResalePurchase 把一行查询结果读入采购单模型。
 func scanResalePurchase(scanner interface{ Scan(...any) error }) (ResalePurchase, error) {
@@ -91,7 +98,7 @@ func scanResalePurchase(scanner interface{ Scan(...any) error }) (ResalePurchase
 		&purchase.BuyPriceCents, &purchase.BuyShippingCents, &purchase.SellShippingCents, &purchase.TargetProfitCents,
 		&purchase.ExpectedPriceCents, &purchase.FloorPriceCents,
 		&purchase.Status, &purchase.ListedCookieID, &purchase.ListedItemID,
-		&purchase.BoughtAtUnix, &purchase.CreatedAtUnix, &purchase.UpdatedAtUnix)
+		&purchase.BoughtAtUnix, &purchase.ListedAtUnix, &purchase.CreatedAtUnix, &purchase.UpdatedAtUnix)
 	return purchase, err
 }
 
@@ -145,14 +152,14 @@ func (r *ResalePurchases) Create(ctx context.Context, purchase ResalePurchase) (
 	id, err := insertReturningID(ctx, r.DB, r.Dialect,
 		`INSERT INTO resale_purchases (user_id, source_item_id, source_url, title, category, condition_note, accessories,
 		 buy_price_cents, buy_shipping_cents, sell_shipping_cents, target_profit_cents, expected_price_cents, floor_price_cents,
-		 status, listed_cookie_id, listed_item_id, bought_at_unix, created_at_unix, updated_at_unix)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 status, listed_cookie_id, listed_item_id, bought_at_unix, listed_at_unix, created_at_unix, updated_at_unix)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		purchase.UserID, purchase.SourceItemID, purchase.SourceURL, purchase.Title, purchase.Category,
 		purchase.ConditionNote, purchase.Accessories,
 		purchase.BuyPriceCents, purchase.BuyShippingCents, purchase.SellShippingCents, purchase.TargetProfitCents,
 		purchase.ExpectedPriceCents, purchase.FloorPriceCents,
 		purchase.Status, purchase.ListedCookieID, purchase.ListedItemID,
-		purchase.BoughtAtUnix, purchase.CreatedAtUnix, purchase.UpdatedAtUnix)
+		purchase.BoughtAtUnix, purchase.ListedAtUnix, purchase.CreatedAtUnix, purchase.UpdatedAtUnix)
 	if err != nil {
 		return 0, err
 	}
@@ -160,17 +167,19 @@ func (r *ResalePurchases) Create(ctx context.Context, purchase ResalePurchase) (
 }
 
 // Update 覆盖用户名下的采购单；记录不存在或不属于该用户时返回 ErrNotFound。
+// listed_at_unix 由调用方传入而不是从库内继承：本方法只保证不丢调用方已持有的值，
+// 上架时间的继承责任在应用层（编辑采购单必须从已存在记录继承，否则会静默丢上架时间）。
 func (r *ResalePurchases) Update(ctx context.Context, purchase ResalePurchase) error {
 	// res、err 保存更新结果。
 	res, err := r.DB.ExecContext(ctx,
 		`UPDATE resale_purchases SET source_item_id=?, source_url=?, title=?, category=?, condition_note=?, accessories=?,
 		 buy_price_cents=?, buy_shipping_cents=?, sell_shipping_cents=?, target_profit_cents=?, expected_price_cents=?, floor_price_cents=?,
-		 status=?, listed_cookie_id=?, listed_item_id=?, bought_at_unix=?, updated_at_unix=?
+		 status=?, listed_cookie_id=?, listed_item_id=?, bought_at_unix=?, listed_at_unix=?, updated_at_unix=?
 		 WHERE id=? AND user_id=?`,
 		purchase.SourceItemID, purchase.SourceURL, purchase.Title, purchase.Category, purchase.ConditionNote, purchase.Accessories,
 		purchase.BuyPriceCents, purchase.BuyShippingCents, purchase.SellShippingCents, purchase.TargetProfitCents,
 		purchase.ExpectedPriceCents, purchase.FloorPriceCents,
-		purchase.Status, purchase.ListedCookieID, purchase.ListedItemID, purchase.BoughtAtUnix, purchase.UpdatedAtUnix,
+		purchase.Status, purchase.ListedCookieID, purchase.ListedItemID, purchase.BoughtAtUnix, purchase.ListedAtUnix, purchase.UpdatedAtUnix,
 		purchase.ID, purchase.UserID)
 	if err != nil {
 		return err
@@ -248,10 +257,10 @@ func (s *ResaleCostSettingsStore) Get(ctx context.Context, userID int64) (*Resal
 	var settings ResaleCostSettings
 	// err 保存查询错误。
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT user_id, platform_fee_bps, return_loss_bps, default_sell_shipping_cents, default_target_profit_cents, updated_at_unix
+		`SELECT user_id, platform_fee_bps, return_loss_bps, default_sell_shipping_cents, default_target_profit_cents, pressure_days, updated_at_unix
 		 FROM resale_cost_settings WHERE user_id=?`, userID).Scan(
 		&settings.UserID, &settings.PlatformFeeBps, &settings.ReturnLossBps,
-		&settings.DefaultSellShippingCents, &settings.DefaultTargetProfitCents, &settings.UpdatedAtUnix)
+		&settings.DefaultSellShippingCents, &settings.DefaultTargetProfitCents, &settings.PressureDays, &settings.UpdatedAtUnix)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -262,19 +271,22 @@ func (s *ResaleCostSettingsStore) Get(ctx context.Context, userID int64) (*Resal
 }
 
 // Upsert 按用户写入或覆盖成本参数；费率之和的合法性由应用层在调用前校验。
+// 新增列必须同步四处：INSERT 列清单、VALUES 占位符、绑定参数与 dialectUpsert 的 EXCLUDED 映射；
+// 漏掉任何一处都会静默丢字段（不报错但值不落库）。
 func (s *ResaleCostSettingsStore) Upsert(ctx context.Context, settings ResaleCostSettings) error {
 	// err 保存写入错误。
 	_, err := s.DB.ExecContext(ctx,
 		`INSERT INTO resale_cost_settings
-		 (user_id, platform_fee_bps, return_loss_bps, default_sell_shipping_cents, default_target_profit_cents, updated_at_unix)
-		 VALUES (?,?,?,?,?,?)`+dialectUpsert(s.Dialect, []string{"user_id"}, map[string]string{
+		 (user_id, platform_fee_bps, return_loss_bps, default_sell_shipping_cents, default_target_profit_cents, pressure_days, updated_at_unix)
+		 VALUES (?,?,?,?,?,?,?)`+dialectUpsert(s.Dialect, []string{"user_id"}, map[string]string{
 			"platform_fee_bps":            "EXCLUDED.platform_fee_bps",
 			"return_loss_bps":             "EXCLUDED.return_loss_bps",
 			"default_sell_shipping_cents": "EXCLUDED.default_sell_shipping_cents",
 			"default_target_profit_cents": "EXCLUDED.default_target_profit_cents",
+			"pressure_days":               "EXCLUDED.pressure_days",
 			"updated_at_unix":             "EXCLUDED.updated_at_unix",
 		}),
 		settings.UserID, settings.PlatformFeeBps, settings.ReturnLossBps,
-		settings.DefaultSellShippingCents, settings.DefaultTargetProfitCents, settings.UpdatedAtUnix)
+		settings.DefaultSellShippingCents, settings.DefaultTargetProfitCents, settings.PressureDays, settings.UpdatedAtUnix)
 	return err
 }

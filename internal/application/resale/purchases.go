@@ -72,6 +72,10 @@ type Purchase struct {
 	ListedItemID string
 	// BoughtAtUnix 是买入时间（Unix 秒），0 表示未填写。
 	BoughtAtUnix int64
+	// ListedAtUnix 是实际成功上架的时间（Unix 秒），0 表示未上架或迁移前上架的历史行。
+	// 压货天数必须从上架算起而不是从创建时间算起，本列是唯一权威起点。
+	// 该列不接受请求传入：只能由上架草稿发布成功时回写，编辑采购单时必须从已存在记录继承。
+	ListedAtUnix int64
 	// CreatedAtUnix 是记录创建时间（Unix 秒）。
 	CreatedAtUnix int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
@@ -90,6 +94,9 @@ type CostSettings struct {
 	DefaultSellShippingCents int64
 	// DefaultTargetProfitCents 是默认目标毛利。
 	DefaultTargetProfitCents int64
+	// PressureDays 是压货天数阈值，超过则给出降价建议；0 表示不提醒。
+	// 该阈值只用于提示，本包没有任何自动改价能力，也不调用任何改价接口。
+	PressureDays int
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
 	UpdatedAtUnix int64
 }
@@ -191,6 +198,9 @@ func (s *Service) UpdatePurchase(ctx context.Context, input Purchase) (Purchase,
 		return Purchase{}, err
 	}
 	normalized.CreatedAtUnix = existing.CreatedAtUnix
+	// 上架时间不从请求读取：它是上架草稿发布成功时写入的事实，编辑采购单必须继承，
+	// 否则一次普通编辑就会静默把压货起点清零。
+	normalized.ListedAtUnix = existing.ListedAtUnix
 	normalized.UpdatedAtUnix = s.now()
 	// updateErr 保存覆盖写入的失败原因。
 	if updateErr := s.purchases.Update(ctx, normalized); updateErr != nil {
@@ -243,6 +253,9 @@ func (s *Service) normalize(ctx context.Context, input Purchase) (Purchase, erro
 	normalized.Accessories = strings.TrimSpace(input.Accessories)
 	normalized.ListedCookieID = strings.TrimSpace(input.ListedCookieID)
 	normalized.ListedItemID = strings.TrimSpace(input.ListedItemID)
+	// 上架时间不属于可编辑输入：清零后由 UpdatePurchase 从已存在记录继承，
+	// 新建时保持为 0（新建的采购单不可能已经上架）。
+	normalized.ListedAtUnix = 0
 	if normalized.Status == "" {
 		normalized.Status = "pending_inspect"
 	}
@@ -339,6 +352,9 @@ func validateCostSettings(settings CostSettings) error {
 	}
 	if settings.DefaultSellShippingCents < 0 || settings.DefaultTargetProfitCents < 0 {
 		return invalid("默认运费与目标毛利不能为负数")
+	}
+	if settings.PressureDays < 0 {
+		return invalid("压货天数不能为负数")
 	}
 	return nil
 }

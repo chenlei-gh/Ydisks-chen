@@ -102,7 +102,7 @@ func TestFloorForItemKeepsDiscountBehaviourWhenUnlinked(t *testing.T) {
 	}
 }
 
-// TestNewServiceSetCombinesEveryService 验证组合入口同时暴露五个服务的方法，且方法名互不遮蔽。
+// TestNewServiceSetCombinesEveryService 验证组合入口同时暴露十个服务的方法，且方法名互不遮蔽。
 func TestNewServiceSetCombinesEveryService(t *testing.T) {
 	// ledger 保存台账夹具；market、screening 分别保存行情与筛选夹具。
 	ledger, market, screening := newLedgerFixture(t), newMarketFixture(t), newScreeningFixture(t, nil)
@@ -126,10 +126,43 @@ func TestNewServiceSetCombinesEveryService(t *testing.T) {
 	if draftErr != nil {
 		t.Fatalf("NewDraftService: %v", draftErr)
 	}
+	// saleRepo、returnRepo 是销售单与退货的内存仓储；两者共用台账仓储校验归属。
+	saleRepo, returnRepo := newFakeSaleRepository(), newFakeReturnRepository()
+	// writer 是内存版跨仓储写入事务；销售单、退货与采购单状态必须同事务落地。
+	writer := newFakeResaleWriter(saleRepo, returnRepo, ledger.purchases)
+	// sales、saleErr 保存销售单服务与构造失败原因。
+	sales, saleErr := NewSaleService(saleRepo, ledger.purchases, writer)
+	if saleErr != nil {
+		t.Fatalf("NewSaleService: %v", saleErr)
+	}
+	// returns、returnErr 保存退货对账服务与构造失败原因。
+	returns, returnErr := NewReturnService(returnRepo, ledger.purchases, saleRepo, writer)
+	if returnErr != nil {
+		t.Fatalf("NewReturnService: %v", returnErr)
+	}
+	// profits、profitErr 保存毛利服务与构造失败原因；流动性明细端口用空替身表示尚无历史成交。
+	profits, profitErr := NewProfitService(ledger.purchases, saleRepo, returnRepo, ledger.costs, newFakeLiquidityReader())
+	if profitErr != nil {
+		t.Fatalf("NewProfitService: %v", profitErr)
+	}
 	// set 是组合后的单一入口。
-	set := NewServiceSet(ledger.service, floors, market.service, candidates, screening.service, inspections, drafts)
+	set := NewServiceSet(ledger.service, floors, market.service, candidates, screening.service, inspections, drafts, sales, returns, profits)
 	// ctx 是测试上下文。
 	ctx := context.Background()
+	// saleList、saleListErr 保存通过组合入口读取销售单的结果与失败原因；尚无成交时必须是空切片而不是 nil。
+	saleList, saleListErr := set.ListSales(ctx, 1)
+	if saleListErr != nil || saleList == nil || len(saleList) != 0 {
+		t.Fatalf("组合入口销售单列表异常: list=%+v err=%v", saleList, saleListErr)
+	}
+	// pressureList、pressureErr 保存通过组合入口读取压货提醒的结果与失败原因；阈值为 0 时必须是不报错的空列表。
+	pressureList, pressureErr := set.ListPressures(ctx, 1)
+	if pressureErr != nil || pressureList == nil || len(pressureList) != 0 {
+		t.Fatalf("组合入口压货提醒异常: list=%+v err=%v", pressureList, pressureErr)
+	}
+	// _, returnErrFromSet 保存通过组合入口读取退货记录的失败原因；采购单不存在时必须是确定性的「不存在」。
+	if _, returnErrFromSet := set.ListReturns(ctx, 1, 404); !errors.Is(returnErrFromSet, ErrPurchaseNotFound) {
+		t.Fatalf("组合入口退货列表异常: %v", returnErrFromSet)
+	}
 	// created、err 保存通过组合入口创建采购单的结果与失败原因。
 	created, err := set.CreatePurchase(ctx, validPurchase())
 	if err != nil || created.FloorPriceCents != 14457 {
@@ -168,12 +201,13 @@ func TestNewServiceSetKeepsNilServicesUnset(t *testing.T) {
 	// ledger 保存台账夹具；market 保存行情夹具。
 	ledger, market := newLedgerFixture(t), newMarketFixture(t)
 	// set 是只装配了台账与行情两个服务的组合入口。
-	set := NewServiceSet(ledger.service, nil, market.service, nil, nil, nil, nil)
+	set := NewServiceSet(ledger.service, nil, market.service, nil, nil, nil, nil, nil, nil, nil)
 	if set.Service != ledger.service || set.MarketService != market.service {
 		t.Fatalf("已传入的服务必须原样装配: %+v", set)
 	}
 	if set.FloorLookupService != nil || set.CandidateService != nil || set.ScreeningService != nil ||
-		set.InspectionService != nil || set.DraftService != nil {
+		set.InspectionService != nil || set.DraftService != nil ||
+		set.SaleService != nil || set.ReturnService != nil || set.ProfitService != nil {
 		t.Fatalf("未传入的服务必须保持未装配: %+v", set)
 	}
 }

@@ -39,7 +39,7 @@ const listedPurchase: ResalePurchase = {
   id: 7, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 寸 256G', category: '平板电脑',
   conditionNote: '屏幕无划痕', accessories: '原装充电器',
   buyPrice: '100.00', buyShipping: '10.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '169.00',
-  floorPrice: '144.33', status: 'listed', listedCookieId: 'cookie-1', listedItemId: 'item-9', boughtAt: 1_700_000_000, createdAt: 1, updatedAt: 2,
+  floorPrice: '144.33', status: 'listed', listedCookieId: 'cookie-1', listedItemId: 'item-9', boughtAt: 1_700_000_000, listedAt: 1_700_000_100, createdAt: 1, updatedAt: 2,
 };
 
 // pendingPurchase 是沿用默认运费与毛利、尚未校准预期售价的采购单，用于验证沿用默认展示。
@@ -47,11 +47,11 @@ const pendingPurchase: ResalePurchase = {
   id: 8, sourceItemId: '', sourceUrl: '', title: 'Kindle Paperwhite', category: '',
   conditionNote: '', accessories: '',
   buyPrice: '200.00', buyShipping: '0.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '0.00',
-  floorPrice: '240.00', status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, createdAt: 1, updatedAt: 2,
+  floorPrice: '240.00', status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
 };
 
 // savedSettings 是成本参数读取返回的服务端值，费率单位为万分比。
-const savedSettings: ResaleCostSettings = { platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', updatedAt: 1_700_000_000 };
+const savedSettings: ResaleCostSettings = { platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7, updatedAt: 1_700_000_000 };
 
 // emptyPurchases 是空台账请求返回的稳定数据。
 const emptyPurchases: ResalePurchase[] = [];
@@ -112,13 +112,25 @@ describe('ResaleLedger 页面组合行为', /* 当前测试组验证台账首屏
     expect((screen.getByLabelText('退货损耗率（万分比）') as HTMLInputElement).value).toBe('200');
     expect((screen.getByLabelText('默认卖出运费（元）') as HTMLInputElement).value).toBe('12.00');
     expect((screen.getByLabelText('默认目标毛利（元）') as HTMLInputElement).value).toBe('30.00');
+    expect((screen.getByLabelText('压货提醒阈值（天）') as HTMLInputElement).value).toBe('7');
 
     fireEvent.change(screen.getByLabelText('平台服务费率（万分比）'), { target: { value: '150' } });
+    fireEvent.change(screen.getByLabelText('压货提醒阈值（天）'), { target: { value: '14' } });
     fireEvent.click(screen.getByRole('button', { name: '保存成本参数' }));
 
     await waitFor(/* saveAssertion 等待成本参数保存请求完成。 */ () => expect(saveSettingsMock).toHaveBeenCalledTimes(1));
-    expect(saveSettingsMock.mock.calls[0][0]).toEqual({ platformFeeBps: 150, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00' });
+    expect(saveSettingsMock.mock.calls[0][0]).toEqual({ platformFeeBps: 150, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 14 });
     await waitFor(/* closeAssertion 等待保存成功后收起面板。 */ () => expect(screen.queryByText('保存成本参数')).toBeNull());
+  });
+
+  test('压货提醒阈值为 0 时展示关闭说明', /* 当前回调验证零阈值不会被误读为当天就提醒。 */ async () => {
+    getSettingsMock.mockResolvedValue({ ...savedSettings, pressureDays: 0 });
+    render(<ResaleLedger />);
+    await waitFor(/* loadAssertion 等待成本参数读取完成。 */ () => expect(getSettingsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '成本参数' }));
+    expect((screen.getByLabelText('压货提醒阈值（天）') as HTMLInputElement).value).toBe('0');
+    expect(screen.getByText('0 表示关闭压货提醒。')).toBeTruthy();
   });
 
   test('成本参数保存失败时保留面板并提示原因', /* 当前回调验证服务端校验错误不会静默关闭表单。 */ async () => {

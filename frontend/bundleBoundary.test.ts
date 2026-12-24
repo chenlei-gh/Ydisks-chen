@@ -35,6 +35,10 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   ResaleInspections: 11 * 1024,
   // ResaleDrafts 页面承载门禁读数、十五项草稿编辑器、类目推荐与发布/删除入口，实际约 20.64 KiB，22 KiB 预算容纳该功能并保留少量余量。
   ResaleDrafts: 22 * 1024,
+  // ResaleSales 页面承载候选订单卡片、销售单卡片、退货记录卡片与两个登记浮窗，实际约 17.57 KiB，19 KiB 预算容纳该功能并保留少量余量。
+  ResaleSales: 19 * 1024,
+  // ResaleProfits 页面承载三类毛利聚合卡片、截断与警示横幅与压货提醒卡片，实际约 10.14 KiB，11 KiB 预算容纳该功能并保留少量余量。
+  ResaleProfits: 11 * 1024,
   Notifications: 45 * 1024,
   Chat: 50 * 1024,
   // RuntimeLogs 页面承载运行日志过滤与日志流展示。

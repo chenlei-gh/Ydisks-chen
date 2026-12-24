@@ -60,6 +60,12 @@ type Store struct {
 	ResaleInspections *ResaleInspections
 	// ResaleDrafts 保存转卖工作台的待上架草稿。
 	ResaleDrafts *ResaleDrafts
+	// ResaleSales 保存转卖工作台的销售单，记录每一件已上架货物的每一次成交。
+	ResaleSales *ResaleSales
+	// ResaleReturns 保存转卖工作台的退货对账记录；追加式，只新增不覆盖。
+	ResaleReturns *ResaleReturns
+	// ResaleWrites 保存销售单、退货记录与采购单状态跨仓储原子写入的窄 Unit of Work。
+	ResaleWrites *ResaleWriteUnitOfWork
 	Tokens       *AccountTokens
 	Renewal      *RenewalStore
 	LoginLogs    *AccountLoginLogs
@@ -100,6 +106,12 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 	codec := secretCodecFromEnvironment()
 	// items、orders 保存 Store 内共享的商品和订单仓储；Unit of Work 必须复用它们以保持方言与连接池一致。
 	items, orders := &Items{DB: db, Dialect: dialect}, &Orders{DB: db, Dialect: dialect}
+	// resalePurchases 保存 Store 内共享的采购台账仓储；转卖 Unit of Work 必须复用它以保持方言与连接池一致。
+	resalePurchases := &ResalePurchases{DB: db, Dialect: dialect}
+	// resaleSales 保存 Store 内共享的销售单仓储；同一连接池上的写入才能与采购单状态同事务提交。
+	resaleSales := &ResaleSales{DB: db, Dialect: dialect}
+	// resaleReturns 保存 Store 内共享的退货对账仓储；退货与销售单标记必须落在同一个事务里。
+	resaleReturns := &ResaleReturns{DB: db, Dialect: dialect}
 	return &Store{
 		DB:                      db,
 		Dialect:                 dialect,
@@ -130,12 +142,15 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		WSMessages:              &WSMessageStore{DB: db},
 		PublishBatches:          &ItemPublishBatches{DB: db},
 		SinglePublishOperations: &SinglePublishOperations{DB: db},
-		ResalePurchases:         &ResalePurchases{DB: db, Dialect: dialect},
+		ResalePurchases:         resalePurchases,
 		ResaleCosts:             &ResaleCostSettingsStore{DB: db, Dialect: dialect},
 		ResaleMarket:            &ResaleMarketSamples{DB: db, Dialect: dialect},
 		ResaleCandidates:        &ResaleCandidates{DB: db, Dialect: dialect},
 		ResaleInspections:       &ResaleInspections{DB: db, Dialect: dialect},
 		ResaleDrafts:            &ResaleDrafts{DB: db, Dialect: dialect},
+		ResaleSales:             resaleSales,
+		ResaleReturns:           resaleReturns,
+		ResaleWrites:            newResaleWriteUnitOfWork(db, resaleSales, resaleReturns, resalePurchases),
 		Tokens:                  &AccountTokens{DB: db, Dialect: dialect, codec: codec},
 		Renewal:                 &RenewalStore{DB: db, Dialect: dialect},
 		LoginLogs:               &AccountLoginLogs{DB: db},

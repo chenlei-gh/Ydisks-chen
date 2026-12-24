@@ -61,16 +61,49 @@ type ResaleDraftPort interface {
 	PublishDraft(context.Context, int64, int64) (resaleapp.Draft, error)
 }
 
+// ResaleSalePort 定义成交候选读取、销售单登记与销售单列表能力。
+// 登记是人工行为，按用户归属而不是按账号归属：候选订单的归属由仓储在 SQL 内按用户限制，
+// 本端口全程只读本地订单事实与使用者录入，不发起任何平台请求，也不读取或解密任何账号凭证。
+type ResaleSalePort interface {
+	// ListSaleCandidates 返回该采购单可登记的候选订单；采购单尚未上架时返回校验错误而不是空列表。
+	ListSaleCandidates(context.Context, int64, int64) ([]resaleapp.SaleCandidate, error)
+	// RegisterSale 核对订单事实与连接键后登记一条销售单，并把采购单改为已售。
+	RegisterSale(context.Context, int64, int64, resaleapp.Sale) (resaleapp.Sale, error)
+	// ListSales 按成交时间倒序返回当前用户的全部销售单。
+	ListSales(context.Context, int64) ([]resaleapp.Sale, error)
+}
+
+// ResaleReturnPort 定义退货对账记录的读取与追加能力。
+// 退货是追加式事实记录：该端口刻意不提供更新与删除，覆盖会让毛利核算读到被改写的历史。
+type ResaleReturnPort interface {
+	// ListReturns 按发生时间倒序返回该采购单名下的全部退货记录。
+	ListReturns(context.Context, int64, int64) ([]resaleapp.Return, error)
+	// AddReturn 追加一条退货对账记录，并在同一事务内同步销售单标记或采购单状态。
+	AddReturn(context.Context, int64, int64, resaleapp.Return) (resaleapp.Return, error)
+}
+
+// ResaleProfitPort 定义毛利看板聚合与压货提醒能力。
+// 压货提醒只提示：本端口不调用任何改价接口，也不代替使用者决定是否下架。
+type ResaleProfitPort interface {
+	// SummarizeProfits 按类目、批次与成交月份聚合毛利；明细可能被硬上限截断，由响应显式标记。
+	SummarizeProfits(context.Context, int64) (resaleapp.ProfitSummary, error)
+	// ListPressures 返回已上架未售且超过压货阈值的采购单与降价建议；阈值为 0 时返回空列表。
+	ListPressures(context.Context, int64) ([]resaleapp.PurchasePressure, error)
+}
+
 // ResalePort 定义转卖工作台对外暴露的全部 HTTP 用例能力：采购台账与成本参数、行情搜索与样本统计、选品池、四层筛选、
-// 验货记录与上架草稿。
-// 底价查询只供 engine 议价使用，不通过 HTTP 暴露，因此不在本接口内。
-// 五个子接口的方法名互不冲突，嵌入后组合根只需继续交付单一 resale 端口。
+// 验货记录与上架草稿、销售单登记、退货对账与毛利看板。
+// 底价查询只供 engine 议价使用、类目流动性只供四层筛选使用，两者都不通过 HTTP 暴露，因此不在本接口内。
+// 八个子接口的方法名互不冲突，嵌入后组合根只需继续交付单一 resale 端口。
 type ResalePort interface {
 	ResaleMarketPort
 	ResaleCandidatePort
 	ResaleScreeningPort
 	ResaleInspectionPort
 	ResaleDraftPort
+	ResaleSalePort
+	ResaleReturnPort
+	ResaleProfitPort
 
 	ListPurchases(context.Context, int64, string) ([]resaleapp.Purchase, error)
 	GetPurchase(context.Context, int64, int64) (resaleapp.Purchase, error)

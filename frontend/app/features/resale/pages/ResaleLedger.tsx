@@ -108,6 +108,13 @@ const ResaleLedger: React.FC = () => {
     setCostDraft(/* current 是更新前的成本参数草稿。 */ current => ({ ...current, [field]: Number.isNaN(parsed) ? 0 : parsed }));
   };
 
+  // updateCostPressureDays 更新压货天数阈值；负数与非法输入回落为 0 即关闭压货提醒，避免出现无意义的负天数。
+  const updateCostPressureDays = (value: /* value 是压货天数输入框的最新输入值。 */ string): void => {
+    // parsed 是解析后的压货天数整数；空串或非法输入回落为 0。
+    const parsed = Number.parseInt(value, 10);
+    setCostDraft(/* current 是更新前的成本参数草稿。 */ current => ({ ...current, pressureDays: Number.isNaN(parsed) || parsed < 0 ? 0 : parsed }));
+  };
+
   // savePurchase 校验并保存采购单草稿。
   const savePurchase = async (): Promise<void> => {
     if (!draft.title.trim()) {
@@ -184,6 +191,11 @@ const ResaleLedger: React.FC = () => {
             <div className="space-y-2">
               <label htmlFor="resale-default-target-profit" className="block text-sm font-bold text-gray-800">默认目标毛利（元）</label>
               <input id="resale-default-target-profit" value={costDraft.defaultTargetProfit} onChange={/* callback 更新默认目标毛利。 */ event => updateCostTextField('defaultTargetProfit', event.target.value)} placeholder="例如：30.00" className="ios-input w-full rounded-xl px-4 py-3" />
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="resale-pressure-days" className="block text-sm font-bold text-gray-800">压货提醒阈值（天）</label>
+              <input id="resale-pressure-days" type="number" min={0} value={costDraft.pressureDays} onChange={/* callback 更新压货提醒阈值。 */ event => updateCostPressureDays(event.target.value)} className="ios-input w-full rounded-xl px-4 py-3" />
+              <p className="text-xs text-slate-500">{costDraft.pressureDays > 0 ? `上架超过 ${costDraft.pressureDays} 天给出降价建议；仅提醒，不自动改价。` : '0 表示关闭压货提醒。'}</p>
             </div>
           </div>
           <div className="mt-5 flex items-center justify-between gap-3">

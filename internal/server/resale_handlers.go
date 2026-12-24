@@ -14,9 +14,13 @@ func resalePurchaseID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 
 // writeResaleError 将转卖应用错误映射为统一错误信封。
 //
-// 映射口径：输入校验失败 400；采购单、验货记录、草稿不存在 404；
-// 验货未通过、草稿已锁定、发布结果不确定 409（这三类都是「请求合法但当前状态不允许」，不是输入错误也不是服务端故障）；
+// 映射口径：输入校验失败 400；采购单、验货记录、草稿、销售单、订单、退货记录不存在 404；
+// 验货未通过、草稿已锁定、发布结果不确定、订单已登记过销售单、订单未付款或已取消 409
+// （这五类都是「请求合法但当前状态不允许」，不是输入错误也不是服务端故障）；
 // 其余（含发布能力未接入）返回 500。
+//
+// ErrReturnNotFound 当前没有 HTTP 路径可达：退货仓储的 Get 只供应用层内部校验使用，没有对外端点。
+// 保留该映射是为了让将来新增读取单条退货记录的端点时不必再改错误映射，同时避免退化成 500。
 func writeResaleError(w http.ResponseWriter, r *http.Request, err error, fallback string) {
 	// validation 保存可直接展示给用户的校验错误。
 	var validation *resaleapp.ValidationError
@@ -29,12 +33,22 @@ func writeResaleError(w http.ResponseWriter, r *http.Request, err error, fallbac
 		writeErrRequest(w, r, http.StatusNotFound, "该采购单尚无验货记录")
 	case errors.Is(err, resaleapp.ErrDraftNotFound):
 		writeErrRequest(w, r, http.StatusNotFound, "上架草稿不存在")
+	case errors.Is(err, resaleapp.ErrSaleNotFound):
+		writeErrRequest(w, r, http.StatusNotFound, "销售单不存在")
+	case errors.Is(err, resaleapp.ErrOrderNotFound):
+		writeErrRequest(w, r, http.StatusNotFound, "订单不存在")
+	case errors.Is(err, resaleapp.ErrReturnNotFound):
+		writeErrRequest(w, r, http.StatusNotFound, "退货记录不存在")
 	case errors.Is(err, resaleapp.ErrInspectionNotPassed):
 		writeErrRequest(w, r, http.StatusConflict, "最新验货结论未通过，不能上架")
 	case errors.Is(err, resaleapp.ErrDraftLocked):
 		writeErrRequest(w, r, http.StatusConflict, "草稿已锁定，不能修改或删除")
 	case errors.Is(err, resaleapp.ErrDraftPublishUncertain):
 		writeErrRequest(w, r, http.StatusConflict, "上架发布结果不确定，需人工核对")
+	case errors.Is(err, resaleapp.ErrSaleAlreadyExists):
+		writeErrRequest(w, r, http.StatusConflict, "该订单已登记过销售单")
+	case errors.Is(err, resaleapp.ErrOrderNotPaid):
+		writeErrRequest(w, r, http.StatusConflict, "订单未付款或已取消，不能登记成交")
 	default:
 		writeErrRequest(w, r, http.StatusInternalServerError, fallback)
 	}

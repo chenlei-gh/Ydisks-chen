@@ -18,8 +18,20 @@ import type {
   ResaleMarketSearchResultTransport,
   ResaleMarketStatsTransport,
   ResaleParsedCandidateTransport,
+  ResaleProfitCategoryRowTransport,
+  ResaleProfitMonthRowTransport,
+  ResaleProfitPurchaseRowTransport,
+  ResaleProfitSummaryTransport,
+  ResaleProfitTotalsTransport,
   ResalePurchaseRequestTransport,
   ResalePurchaseTransport,
+  ResalePressureAdviceTransport,
+  ResalePressureTransport,
+  ResaleReturnRequestTransport,
+  ResaleReturnTransport,
+  ResaleSaleCandidateTransport,
+  ResaleSaleRequestTransport,
+  ResaleSaleTransport,
   ResaleScreeningLayerTransport,
   ResaleScreeningResultTransport,
 } from '../../../shared/api-contract/resale';
@@ -40,9 +52,21 @@ import type {
   ResaleMarketSearchResult,
   ResaleMarketStats,
   ResaleParsedCandidate,
+  ResalePressure,
+  ResalePressureAdvice,
+  ResaleProfitCategoryRow,
+  ResaleProfitMonthRow,
+  ResaleProfitPurchaseRow,
+  ResaleProfitSummary,
+  ResaleProfitTotals,
   ResalePurchase,
   ResalePurchaseDraft,
   ResalePurchaseStatus,
+  ResaleReturn,
+  ResaleReturnDraft,
+  ResaleSale,
+  ResaleSaleCandidate,
+  ResaleSaleDraft,
   ResaleScreeningLayer,
   ResaleScreeningResult,
 } from './types';
@@ -66,6 +90,7 @@ export const toPurchase = (dto: ResalePurchaseTransport): ResalePurchase => ({
   listedCookieId: dto.listed_cookie_id,
   listedItemId: dto.listed_item_id,
   boughtAt: dto.bought_at,
+  listedAt: dto.listed_at,
   createdAt: dto.created_at,
   updatedAt: dto.updated_at,
 });
@@ -76,6 +101,7 @@ export const toCostSettings = (dto: ResaleCostSettingsTransport): ResaleCostSett
   returnLossBps: dto.return_loss_bps,
   defaultSellShipping: dto.default_sell_shipping,
   defaultTargetProfit: dto.default_target_profit,
+  pressureDays: dto.pressure_days,
   updatedAt: dto.updated_at,
 });
 
@@ -104,6 +130,7 @@ const toCostSettingsRequest = (draft: ResaleCostSettingsDraft): ResaleCostSettin
   return_loss_bps: draft.returnLossBps,
   default_sell_shipping: draft.defaultSellShipping,
   default_target_profit: draft.defaultTargetProfit,
+  pressure_days: draft.pressureDays,
 });
 
 /** listResalePurchases 读取当前用户的采购台账；status 为空时返回全部状态。 */
@@ -529,4 +556,211 @@ export const recommendDraftCategory = async (cookieId: string, keyword: string, 
   // response 是类目推荐响应；success 为 false 时 category 字段不可信。
   const response: ResaleDraftCategoryRecommendationResponseTransport = await runContractRequest(/* signal 控制类目推荐请求的取消和超时。 */ signal => contractClient.POST('/api/v1/items/publish-categories/recommend', { body: request, signal }), options);
   return response.success ? toDraftCategory(response.category) : null;
+};
+
+/**
+ * toSaleCandidate 把可登记成交候选传输对象转换为 UI 模型。
+ * 金额原文与时间原文一律按字符串原样保留：平台格式未实测，传输层不做任何解析，页面也不得换算。
+ */
+export const toSaleCandidate = (dto: ResaleSaleCandidateTransport): ResaleSaleCandidate => ({
+  orderId: dto.order_id,
+  cookieId: dto.cookie_id,
+  itemId: dto.item_id,
+  amount: dto.amount,
+  amountPrice: dto.amount_price,
+  amountValid: dto.amount_valid,
+  quantity: dto.quantity,
+  orderStatus: dto.order_status,
+  buyerId: dto.buyer_id,
+  createdAt: dto.created_at,
+  paidAt: dto.paid_at,
+  alreadyRegistered: dto.already_registered,
+});
+
+/** toSale 把销售单传输对象转换为 UI 模型；金额保持服务端元字符串，页面不重算毛利。 */
+export const toSale = (dto: ResaleSaleTransport): ResaleSale => ({
+  id: dto.id,
+  purchaseId: dto.purchase_id,
+  orderId: dto.order_id,
+  cookieId: dto.cookie_id,
+  itemId: dto.item_id,
+  amount: dto.amount,
+  quantity: dto.quantity,
+  orderStatus: dto.order_status,
+  returned: dto.returned,
+  soldAt: dto.sold_at,
+  createdAt: dto.created_at,
+  updatedAt: dto.updated_at,
+});
+
+/**
+ * toSaleRequest 把销售单登记草稿转换为契约请求体。
+ * 只提交订单标识与成交时间：成交金额、数量、订单状态与连接键全部由服务端从本地订单事实读取，
+ * 提交它们会让登记绕过订单核对、把毛利写成假账。
+ */
+const toSaleRequest = (draft: ResaleSaleDraft): ResaleSaleRequestTransport => ({
+  order_id: draft.orderId,
+  sold_at: draft.soldAt,
+});
+
+/** toReturn 把退货记录传输对象转换为 UI 模型；实际损失是使用者填写的服务端事实，页面只展示不重算。 */
+export const toReturn = (dto: ResaleReturnTransport): ResaleReturn => ({
+  id: dto.id,
+  purchaseId: dto.purchase_id,
+  saleId: dto.sale_id,
+  kind: dto.kind,
+  responsibility: dto.responsibility,
+  refund: dto.refund,
+  actualLoss: dto.actual_loss,
+  note: dto.note,
+  occurredAt: dto.occurred_at,
+  createdAt: dto.created_at,
+});
+
+/**
+ * toReturnRequest 把退货草稿转换为契约请求体。
+ * 类型与责任方尚未选择时直接抛出，绝不静默写成任何一种取值；金额与说明按草稿原值提交，由服务端统一校验。
+ */
+const toReturnRequest = (draft: ResaleReturnDraft): ResaleReturnRequestTransport => {
+  if (draft.kind === '') throw new Error('请先选择退货类型');
+  if (draft.responsibility === '') throw new Error('请先选择责任方');
+  return {
+    sale_id: draft.saleId,
+    kind: draft.kind,
+    responsibility: draft.responsibility,
+    refund: draft.refund,
+    actual_loss: draft.actualLoss,
+    note: draft.note,
+    occurred_at: draft.occurredAt,
+  };
+};
+
+/** toProfitTotals 把毛利金额集合传输对象转换为 UI 模型；六个金额都可能为负，页面必须按带符号金额展示。 */
+export const toProfitTotals = (dto: ResaleProfitTotalsTransport): ResaleProfitTotals => ({
+  saleCount: dto.sale_count,
+  gross: dto.gross,
+  platformFee: dto.platform_fee,
+  returnLoss: dto.return_loss,
+  estimatedNet: dto.estimated_net,
+  actualLoss: dto.actual_loss,
+  actualNet: dto.actual_net,
+});
+
+/** toProfitCategoryRows 把按类目聚合的传输对象切片转换为 UI 模型；响应不是数组时归一为空列表，避免页面遍历失败。 */
+export const toProfitCategoryRows = (dtos: ResaleProfitCategoryRowTransport[] | null | undefined): ResaleProfitCategoryRow[] =>
+  (Array.isArray(dtos) ? dtos : []).map(/* dto 是按类目聚合的单个传输行。 */ dto => ({ category: dto.category, totals: toProfitTotals(dto.totals) }));
+
+/** toProfitPurchaseRows 把按批次聚合的传输对象切片转换为 UI 模型；响应不是数组时归一为空列表，避免页面遍历失败。 */
+export const toProfitPurchaseRows = (dtos: ResaleProfitPurchaseRowTransport[] | null | undefined): ResaleProfitPurchaseRow[] =>
+  (Array.isArray(dtos) ? dtos : []).map(/* dto 是按批次聚合的单个传输行。 */ dto => ({
+    purchaseId: dto.purchase_id,
+    title: dto.title,
+    category: dto.category,
+    costKnown: dto.cost_known,
+    totals: toProfitTotals(dto.totals),
+  }));
+
+/** toProfitMonthRows 把按成交月份聚合的传输对象切片转换为 UI 模型；该口径没有实际损失字段，响应不是数组时归一为空列表。 */
+export const toProfitMonthRows = (dtos: ResaleProfitMonthRowTransport[] | null | undefined): ResaleProfitMonthRow[] =>
+  (Array.isArray(dtos) ? dtos : []).map(/* dto 是按成交月份聚合的单个传输行。 */ dto => ({
+    month: dto.month,
+    saleCount: dto.sale_count,
+    gross: dto.gross,
+    platformFee: dto.platform_fee,
+    returnLoss: dto.return_loss,
+    estimatedNet: dto.estimated_net,
+  }));
+
+/** toProfitSummary 把毛利看板传输对象转换为 UI 模型；三个聚合切片与警示在服务端为空时一律归一为空数组。 */
+export const toProfitSummary = (dto: ResaleProfitSummaryTransport): ResaleProfitSummary => ({
+  totals: toProfitTotals(dto.totals),
+  byCategory: toProfitCategoryRows(dto.by_category),
+  byPurchase: toProfitPurchaseRows(dto.by_purchase),
+  byMonth: toProfitMonthRows(dto.by_month),
+  truncated: dto.truncated,
+  warnings: Array.isArray(dto.warnings) ? [...dto.warnings] : [],
+});
+
+/** toPressureAdvice 把压货降价建议传输对象转换为 UI 模型；预期售价未校准时建议价与下探幅度都是零值，页面不得当成真实定价。 */
+export const toPressureAdvice = (dto: ResalePressureAdviceTransport): ResalePressureAdvice => ({
+  pressureDays: dto.pressure_days,
+  thresholdDays: dto.threshold_days,
+  overDays: dto.over_days,
+  expectedPrice: dto.expected_price,
+  floorPrice: dto.floor_price,
+  suggestedPrice: dto.suggested_price,
+  actualDrop: dto.actual_drop,
+  reason: dto.reason,
+});
+
+/** toPressure 把压货提醒传输对象转换为 UI 模型；提醒只用于提示，不携带任何可执行的改价动作。 */
+export const toPressure = (dto: ResalePressureTransport): ResalePressure => ({
+  purchaseId: dto.purchase_id,
+  title: dto.title,
+  category: dto.category,
+  listedCookieId: dto.listed_cookie_id,
+  listedItemId: dto.listed_item_id,
+  listedAt: dto.listed_at,
+  advice: toPressureAdvice(dto.advice),
+});
+
+/**
+ * listResaleSaleCandidates 读取指定采购单可登记为成交的候选订单；该端点只读本地订单表，不发起任何平台请求。
+ * 采购单尚未上架时服务端返回 400（不是空列表），因此调用方必须先确认采购单已上架。
+ */
+export const listResaleSaleCandidates = async (purchaseId: number, options?: RequestControlOptions): Promise<ResaleSaleCandidate[]> => {
+  // response 是候选订单列表接口返回的裸数组。
+  const response = await runContractRequest(/* signal 控制候选订单读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/purchases/{purchase_id}/sale-candidates', { params: { path: { purchase_id: purchaseId } }, signal }), options);
+  return (Array.isArray(response) ? response : []).map(toSaleCandidate);
+};
+
+/**
+ * registerResaleSale 核对本地订单事实后登记一条销售单并返回落库后的完整记录。
+ * 该端点只写本地台账，不发起任何平台请求；金额不可解析、订单不属于该采购单的上架账号与商品时服务端返回 400。
+ */
+export const registerResaleSale = async (purchaseId: number, draft: ResaleSaleDraft, options?: RequestControlOptions): Promise<ResaleSale> => {
+  // response 是登记成功后的销售单传输对象。
+  const response = await runContractRequest(/* signal 控制销售单登记请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/purchases/{purchase_id}/sales', { params: { path: { purchase_id: purchaseId } }, body: toSaleRequest(draft), signal }), options);
+  return toSale(response);
+};
+
+/** listResaleSales 读取当前用户的全部销售单，按成交时间倒序；该端点只读本地数据，不接受任何查询参数。 */
+export const listResaleSales = async (options?: RequestControlOptions): Promise<ResaleSale[]> => {
+  // response 是销售单列表接口返回的裸数组。
+  const response = await runContractRequest(/* signal 控制销售单列表请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/sales', { signal }), options);
+  return (Array.isArray(response) ? response : []).map(toSale);
+};
+
+/** listResaleReturns 读取指定采购单名下的全部退货对账记录；该端点只读本地数据，采购单不存在时返回 404。 */
+export const listResaleReturns = async (purchaseId: number, options?: RequestControlOptions): Promise<ResaleReturn[]> => {
+  // response 是退货记录列表接口返回的裸数组。
+  const response = await runContractRequest(/* signal 控制退货记录读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/purchases/{purchase_id}/returns', { params: { path: { purchase_id: purchaseId } }, signal }), options);
+  return (Array.isArray(response) ? response : []).map(toReturn);
+};
+
+/**
+ * addResaleReturn 追加一条退货对账记录并返回落库后的完整记录；退货是追加式事实记录，不存在更新或删除语义。
+ * 卖出退货必须指向该采购单名下一条尚未退货的销售单；买入退款不得指定销售单，且要求采购单已售出。
+ */
+export const addResaleReturn = async (purchaseId: number, draft: ResaleReturnDraft, options?: RequestControlOptions): Promise<ResaleReturn> => {
+  // response 是追加成功后的退货记录传输对象。
+  const response = await runContractRequest(/* signal 控制退货登记请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/purchases/{purchase_id}/returns', { params: { path: { purchase_id: purchaseId } }, body: toReturnRequest(draft), signal }), options);
+  return toReturn(response);
+};
+
+/** summarizeResaleProfits 读取按类目、批次与成交月份聚合的毛利看板；该端点只读本地数据，不发起任何平台请求。 */
+export const summarizeResaleProfits = async (options?: RequestControlOptions): Promise<ResaleProfitSummary> => {
+  // response 是毛利看板传输对象。
+  const response = await runContractRequest(/* signal 控制毛利看板读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/profits/summary', { signal }), options);
+  return toProfitSummary(response);
+};
+
+/**
+ * listResalePressures 读取已上架未售且超过压货阈值的采购单与降价建议；该端点只读本地数据，不发起任何平台请求。
+ * 压货提醒只提示：调用方不得据此自动改价，使用者也没有成本参数时返回空列表。
+ */
+export const listResalePressures = async (options?: RequestControlOptions): Promise<ResalePressure[]> => {
+  // response 是压货提醒列表接口返回的裸数组。
+  const response = await runContractRequest(/* signal 控制压货提醒读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/pressures', { signal }), options);
+  return (Array.isArray(response) ? response : []).map(toPressure);
 };

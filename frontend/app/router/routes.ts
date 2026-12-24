@@ -1,5 +1,5 @@
 /** AppRoute 表示认证后可通过浏览器地址直接访问的业务页面。 */
-export type AppRoute = 'dashboard' | 'accounts' | 'chat' | 'orders' | 'sales' | 'cards' | 'items' | 'rules' | 'delivery-templates' | 'library' | 'resale' | 'resale-market' | 'resale-candidates' | 'resale-inspections' | 'resale-drafts' | 'notifications' | 'logs' | 'settings';
+export type AppRoute = 'dashboard' | 'accounts' | 'chat' | 'orders' | 'sales' | 'cards' | 'items' | 'rules' | 'delivery-templates' | 'library' | 'resale' | 'resale-market' | 'resale-candidates' | 'resale-inspections' | 'resale-drafts' | 'resale-sales' | 'resale-profits' | 'notifications' | 'logs' | 'settings';
 
 /** routeByPath 保存浏览器地址到业务路由标识的唯一映射，避免页面各自解析 URL。 */
 export const routeByPath: Readonly<Record<string, AppRoute>> = {
@@ -18,6 +18,8 @@ export const routeByPath: Readonly<Record<string, AppRoute>> = {
   '/app/resale-candidates': 'resale-candidates',
   '/app/resale-inspections': 'resale-inspections',
   '/app/resale-drafts': 'resale-drafts',
+  '/app/resale-sales': 'resale-sales',
+  '/app/resale-profits': 'resale-profits',
   '/app/notifications': 'notifications',
   '/app/logs': 'logs',
   '/app/settings': 'settings',

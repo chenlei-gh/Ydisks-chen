@@ -436,6 +436,8 @@ type screeningFixture struct {
 	costs *fakeCostSettingsRepository
 	// samples 是内存行情样本存储。
 	samples *fakeMarketSampleStore
+	// liquidity 是内存类目流动性读取端口；未预置时返回零值，等价于本账号没有同类历史成交。
+	liquidity *fakeLiquidityStatsReader
 }
 
 // newScreeningFixture 构造筛选服务夹具；costs 为 nil 时自动换成空仓储，等价于用户从未保存过成本参数。
@@ -449,14 +451,16 @@ func newScreeningFixture(t *testing.T, costs *fakeCostSettingsRepository) screen
 	if costStore == nil {
 		costStore = newFakeCostSettingsRepository()
 	}
+	// liquidity 是类目流动性读取端口；默认不预置任何统计，让「流动性未知」路径可断言。
+	liquidity := newFakeLiquidityStatsReader()
 	// service、err 保存 NewScreeningService 的返回结果与失败原因。
-	service, err := NewScreeningService(candidates, costStore, samples)
+	service, err := NewScreeningService(candidates, costStore, samples, liquidity)
 	if err != nil {
 		t.Fatalf("NewScreeningService: %v", err)
 	}
 	// now 固定为 fixedNowUnix，让候选更新时间可断言。
 	service.now = func() int64 { return fixedNowUnix }
-	return screeningFixture{service: service, candidates: candidates, costs: costStore, samples: samples}
+	return screeningFixture{service: service, candidates: candidates, costs: costStore, samples: samples, liquidity: liquidity}
 }
 
 // seedScreeningCandidate 向内存仓储写入一条候选并返回其主键。
@@ -496,7 +500,7 @@ func findMarketLayer(layers []LayerResult, name string) (LayerResult, bool) {
 
 // TestNewScreeningServiceRejectsNilPorts 验证必需端口缺失时构造失败，避免半构造对象被使用。
 func TestNewScreeningServiceRejectsNilPorts(t *testing.T) {
-	// cases 是「候选、成本、样本」三种端口缺失组合。
+	// cases 是「候选、成本、样本、流动性」四种端口缺失组合。
 	cases := []struct {
 		// name 是子测试名称。
 		name string
@@ -506,16 +510,19 @@ func TestNewScreeningServiceRejectsNilPorts(t *testing.T) {
 		costs CostSettingsRepository
 		// samples 是待传入的样本端口。
 		samples MarketSampleStore
+		// liquidity 是待传入的类目流动性端口。
+		liquidity LiquidityStatsReader
 	}{
-		{name: "缺少候选端口", candidates: nil, costs: newFakeCostSettingsRepository(), samples: newFakeMarketSampleStore()},
-		{name: "缺少成本端口", candidates: newFakeCandidateRepository(), costs: nil, samples: newFakeMarketSampleStore()},
-		{name: "缺少样本端口", candidates: newFakeCandidateRepository(), costs: newFakeCostSettingsRepository(), samples: nil},
+		{name: "缺少候选端口", candidates: nil, costs: newFakeCostSettingsRepository(), samples: newFakeMarketSampleStore(), liquidity: newFakeLiquidityStatsReader()},
+		{name: "缺少成本端口", candidates: newFakeCandidateRepository(), costs: nil, samples: newFakeMarketSampleStore(), liquidity: newFakeLiquidityStatsReader()},
+		{name: "缺少样本端口", candidates: newFakeCandidateRepository(), costs: newFakeCostSettingsRepository(), samples: nil, liquidity: newFakeLiquidityStatsReader()},
+		{name: "缺少流动性端口", candidates: newFakeCandidateRepository(), costs: newFakeCostSettingsRepository(), samples: newFakeMarketSampleStore(), liquidity: nil},
 	}
 	// testCase 是当前遍历的端口缺失用例。
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			// service、err 保存 NewScreeningService 的返回结果与失败原因。
-			service, err := NewScreeningService(testCase.candidates, testCase.costs, testCase.samples)
+			service, err := NewScreeningService(testCase.candidates, testCase.costs, testCase.samples, testCase.liquidity)
 			if err == nil || service != nil {
 				t.Fatalf("端口缺失必须失败，got service=%v err=%v", service, err)
 			}
@@ -524,7 +531,7 @@ func TestNewScreeningServiceRejectsNilPorts(t *testing.T) {
 }
 
 // TestScreenCandidateUsesKeywordStatsAndWritesBackDecision 验证有商品关键词行情时按关键词校准、
-// 类目统计不被误用、流动性恒为未知、结论被写回候选且原文与解析结果不被改写。
+// 类目统计不被误用、夹具未预置同类历史成交时流动性仍为未知、结论被写回候选且原文与解析结果不被改写。
 func TestScreenCandidateUsesKeywordStatsAndWritesBackDecision(t *testing.T) {
 	// costs 是预置了成本参数的仓储。
 	costs := newFakeCostSettingsRepository()
@@ -561,7 +568,11 @@ func TestScreenCandidateUsesKeywordStatsAndWritesBackDecision(t *testing.T) {
 	if !containsWarning(result.Warnings, "索尼 WH-1000XM4") {
 		t.Fatalf("必须写明校准来源关键词: %v", result.Warnings)
 	}
-	// liquidity 层必须不通过并给出「流动性未知」理由：本批次没有同类历史成交数据源。
+	// 流动性端口必须按候选类目被读取一次；夹具未预置该类目时返回零值，行为与没有数据源时完全一致。
+	if f.liquidity.calls != 1 || f.liquidity.gotCategory != "数码" {
+		t.Fatalf("必须按候选类目读取一次流动性: calls=%d category=%q", f.liquidity.calls, f.liquidity.gotCategory)
+	}
+	// liquidity 层必须不通过并给出「流动性未知」理由：本账号没有同类历史成交。
 	liquidityLayer, found := findMarketLayer(result.Layers, layerLiquidity)
 	if !found || liquidityLayer.Passed || !strings.Contains(liquidityLayer.Reason, "流动性未知") {
 		t.Fatalf("流动性必须恒为未知: %+v", liquidityLayer)
@@ -843,6 +854,8 @@ func TestScreenCandidatePropagatesRepositoryErrors(t *testing.T) {
 	statsErr := errors.New("模拟行情统计失败")
 	// writeErr 是模拟的结论写回故障。
 	writeErr := errors.New("模拟候选写回失败")
+	// liquidityErr 是模拟的类目流动性读取故障；读取失败必须报错，不得静默降级成「流动性未知」。
+	liquidityErr := errors.New("模拟流动性读取失败")
 
 	// cases 是「名称、注入故障、期望错误」组合。
 	cases := []struct {
@@ -857,6 +870,7 @@ func TestScreenCandidatePropagatesRepositoryErrors(t *testing.T) {
 		{name: "成本读取失败", inject: func(f screeningFixture) { f.costs.getErr = costErr }, want: costErr},
 		{name: "行情统计失败", inject: func(f screeningFixture) { f.samples.statsErr = statsErr }, want: statsErr},
 		{name: "结论写回失败", inject: func(f screeningFixture) { f.candidates.updateErr = writeErr }, want: writeErr},
+		{name: "流动性读取失败", inject: func(f screeningFixture) { f.liquidity.err = liquidityErr }, want: liquidityErr},
 	}
 	// testCase 是当前遍历的故障用例。
 	for _, testCase := range cases {
@@ -991,7 +1005,7 @@ func TestScreenBatchIsIdempotent(t *testing.T) {
 }
 
 // TestScreenBatchRanksResults 验证批量结果按日均毛利降序排序、不可比较条目置尾并保持原顺序。
-// 本批次流动性恒为未知，因此所有条目的日均毛利都是 0，排序必须保持入参顺序。
+// 夹具未预置同类历史成交，因此所有条目的日均毛利都是 0，排序必须保持入参顺序。
 func TestScreenBatchRanksResults(t *testing.T) {
 	// f 是筛选服务夹具。
 	f := newScreeningFixture(t, nil)
@@ -1009,11 +1023,11 @@ func TestScreenBatchRanksResults(t *testing.T) {
 	if err != nil || len(results) != 3 {
 		t.Fatalf("批量筛选失败: len=%d err=%v", len(results), err)
 	}
-	// 本批次所有条目日均毛利均为 0（流动性未知），排序必须保持入参顺序。
+	// 所有条目日均毛利均为 0（流动性未知），排序必须保持入参顺序。
 	// index 是当前核对的下标。
 	for index := range results {
 		if results[index].ProfitPerDayCents != 0 {
-			t.Fatalf("本批次流动性恒为未知，日均毛利必须为 0: %+v", results[index])
+			t.Fatalf("流动性未知时日均毛利必须为 0: %+v", results[index])
 		}
 	}
 	// expectedPriceCents 按入参顺序应保持一致；三者都无行情，因此都是 0 且顺序稳定。

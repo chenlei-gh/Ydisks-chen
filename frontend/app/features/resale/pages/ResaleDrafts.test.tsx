@@ -66,7 +66,7 @@ const pendingPurchase: ResalePurchase = {
   id: 7, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 256G',
   category: '平板电脑', conditionNote: '几乎全新', accessories: '原装充电器',
   buyPrice: '1200.00', buyShipping: '0.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '1999.00', floorPrice: '1450.00',
-  status: 'inspected', listedCookieId: '', listedItemId: '', boughtAt: 0, createdAt: 1, updatedAt: 2,
+  status: 'inspected', listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
 };
 
 // otherPurchase 是第二条采购单，用于验证切换采购单时按新主键读取门禁。

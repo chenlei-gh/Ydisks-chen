@@ -200,3 +200,458 @@ func (f *fakeFloorReader) FloorByListedItem(_ context.Context, cookieID, itemID 
 
 // errCostSettingsReadFailed 是模拟成本参数读取故障的固定错误。
 var errCostSettingsReadFailed = errors.New("模拟成本参数读取失败")
+
+// fakeSaleRepository 是内存版销售单仓储；候选订单按连接键从内存订单表返回。
+type fakeSaleRepository struct {
+	// mu 保护全部字段。
+	mu sync.Mutex
+	// sales 按主键保存销售单。
+	sales map[int64]Sale
+	// orders 按订单标识保存候选订单事实。
+	orders map[string]SaleCandidate
+	// nextID 是下一个自增主键。
+	nextID int64
+	// listErr、getErr、candidatesErr、candidateErr 分别模拟各读取故障。
+	listErr, getErr, candidatesErr, candidateErr error
+	// candidateCalls 记录候选订单读取次数，用于确认未上架的采购单不会触达仓储。
+	candidateCalls int
+	// gotCandidateCookieID、gotCandidateItemID 记录最近一次候选查询收到的连接键。
+	gotCandidateCookieID, gotCandidateItemID string
+}
+
+// newFakeSaleRepository 创建空销售单仓储。
+func newFakeSaleRepository() *fakeSaleRepository {
+	return &fakeSaleRepository{sales: map[int64]Sale{}, orders: map[string]SaleCandidate{}, nextID: 1}
+}
+
+// ListCandidates 按连接键返回候选订单，并按订单标识标记是否已登记过销售单。
+func (f *fakeSaleRepository) ListCandidates(_ context.Context, userID int64, cookieID, itemID string) ([]SaleCandidate, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.candidateCalls++
+	f.gotCandidateCookieID, f.gotCandidateItemID = cookieID, itemID
+	if f.candidatesErr != nil {
+		return nil, f.candidatesErr
+	}
+	// out 保存命中连接键的候选订单。
+	out := make([]SaleCandidate, 0, len(f.orders))
+	// candidate 是遍历 f.orders 时的当前元素。
+	for _, candidate := range f.orders {
+		if candidate.CookieID != cookieID || candidate.ItemID != itemID {
+			continue
+		}
+		candidate.AlreadyRegistered = f.registeredByOrderLocked(userID, candidate.OrderID)
+		out = append(out, candidate)
+	}
+	// 按订单标识倒序，保证测试断言有稳定次序。
+	sort.Slice(out, func(left, right int) bool { return out[left].OrderID > out[right].OrderID })
+	return out, nil
+}
+
+// GetCandidateOrder 读取单条订单事实；不存在时返回 ErrOrderNotFound。
+func (f *fakeSaleRepository) GetCandidateOrder(_ context.Context, _ int64, orderID string) (SaleCandidate, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.candidateErr != nil {
+		return SaleCandidate{}, f.candidateErr
+	}
+	// candidate、ok 保存查询结果及其是否存在。
+	candidate, ok := f.orders[orderID]
+	if !ok {
+		return SaleCandidate{}, ErrOrderNotFound
+	}
+	return candidate, nil
+}
+
+// List 按成交时间倒序、主键倒序返回该用户的销售单，与数据库排序保持一致。
+func (f *fakeSaleRepository) List(_ context.Context, userID int64) ([]Sale, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	// out 保存命中归属条件的销售单。
+	out := make([]Sale, 0, len(f.sales))
+	// sale 是遍历 f.sales 时的当前元素。
+	for _, sale := range f.sales {
+		if sale.UserID == userID {
+			out = append(out, sale)
+		}
+	}
+	sortSalesDesc(out)
+	return out, nil
+}
+
+// ListByPurchase 按成交时间倒序、主键倒序返回该采购单名下的销售单。
+func (f *fakeSaleRepository) ListByPurchase(_ context.Context, userID, purchaseID int64) ([]Sale, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	// out 保存命中归属条件的销售单。
+	out := make([]Sale, 0, len(f.sales))
+	// sale 是遍历 f.sales 时的当前元素。
+	for _, sale := range f.sales {
+		if sale.UserID == userID && sale.PurchaseID == purchaseID {
+			out = append(out, sale)
+		}
+	}
+	sortSalesDesc(out)
+	return out, nil
+}
+
+// Get 读取用户名下的单条销售单；不存在或不属于该用户时返回 ErrSaleNotFound。
+func (f *fakeSaleRepository) Get(_ context.Context, userID, id int64) (Sale, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		return Sale{}, f.getErr
+	}
+	// sale、ok 保存查询结果及其是否存在。
+	sale, ok := f.sales[id]
+	if !ok || sale.UserID != userID {
+		return Sale{}, ErrSaleNotFound
+	}
+	return sale, nil
+}
+
+// GetByOrderID 按订单标识读取销售单；该用户尚未登记该订单时返回 ErrSaleNotFound。
+func (f *fakeSaleRepository) GetByOrderID(_ context.Context, userID int64, orderID string) (Sale, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		return Sale{}, f.getErr
+	}
+	// sale 是遍历 f.sales 时的当前元素。
+	for _, sale := range f.sales {
+		if sale.UserID == userID && sale.OrderID == orderID {
+			return sale, nil
+		}
+	}
+	return Sale{}, ErrSaleNotFound
+}
+
+// registeredByOrderLocked 判断指定订单是否已被该用户登记；调用方必须已持有互斥锁。
+func (f *fakeSaleRepository) registeredByOrderLocked(userID int64, orderID string) bool {
+	// sale 是遍历 f.sales 时的当前元素。
+	for _, sale := range f.sales {
+		if sale.UserID == userID && sale.OrderID == orderID {
+			return true
+		}
+	}
+	return false
+}
+
+// sortSalesDesc 按成交时间倒序、主键倒序排列销售单，与数据库 ORDER BY 保持一致。
+func sortSalesDesc(sales []Sale) {
+	sort.Slice(sales, func(left, right int) bool {
+		if sales[left].SoldAtUnix != sales[right].SoldAtUnix {
+			return sales[left].SoldAtUnix > sales[right].SoldAtUnix
+		}
+		return sales[left].ID > sales[right].ID
+	})
+}
+
+// fakeReturnRepository 是内存版退货对账仓储，刻意不提供更新与删除方法，与真实端口保持同一约束。
+type fakeReturnRepository struct {
+	// mu 保护全部字段。
+	mu sync.Mutex
+	// returns 按主键保存退货记录。
+	returns map[int64]Return
+	// nextID 是下一个自增主键。
+	nextID int64
+	// listErr、getErr 分别模拟列表与单条读取故障。
+	listErr, getErr error
+}
+
+// newFakeReturnRepository 创建空退货仓储。
+func newFakeReturnRepository() *fakeReturnRepository {
+	return &fakeReturnRepository{returns: map[int64]Return{}, nextID: 1}
+}
+
+// ListByPurchase 按发生时间倒序、主键倒序返回该采购单名下的退货记录。
+func (f *fakeReturnRepository) ListByPurchase(_ context.Context, userID, purchaseID int64) ([]Return, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	// out 保存命中归属条件的退货记录。
+	out := make([]Return, 0, len(f.returns))
+	// record 是遍历 f.returns 时的当前元素。
+	for _, record := range f.returns {
+		if record.UserID == userID && record.PurchaseID == purchaseID {
+			out = append(out, record)
+		}
+	}
+	sortReturnsDesc(out)
+	return out, nil
+}
+
+// ListByUser 按发生时间倒序、主键倒序返回该用户名下的退货记录。
+func (f *fakeReturnRepository) ListByUser(_ context.Context, userID int64) ([]Return, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	// out 保存命中归属条件的退货记录。
+	out := make([]Return, 0, len(f.returns))
+	// record 是遍历 f.returns 时的当前元素。
+	for _, record := range f.returns {
+		if record.UserID == userID {
+			out = append(out, record)
+		}
+	}
+	sortReturnsDesc(out)
+	return out, nil
+}
+
+// Get 读取用户名下的单条退货记录；不存在或不属于该用户时返回 ErrReturnNotFound。
+func (f *fakeReturnRepository) Get(_ context.Context, userID, id int64) (Return, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		return Return{}, f.getErr
+	}
+	// record、ok 保存查询结果及其是否存在。
+	record, ok := f.returns[id]
+	if !ok || record.UserID != userID {
+		return Return{}, ErrReturnNotFound
+	}
+	return record, nil
+}
+
+// sortReturnsDesc 按发生时间倒序、主键倒序排列退货记录，与数据库 ORDER BY 保持一致。
+func sortReturnsDesc(records []Return) {
+	sort.Slice(records, func(left, right int) bool {
+		if records[left].OccurredAtUnix != records[right].OccurredAtUnix {
+			return records[left].OccurredAtUnix > records[right].OccurredAtUnix
+		}
+		return records[left].ID > records[right].ID
+	})
+}
+
+// fakeResaleWriter 是内存版转卖写入事务；写入直接落到注入的三个内存仓储上，语义与真实 UoW 一致。
+type fakeResaleWriter struct {
+	// mu 保护全部字段。
+	mu sync.Mutex
+	// sales、returns、purchases 是事务写入落地的三个内存仓储。
+	sales *fakeSaleRepository
+	// returns 保存退货记录。
+	returns *fakeReturnRepository
+	// purchases 保存采购单。
+	purchases *fakePurchaseRepository
+	// createSaleErr、markReturnedErr、createReturnErr、updateStatusErr 分别模拟四个窄方法的故障。
+	createSaleErr, markReturnedErr, createReturnErr, updateStatusErr error
+	// createSaleCalls、markReturnedCalls、createReturnCalls、updateStatusCalls 记录各方法调用次数。
+	createSaleCalls, markReturnedCalls, createReturnCalls, updateStatusCalls int
+	// gotPurchaseStatus 记录最近一次采购单状态写入的值。
+	gotPurchaseStatus string
+	// rollbackOnError 表示工作函数返回错误时是否回滚已写入的数据，用于验证原子性。
+	rollbackOnError bool
+}
+
+// newFakeResaleWriter 创建内存版写入事务。
+func newFakeResaleWriter(sales *fakeSaleRepository, returns *fakeReturnRepository, purchases *fakePurchaseRepository) *fakeResaleWriter {
+	return &fakeResaleWriter{sales: sales, returns: returns, purchases: purchases, rollbackOnError: true}
+}
+
+// WithTransaction 执行工作函数；工作函数返回错误且开启回滚时恢复写入前的状态，用于验证原子性。
+func (f *fakeResaleWriter) WithTransaction(_ context.Context, work func(ResaleWriter) error) error {
+	if work == nil {
+		return errors.New("转卖写入事务工作函数不能为空")
+	}
+	f.mu.Lock()
+	// salesSnapshot 保存事务开始前的销售单集合，用于工作函数失败时整体回滚。
+	salesSnapshot := copySales(f.sales.sales)
+	// returnsSnapshot 保存事务开始前的退货记录集合，用于工作函数失败时整体回滚。
+	returnsSnapshot := copyReturns(f.returns.returns)
+	// purchaseSnapshot 保存事务开始前的采购单集合，用于工作函数失败时整体回滚。
+	purchaseSnapshot := copyPurchases(f.purchases.purchases)
+	f.mu.Unlock()
+	// workErr 保存工作函数的错误。
+	workErr := work(f)
+	if workErr == nil {
+		return nil
+	}
+	if f.rollbackOnError {
+		f.mu.Lock()
+		f.sales.sales = salesSnapshot
+		f.returns.returns = returnsSnapshot
+		f.purchases.purchases = purchaseSnapshot
+		f.mu.Unlock()
+	}
+	return workErr
+}
+
+// CreateSale 写入销售单并返回主键；订单已登记时返回 ErrSaleAlreadyExists，模拟唯一索引冲突。
+func (f *fakeResaleWriter) CreateSale(_ context.Context, sale Sale) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createSaleCalls++
+	if f.createSaleErr != nil {
+		return 0, f.createSaleErr
+	}
+	// existing 表示该订单是否已被登记；真实实现由唯一索引拦截，这里按同一语义判定。
+	if f.sales.registeredByOrderLocked(sale.UserID, sale.OrderID) {
+		return 0, ErrSaleAlreadyExists
+	}
+	sale.ID = f.sales.nextID
+	f.sales.nextID++
+	f.sales.sales[sale.ID] = sale
+	return sale.ID, nil
+}
+
+// MarkSaleReturned 把销售单标记为已退货；记录不存在或归属不符时返回 ErrSaleNotFound。
+func (f *fakeResaleWriter) MarkSaleReturned(_ context.Context, userID, purchaseID, saleID int64, updatedAtUnix int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.markReturnedCalls++
+	if f.markReturnedErr != nil {
+		return f.markReturnedErr
+	}
+	// existing、ok 保存原记录及其是否存在。
+	existing, ok := f.sales.sales[saleID]
+	if !ok || existing.UserID != userID || existing.PurchaseID != purchaseID {
+		return ErrSaleNotFound
+	}
+	// 只改退货标记与更新时间：成交金额与成交时间是历史事实，退货不得改写。
+	existing.Returned = true
+	existing.UpdatedAtUnix = updatedAtUnix
+	f.sales.sales[saleID] = existing
+	return nil
+}
+
+// CreateReturn 写入退货记录并返回主键。
+func (f *fakeResaleWriter) CreateReturn(_ context.Context, record Return) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createReturnCalls++
+	if f.createReturnErr != nil {
+		return 0, f.createReturnErr
+	}
+	record.ID = f.returns.nextID
+	f.returns.nextID++
+	f.returns.returns[record.ID] = record
+	return record.ID, nil
+}
+
+// UpdatePurchaseStatus 只更新采购单状态与更新时间；记录不存在或归属不符时返回 ErrPurchaseNotFound。
+func (f *fakeResaleWriter) UpdatePurchaseStatus(_ context.Context, userID, purchaseID int64, status string, updatedAtUnix int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updateStatusCalls++
+	f.gotPurchaseStatus = status
+	if f.updateStatusErr != nil {
+		return f.updateStatusErr
+	}
+	// existing、ok 保存原记录及其是否存在。
+	existing, ok := f.purchases.purchases[purchaseID]
+	if !ok || existing.UserID != userID {
+		return ErrPurchaseNotFound
+	}
+	// 只改状态与更新时间：全字段覆盖会重算并覆盖冻结底价，也容易丢上架时间。
+	existing.Status = status
+	existing.UpdatedAtUnix = updatedAtUnix
+	f.purchases.purchases[purchaseID] = existing
+	return nil
+}
+
+// copySales 复制销售单映射，用于事务失败时回滚。
+func copySales(source map[int64]Sale) map[int64]Sale {
+	// copied 是与来源同容量的新映射。
+	copied := make(map[int64]Sale, len(source))
+	// id、sale 是遍历 source 时的键值对。
+	for id, sale := range source {
+		copied[id] = sale
+	}
+	return copied
+}
+
+// copyReturns 复制退货记录映射，用于事务失败时回滚。
+func copyReturns(source map[int64]Return) map[int64]Return {
+	// copied 是与来源同容量的新映射。
+	copied := make(map[int64]Return, len(source))
+	// id、record 是遍历 source 时的键值对。
+	for id, record := range source {
+		copied[id] = record
+	}
+	return copied
+}
+
+// copyPurchases 复制采购单映射，用于事务失败时回滚。
+func copyPurchases(source map[int64]Purchase) map[int64]Purchase {
+	// copied 是与来源同容量的新映射。
+	copied := make(map[int64]Purchase, len(source))
+	// id、purchase 是遍历 source 时的键值对。
+	for id, purchase := range source {
+		copied[id] = purchase
+	}
+	return copied
+}
+
+// fakeLiquidityReader 是内存版已售耗时明细读取端口。
+type fakeLiquidityReader struct {
+	// mu 保护全部字段。
+	mu sync.Mutex
+	// rows 是按用户保存的耗时明细。
+	rows map[int64][]LiquidityRow
+	// err 非空时所有读取返回该错误。
+	err error
+	// calls 记录读取次数，用于确认筛选会按类目读流动性。
+	calls int
+}
+
+// newFakeLiquidityReader 创建空读取端口。
+func newFakeLiquidityReader() *fakeLiquidityReader {
+	return &fakeLiquidityReader{rows: map[int64][]LiquidityRow{}}
+}
+
+// ListLiquidityElapsedSeconds 返回该用户的耗时明细；没有数据时返回空切片。
+func (f *fakeLiquidityReader) ListLiquidityElapsedSeconds(_ context.Context, userID int64) ([]LiquidityRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.rows[userID], nil
+}
+
+// fakeLiquidityStatsReader 是内存版类目流动性读取端口，供筛选服务测试直接注入。
+type fakeLiquidityStatsReader struct {
+	// mu 保护全部字段。
+	mu sync.Mutex
+	// stats 按「用户 + 类目」保存流动性参照。
+	stats map[string]LiquidityStats
+	// err 非空时所有读取返回该错误。
+	err error
+	// calls 记录读取次数。
+	calls int
+	// gotCategory 记录最近一次收到的类目，用于验证按候选类目读取。
+	gotCategory string
+}
+
+// newFakeLiquidityStatsReader 创建空读取端口。
+func newFakeLiquidityStatsReader() *fakeLiquidityStatsReader {
+	return &fakeLiquidityStatsReader{stats: map[string]LiquidityStats{}}
+}
+
+// liquidityStatsKey 拼出「用户 + 类目」的内存键。
+func liquidityStatsKey(userID int64, category string) string {
+	return string(rune(userID)) + "\x00" + category
+}
+
+// LiquidityStatsByCategory 返回该类目的流动性参照；未预置时返回零值。
+func (f *fakeLiquidityStatsReader) LiquidityStatsByCategory(_ context.Context, userID int64, category string) (LiquidityStats, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.gotCategory = category
+	if f.err != nil {
+		return LiquidityStats{}, f.err
+	}
+	return f.stats[liquidityStatsKey(userID, category)], nil
+}

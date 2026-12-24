@@ -14,6 +14,7 @@ import { ApiError } from '../../../shared/http/client';
 import {
   addResaleCandidate,
   addResaleInspection,
+  addResaleReturn,
   createResaleDraft,
   createResalePurchase,
   deleteResaleCandidate,
@@ -32,12 +33,18 @@ import {
   listResaleInspections,
   listResaleMarketCategories,
   listResaleMarketSamples,
+  listResalePressures,
   listResalePurchases,
+  listResaleReturns,
+  listResaleSaleCandidates,
+  listResaleSales,
   publishResaleDraft,
   recommendDraftCategory,
+  registerResaleSale,
   saveResaleCostSettings,
   screenResaleCandidate,
   searchResaleMarket,
+  summarizeResaleProfits,
   toAccountOption,
   toCandidate,
   toCostSettings,
@@ -49,25 +56,35 @@ import {
   toMarketSearchResult,
   toMarketStats,
   toParsedCandidate,
+  toPressure,
+  toPressureAdvice,
+  toProfitCategoryRows,
+  toProfitMonthRows,
+  toProfitPurchaseRows,
+  toProfitSummary,
+  toProfitTotals,
   toPurchase,
+  toReturn,
+  toSale,
+  toSaleCandidate,
   toScreeningLayer,
   toScreeningResult,
   updateResaleCandidateDecision,
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
-import type { ResaleDraftDraft, ResaleInspectionDraft, ResalePurchaseDraft } from './types';
+import type { ResaleDraftDraft, ResaleInspectionDraft, ResalePurchaseDraft, ResaleReturnDraft, ResaleSaleDraft } from './types';
 
 // purchaseTransport 是转换测试使用的完整采购单传输对象，金额为服务端元字符串。
 const purchaseTransport = {
   id: 3, source_item_id: 'src-1', source_url: 'https://example.invalid/item', title: 'iPad Pro', category: '平板电脑',
   condition_note: '屏幕无划痕', accessories: '原装充电器', buy_price: '100.00', buy_shipping: '10.00',
   sell_shipping: '0.00', target_profit: '30.00', expected_price: '0.00', floor_price: '144.33',
-  status: 'pending_inspect' as const, listed_cookie_id: '', listed_item_id: '', bought_at: 0, created_at: 1, updated_at: 2,
+  status: 'pending_inspect' as const, listed_cookie_id: '', listed_item_id: '', bought_at: 0, listed_at: 0, created_at: 1, updated_at: 2,
 };
 
-// costSettingsTransport 是转换测试使用的成本参数传输对象，费率单位为万分比。
-const costSettingsTransport = { platform_fee_bps: 100, return_loss_bps: 200, default_sell_shipping: '12.00', default_target_profit: '30.00', updated_at: 9 };
+// costSettingsTransport 是转换测试使用的成本参数传输对象，费率单位为万分比，压货阈值单位为天。
+const costSettingsTransport = { platform_fee_bps: 100, return_loss_bps: 200, default_sell_shipping: '12.00', default_target_profit: '30.00', pressure_days: 0, updated_at: 9 };
 
 // draft 是创建与更新测试共用的最小合法采购单草稿。
 const draft: ResalePurchaseDraft = {
@@ -92,12 +109,12 @@ describe('转卖台账 API 适配器', /* 台账 API 测试覆盖 DTO 转换、�
       id: 3, sourceItemId: 'src-1', sourceUrl: 'https://example.invalid/item', title: 'iPad Pro', category: '平板电脑',
       conditionNote: '屏幕无划痕', accessories: '原装充电器', buyPrice: '100.00', buyShipping: '10.00',
       sellShipping: '0.00', targetProfit: '30.00', expectedPrice: '0.00', floorPrice: '144.33',
-      status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, createdAt: 1, updatedAt: 2,
+      status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
     });
   });
 
   test('成本参数传输对象转换为 UI 模型并保留万分比整数', /* 当前回调验证费率不被提前换算成百分比。 */ () => {
-    expect(toCostSettings(costSettingsTransport)).toEqual({ platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', updatedAt: 9 });
+    expect(toCostSettings(costSettingsTransport)).toEqual({ platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 0, updatedAt: 9 });
   });
 
   test('列表请求在无筛选时不带查询参数', /* 当前回调验证全部状态不产生 status 查询。 */ async () => {
@@ -153,8 +170,8 @@ describe('转卖台账 API 适配器', /* 台账 API 测试覆盖 DTO 转换、�
     expect(settings.platformFeeBps).toBe(100);
 
     putMock.mockResolvedValue({ data: costSettingsTransport });
-    await saveResaleCostSettings({ platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00' });
-    expect(putMock).toHaveBeenCalledWith('/api/v1/resale/cost-settings', expect.objectContaining({ body: { platform_fee_bps: 100, return_loss_bps: 200, default_sell_shipping: '12.00', default_target_profit: '30.00' } }));
+    await saveResaleCostSettings({ platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7 });
+    expect(putMock).toHaveBeenCalledWith('/api/v1/resale/cost-settings', expect.objectContaining({ body: { platform_fee_bps: 100, return_loss_bps: 200, default_sell_shipping: '12.00', default_target_profit: '30.00', pressure_days: 7 } }));
   });
 });
 
@@ -468,5 +485,302 @@ describe('验货门禁与上架草稿 API 适配器', /* 验货与草稿测试�
     expect(postMock).toHaveBeenCalledWith('/api/v1/items/publish-categories/recommend', expect.objectContaining({ body: { cookie_id: 'cookie-1', keyword: '显示器' } }));
     postMock.mockResolvedValue({ data: { success: false, category: { cat_id: '', cat_name: '' } } });
     expect(await recommendDraftCategory('cookie-1', '显示器')).toBeNull();
+  });
+});
+
+// saleCandidateTransport 是可登记成交候选转换测试使用的完整传输对象；金额原文与时间原文按平台格式原样保留，amount_valid 为 false 时该候选禁止登记。
+const saleCandidateTransport = {
+  order_id: 'ord-1', cookie_id: 'cookie-1', item_id: 'item-1', amount: '¥1,299.00', amount_price: '1299.00', amount_valid: true,
+  quantity: '1', order_status: 'pending_ship', buyer_id: 'buyer-1', created_at: '2026-01-02 10:00:00', paid_at: '2026-01-02 10:05:00', already_registered: false,
+};
+
+// saleTransport 是销售单转换测试使用的完整传输对象；金额为服务端元字符串，returned 标记该成交是否已发生卖出退货。
+const saleTransport = {
+  id: 31, purchase_id: 3, order_id: 'ord-1', cookie_id: 'cookie-1', item_id: 'item-1', amount: '1299.00',
+  quantity: '1', order_status: 'pending_ship', returned: false, sold_at: 1700000400, created_at: 1700000500, updated_at: 1700000600,
+};
+
+// returnTransport 是退货对账转换测试使用的完整传输对象；actual_loss 是使用者填写的服务端事实，转换层只原样搬运而不重算。
+const returnTransport = {
+  id: 41, purchase_id: 3, sale_id: 31, kind: 'sell_return' as const, responsibility: 'buyer' as const,
+  refund: '1299.00', actual_loss: '85.50', note: '买家以成色不符要求退货', occurred_at: 1700000700, created_at: 1700000800,
+};
+
+// profitTotalsTransport 是毛利金额集合转换测试使用的传输对象；六个金额单位都是元且可为负，负号与两位小数必须原样透传。
+const profitTotalsTransport = {
+  sale_count: 2, gross: '-12.50', platform_fee: '13.00', return_loss: '26.00', estimated_net: '-51.50', actual_loss: '85.50', actual_net: '-111.00',
+};
+
+// profitMonthRowTransport 是按成交月份聚合的单个传输行；月份口径不含实际损失，因此没有 actual_loss 与 actual_net。
+const profitMonthRowTransport = { month: '2026-01', sale_count: 2, gross: '-12.50', platform_fee: '13.00', return_loss: '26.00', estimated_net: '-51.50' };
+
+// profitSummaryTransport 是毛利看板转换测试使用的完整传输对象；truncated 为 true 时看板不得被当作完整数据。
+const profitSummaryTransport = {
+  totals: profitTotalsTransport,
+  by_category: [{ category: '平板电脑', totals: profitTotalsTransport }],
+  by_purchase: [{ purchase_id: 3, title: 'iPad Pro', category: '平板电脑', cost_known: false, totals: profitTotalsTransport }],
+  by_month: [profitMonthRowTransport],
+  truncated: true,
+  warnings: ['明细读取已被硬上限截断'],
+};
+
+// pressureAdviceTransport 是压货降价建议转换测试使用的传输对象；预期售价未校准时建议价与下探幅度都是 0.00，页面不得当成真实定价。
+const pressureAdviceTransport = {
+  pressure_days: 45, threshold_days: 30, over_days: 15, expected_price: '0.00', floor_price: '144.33',
+  suggested_price: '0.00', actual_drop: '0.00', reason: '预期售价尚未校准，暂不建议改价',
+};
+
+// pressureTransport 是压货提醒转换测试使用的完整传输对象；上架时间恒为正，提醒只提示而不携带任何可执行改价动作。
+const pressureTransport = {
+  purchase_id: 3, title: 'iPad Pro', category: '平板电脑', listed_cookie_id: 'cookie-1', listed_item_id: 'item-1',
+  listed_at: 1700000000, advice: pressureAdviceTransport,
+};
+
+// saleDraft 是成交登记测试使用的最小合法草稿；只有订单标识与成交时间可写，成交金额与订单状态一律由服务端从本地订单事实读取。
+const saleDraft: ResaleSaleDraft = { orderId: 'ord-1', soldAt: 1700000400 };
+
+// returnDraft 是退货登记测试使用的最小合法草稿；类型与责任方必须由使用者显式选定，未选择时转换请求会直接抛出。
+const returnDraft: ResaleReturnDraft = {
+  saleId: 31, kind: 'sell_return', responsibility: 'buyer', refund: '1299.00', actualLoss: '85.50', note: '买家以成色不符要求退货', occurredAt: 1700000700,
+};
+
+// readFixturesByPath 保存只读端点路径字面量到默认成功载荷的映射；列表端点的载荷是裸数组，看板端点的载荷是单个对象。
+const readFixturesByPath: Record<string, unknown> = {
+  '/api/v1/resale/purchases/{purchase_id}/sale-candidates': [saleCandidateTransport],
+  '/api/v1/resale/sales': [saleTransport],
+  '/api/v1/resale/purchases/{purchase_id}/returns': [returnTransport],
+  '/api/v1/resale/profits/summary': profitSummaryTransport,
+  '/api/v1/resale/pressures': [pressureTransport],
+};
+
+// writeFixturesByPath 保存写入端点路径字面量到落库后完整记录的映射；写入端点一律返回单条记录而不是列表。
+const writeFixturesByPath: Record<string, unknown> = {
+  '/api/v1/resale/purchases/{purchase_id}/sales': saleTransport,
+  '/api/v1/resale/purchases/{purchase_id}/returns': returnTransport,
+};
+
+describe('成交登记、退货对账与毛利核算 API 适配器', /* 第四批测试覆盖成交候选与销售单、退货对账、毛利三个聚合切片与压货提醒的转换、端点与失败传播。 */ () => {
+  beforeEach(/* 当前回调重置全部替身（含一次性返回值队列）并按端点装载销售单、退货与毛利夹具。 */ () => {
+    vi.resetAllMocks();
+    getMock.mockImplementation(/* path 是适配器传给契约客户端的端点路径字面量。 */ (path: string) => Promise.resolve({ data: readFixturesByPath[path] ?? [] }));
+    postMock.mockImplementation(/* path 是适配器传给契约客户端的端点路径字面量。 */ (path: string) => Promise.resolve({ data: writeFixturesByPath[path] ?? saleTransport }));
+  });
+
+  test('成交候选传输对象转换为 UI 模型并原样保留金额与时间原文', /* 当前回调验证平台原文不被解析或换算，且金额不可解析的候选仍完整返回供页面禁用。 */ () => {
+    expect(toSaleCandidate(saleCandidateTransport)).toEqual({
+      orderId: 'ord-1', cookieId: 'cookie-1', itemId: 'item-1', amount: '¥1,299.00', amountPrice: '1299.00', amountValid: true,
+      quantity: '1', orderStatus: 'pending_ship', buyerId: 'buyer-1', createdAt: '2026-01-02 10:00:00', paidAt: '2026-01-02 10:05:00', alreadyRegistered: false,
+    });
+    expect(toSaleCandidate({ ...saleCandidateTransport, amount: '', amount_price: '0.00', amount_valid: false, already_registered: true })).toMatchObject({
+      amount: '', amountPrice: '0.00', amountValid: false, alreadyRegistered: true,
+    });
+  });
+
+  test('销售单传输对象转换为 UI 模型并保留服务端金额字符串', /* 当前回调验证金额不重算且退货标记随成交一起透出。 */ () => {
+    expect(toSale(saleTransport)).toEqual({
+      id: 31, purchaseId: 3, orderId: 'ord-1', cookieId: 'cookie-1', itemId: 'item-1', amount: '1299.00',
+      quantity: '1', orderStatus: 'pending_ship', returned: false, soldAt: 1700000400, createdAt: 1700000500, updatedAt: 1700000600,
+    });
+    expect(toSale({ ...saleTransport, returned: true }).returned).toBe(true);
+  });
+
+  test('退货记录传输对象转换为 UI 模型并保留使用者填写的实际损失', /* 当前回调验证实际损失不被退货损耗覆盖，且买入退款不携带销售单。 */ () => {
+    expect(toReturn(returnTransport)).toEqual({
+      id: 41, purchaseId: 3, saleId: 31, kind: 'sell_return', responsibility: 'buyer', refund: '1299.00',
+      actualLoss: '85.50', note: '买家以成色不符要求退货', occurredAt: 1700000700, createdAt: 1700000800,
+    });
+    expect(toReturn({ ...returnTransport, kind: 'buy_refund', sale_id: 0 })).toMatchObject({ kind: 'buy_refund', saleId: 0, actualLoss: '85.50' });
+  });
+
+  test('毛利金额集合六个金额原样透传且负值不被截断', /* 当前回调验证负毛利与负净利按带符号元字符串送达页面。 */ () => {
+    expect(toProfitTotals(profitTotalsTransport)).toEqual({
+      saleCount: 2, gross: '-12.50', platformFee: '13.00', returnLoss: '26.00', estimatedNet: '-51.50', actualLoss: '85.50', actualNet: '-111.00',
+    });
+    expect(toProfitTotals({ ...profitTotalsTransport, gross: '-0.05', estimated_net: '-0.05', actual_net: '-0.05' })).toMatchObject({
+      gross: '-0.05', estimatedNet: '-0.05', actualNet: '-0.05',
+    });
+  });
+
+  test('按类目聚合行在响应非数组时归一为空列表', /* 当前回调验证异常载荷不会让看板遍历失败。 */ () => {
+    expect(toProfitCategoryRows([{ category: '平板电脑', totals: profitTotalsTransport }])).toEqual([{ category: '平板电脑', totals: toProfitTotals(profitTotalsTransport) }]);
+    expect(toProfitCategoryRows(null)).toEqual([]);
+    expect(toProfitCategoryRows(undefined)).toEqual([]);
+    expect(toProfitCategoryRows({ category: '平板电脑', totals: profitTotalsTransport } as never)).toEqual([]);
+  });
+
+  test('按批次聚合行保留成本不可读标记并在响应非数组时归一为空列表', /* 当前回调验证成本缺失只提示而不丢弃该批次成交。 */ () => {
+    expect(toProfitPurchaseRows(profitSummaryTransport.by_purchase)).toEqual([{
+      purchaseId: 3, title: 'iPad Pro', category: '平板电脑', costKnown: false, totals: toProfitTotals(profitTotalsTransport),
+    }]);
+    expect(toProfitPurchaseRows([{ purchase_id: 9, title: '未知批次', category: '', cost_known: true, totals: profitTotalsTransport }])).toEqual([{
+      purchaseId: 9, title: '未知批次', category: '', costKnown: true, totals: toProfitTotals(profitTotalsTransport),
+    }]);
+    expect(toProfitPurchaseRows(null)).toEqual([]);
+    expect(toProfitPurchaseRows(undefined)).toEqual([]);
+    expect(toProfitPurchaseRows('2026-01' as never)).toEqual([]);
+  });
+
+  test('按成交月份聚合行不含实际损失与实际净利', /* 当前回调验证月份口径不会泄漏采购单归属的实际损失。 */ () => {
+    // rows 是按成交月份聚合后的 UI 行集合。
+    const rows = toProfitMonthRows([profitMonthRowTransport]);
+    expect(rows).toEqual([{ month: '2026-01', saleCount: 2, gross: '-12.50', platformFee: '13.00', returnLoss: '26.00', estimatedNet: '-51.50' }]);
+    expect(Object.keys(rows[0]).sort()).toEqual(['estimatedNet', 'gross', 'month', 'platformFee', 'returnLoss', 'saleCount']);
+    expect(rows[0]).not.toHaveProperty('actualLoss');
+    expect(rows[0]).not.toHaveProperty('actualNet');
+    expect(toProfitMonthRows([{ ...profitMonthRowTransport, actual_loss: '85.50', actual_net: '-111.00' } as never])[0]).not.toHaveProperty('actualLoss');
+    expect(toProfitMonthRows(null)).toEqual([]);
+    expect(toProfitMonthRows(undefined)).toEqual([]);
+    expect(toProfitMonthRows('2026-01' as never)).toEqual([]);
+  });
+
+  test('毛利看板在聚合切片与警示非数组时归一为空数组', /* 当前回调验证截断标记与警示文本语义不丢失，且警示数组不与响应共享引用。 */ () => {
+    // summary 是完整看板转换后的 UI 模型。
+    const summary = toProfitSummary(profitSummaryTransport);
+    expect(summary).toEqual({
+      totals: toProfitTotals(profitTotalsTransport),
+      byCategory: [{ category: '平板电脑', totals: toProfitTotals(profitTotalsTransport) }],
+      byPurchase: [{ purchaseId: 3, title: 'iPad Pro', category: '平板电脑', costKnown: false, totals: toProfitTotals(profitTotalsTransport) }],
+      byMonth: [{ month: '2026-01', saleCount: 2, gross: '-12.50', platformFee: '13.00', returnLoss: '26.00', estimatedNet: '-51.50' }],
+      truncated: true,
+      warnings: ['明细读取已被硬上限截断'],
+    });
+    expect(summary.warnings).not.toBe(profitSummaryTransport.warnings);
+    expect(toProfitSummary({ ...profitSummaryTransport, by_category: null as never, by_purchase: undefined as never, by_month: {} as never, warnings: null as never })).toMatchObject({
+      byCategory: [], byPurchase: [], byMonth: [], warnings: [], truncated: true,
+    });
+  });
+
+  test('压货降价建议与压货提醒转换为 UI 模型且未校准时建议价保持零值', /* 当前回调验证未校准建议不会被页面当成真实定价。 */ () => {
+    expect(toPressureAdvice(pressureAdviceTransport)).toEqual({
+      pressureDays: 45, thresholdDays: 30, overDays: 15, expectedPrice: '0.00', floorPrice: '144.33',
+      suggestedPrice: '0.00', actualDrop: '0.00', reason: '预期售价尚未校准，暂不建议改价',
+    });
+    expect(toPressureAdvice({ ...pressureAdviceTransport, expected_price: '169.00', suggested_price: '152.10', actual_drop: '16.90' })).toMatchObject({
+      expectedPrice: '169.00', suggestedPrice: '152.10', actualDrop: '16.90',
+    });
+    expect(toPressure(pressureTransport)).toEqual({
+      purchaseId: 3, title: 'iPad Pro', category: '平板电脑', listedCookieId: 'cookie-1', listedItemId: 'item-1',
+      listedAt: 1700000000, advice: toPressureAdvice(pressureAdviceTransport),
+    });
+  });
+
+  test('默认夹具按端点路径给出成交、退货与毛利的成功载荷', /* 当前回调验证夹具表与端点路径字面量一一对应，不存在错配。 */ async () => {
+    expect(await listResaleSaleCandidates(3)).toEqual([toSaleCandidate(saleCandidateTransport)]);
+    expect(await listResaleSales()).toEqual([toSale(saleTransport)]);
+    expect(await listResaleReturns(3)).toEqual([toReturn(returnTransport)]);
+    expect(await summarizeResaleProfits()).toEqual(toProfitSummary(profitSummaryTransport));
+    expect(await listResalePressures()).toEqual([toPressure(pressureTransport)]);
+    expect(await registerResaleSale(3, saleDraft)).toEqual(toSale(saleTransport));
+    expect(await addResaleReturn(3, returnDraft)).toEqual(toReturn(returnTransport));
+    expect(getMock.mock.calls.map(/* call 是一次契约客户端调用。 */ call => call[0])).toEqual([
+      '/api/v1/resale/purchases/{purchase_id}/sale-candidates',
+      '/api/v1/resale/sales',
+      '/api/v1/resale/purchases/{purchase_id}/returns',
+      '/api/v1/resale/profits/summary',
+      '/api/v1/resale/pressures',
+    ]);
+    expect(postMock.mock.calls.map(/* call 是一次契约客户端调用。 */ call => call[0])).toEqual([
+      '/api/v1/resale/purchases/{purchase_id}/sales',
+      '/api/v1/resale/purchases/{purchase_id}/returns',
+    ]);
+  });
+
+  test('候选订单列表按采购单主键请求并在非数组响应时归一为空列表', /* 当前回调验证该端点只读本地订单表且不产生任何写入调用。 */ async () => {
+    getMock.mockResolvedValue({ data: [saleCandidateTransport] });
+    expect(await listResaleSaleCandidates(3)).toEqual([toSaleCandidate(saleCandidateTransport)]);
+    expect(getMock).toHaveBeenCalledWith('/api/v1/resale/purchases/{purchase_id}/sale-candidates', expect.objectContaining({ params: { path: { purchase_id: 3 } } }));
+    expect(postMock).not.toHaveBeenCalled();
+    getMock.mockResolvedValue({ data: null });
+    expect(await listResaleSaleCandidates(3)).toEqual([]);
+  });
+
+  test('成交登记只提交订单标识与成交时间', /* 当前回调验证金额、数量与订单状态不会被前端伪造而绕过订单核对。 */ async () => {
+    expect(await registerResaleSale(3, saleDraft)).toEqual(toSale(saleTransport));
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/purchases/{purchase_id}/sales', expect.objectContaining({ params: { path: { purchase_id: 3 } } }));
+    // body 是成交登记实际提交的请求体。
+    const body = postMock.mock.calls[0][1].body;
+    expect(body).toEqual({ order_id: 'ord-1', sold_at: 1700000400 });
+    expect(Object.keys(body).sort()).toEqual(['order_id', 'sold_at']);
+    expect(body).not.toHaveProperty('amount');
+    expect(body).not.toHaveProperty('quantity');
+    expect(body).not.toHaveProperty('order_status');
+    expect(getMock).not.toHaveBeenCalled();
+  });
+
+  test('销售单列表不携带任何参数并在非数组响应时归一为空列表', /* 当前回调验证该端点在生成契约里没有 path 与 query。 */ async () => {
+    getMock.mockResolvedValue({ data: [saleTransport] });
+    expect(await listResaleSales()).toEqual([toSale(saleTransport)]);
+    expect(getMock).toHaveBeenCalledWith('/api/v1/resale/sales', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(getMock.mock.calls[0][1]).not.toHaveProperty('params');
+    expect(Object.keys(getMock.mock.calls[0][1])).toEqual(['signal']);
+    getMock.mockResolvedValue({ data: null });
+    expect(await listResaleSales()).toEqual([]);
+  });
+
+  test('退货列表按采购单主键请求并在非数组响应时归一为空列表', /* 当前回调验证归属键下推到服务端而不是本地过滤。 */ async () => {
+    getMock.mockResolvedValue({ data: [returnTransport] });
+    expect(await listResaleReturns(3)).toEqual([toReturn(returnTransport)]);
+    expect(getMock).toHaveBeenCalledWith('/api/v1/resale/purchases/{purchase_id}/returns', expect.objectContaining({ params: { path: { purchase_id: 3 } } }));
+    getMock.mockResolvedValue({ data: null });
+    expect(await listResaleReturns(3)).toEqual([]);
+  });
+
+  test('退货登记提交完整请求体且类型或责任方未选择时拒绝提交', /* 当前回调验证未选择时绝不静默写成任何一种取值，也不会发出请求。 */ async () => {
+    postMock.mockResolvedValue({ data: returnTransport });
+    expect(await addResaleReturn(3, returnDraft)).toEqual(toReturn(returnTransport));
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/purchases/{purchase_id}/returns', expect.objectContaining({
+      params: { path: { purchase_id: 3 } },
+      body: { sale_id: 31, kind: 'sell_return', responsibility: 'buyer', refund: '1299.00', actual_loss: '85.50', note: '买家以成色不符要求退货', occurred_at: 1700000700 },
+    }));
+    expect(postMock).toHaveBeenCalledTimes(1);
+    await expect(addResaleReturn(3, { ...returnDraft, kind: '' })).rejects.toThrow('请先选择退货类型');
+    await expect(addResaleReturn(3, { ...returnDraft, responsibility: '' })).rejects.toThrow('请先选择责任方');
+    expect(postMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('毛利看板读取不携带任何参数并返回归一后的看板模型', /* 当前回调验证看板只读本地数据且不夹带筛选条件。 */ async () => {
+    getMock.mockResolvedValue({ data: profitSummaryTransport });
+    expect(await summarizeResaleProfits()).toEqual(toProfitSummary(profitSummaryTransport));
+    expect(getMock).toHaveBeenCalledWith('/api/v1/resale/profits/summary', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(getMock.mock.calls[0][1]).not.toHaveProperty('params');
+    expect(Object.keys(getMock.mock.calls[0][1])).toEqual(['signal']);
+  });
+
+  test('压货提醒列表不携带任何参数并在非数组响应时归一为空列表', /* 当前回调验证没有成本参数时服务端空列表不会被渲染成错误。 */ async () => {
+    getMock.mockResolvedValue({ data: [pressureTransport] });
+    expect(await listResalePressures()).toEqual([toPressure(pressureTransport)]);
+    expect(getMock).toHaveBeenCalledWith('/api/v1/resale/pressures', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(getMock.mock.calls[0][1]).not.toHaveProperty('params');
+    expect(Object.keys(getMock.mock.calls[0][1])).toEqual(['signal']);
+    getMock.mockResolvedValue({ data: null });
+    expect(await listResalePressures()).toEqual([]);
+  });
+
+  test('候选订单读取与成交登记的失败原样传播', /* 当前回调验证未上架与金额不可解析等服务端拒绝不会被适配层吞掉。 */ async () => {
+    // notListedFailure 是采购单尚未上架时服务端返回的统一错误实例。
+    const notListedFailure = new ApiError(400, { code: 'purchase_not_listed', message: '采购单尚未上架' });
+    getMock.mockRejectedValue(notListedFailure);
+    await expect(listResaleSaleCandidates(3)).rejects.toBe(notListedFailure);
+    await expect(listResaleSaleCandidates(3)).rejects.toMatchObject({ status: 400, code: 'purchase_not_listed' });
+    postMock.mockRejectedValue(new ApiError(400, { code: 'invalid_amount', message: '订单金额无法解析' }));
+    await expect(registerResaleSale(3, saleDraft)).rejects.toBeInstanceOf(ApiError);
+    await expect(registerResaleSale(3, saleDraft)).rejects.toThrow('订单金额无法解析');
+  });
+
+  test('退货读取与退货登记的失败原样传播', /* 当前回调验证采购单不存在与销售单归属不符不会被静默当成成功。 */ async () => {
+    getMock.mockRejectedValue(new ApiError(404, { code: 'not_found', message: '采购单不存在' }));
+    await expect(listResaleReturns(3)).rejects.toBeInstanceOf(ApiError);
+    await expect(listResaleReturns(3)).rejects.toThrow('采购单不存在');
+    postMock.mockRejectedValue(new ApiError(400, { code: 'sale_not_owned', message: '销售单不属于该采购单' }));
+    await expect(addResaleReturn(3, returnDraft)).rejects.toThrow('销售单不属于该采购单');
+  });
+
+  test('销售单列表、毛利看板与压货提醒的服务端故障原样传播', /* 当前回调验证服务端故障不会被误当成空台账而静默放行。 */ async () => {
+    // serverFailure 是三个只读端点共用的服务端故障实例。
+    const serverFailure = new ApiError(500, { code: 'internal', message: '查询转卖台账失败' });
+    getMock.mockRejectedValue(serverFailure);
+    await expect(listResaleSales()).rejects.toBe(serverFailure);
+    await expect(summarizeResaleProfits()).rejects.toBe(serverFailure);
+    await expect(listResalePressures()).rejects.toBe(serverFailure);
   });
 });

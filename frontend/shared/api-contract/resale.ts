@@ -45,3 +45,27 @@ export type ResaleDraftCategoryTransport = components['schemas']['PublishCategor
 export type ResaleDraftCategoryRecommendationRequestTransport = components['schemas']['CategoryRecommendationRequest'];
 /** ResaleDraftCategoryRecommendationResponseTransport 表示生成的类目推荐响应；success 为 false 时类目字段不可信，不得写入草稿。 */
 export type ResaleDraftCategoryRecommendationResponseTransport = components['schemas']['CategoryRecommendationResponse'];
+/** ResaleSaleCandidateTransport 表示生成的可登记成交候选响应；金额原文只供人工核对，amount_valid 为 false 时禁止登记。 */
+export type ResaleSaleCandidateTransport = components['schemas']['ResaleSaleCandidate'];
+/** ResaleSaleTransport 表示生成的销售单响应；同一订单只能对应一条销售单。 */
+export type ResaleSaleTransport = components['schemas']['ResaleSale'];
+/** ResaleSaleRequestTransport 表示生成的销售单登记请求；成交时间缺省时由服务端按当前时间写入。 */
+export type ResaleSaleRequestTransport = components['schemas']['ResaleSaleRequest'];
+/** ResaleReturnTransport 表示生成的退货记录响应；买入退款的销售单主键恒为 0。 */
+export type ResaleReturnTransport = components['schemas']['ResaleReturn'];
+/** ResaleReturnRequestTransport 表示生成的退货登记请求；两个金额都按元字符串提交，空串按 0 处理。 */
+export type ResaleReturnRequestTransport = components['schemas']['ResaleReturnRequest'];
+/** ResaleProfitTotalsTransport 表示生成的毛利汇总响应；金额可为负，退货损耗与实际损失并列呈现而不得叠加。 */
+export type ResaleProfitTotalsTransport = components['schemas']['ResaleProfitTotals'];
+/** ResaleProfitCategoryRowTransport 表示生成的按类目聚合行；类目读不到时为空串。 */
+export type ResaleProfitCategoryRowTransport = components['schemas']['ResaleProfitCategoryRow'];
+/** ResaleProfitPurchaseRowTransport 表示生成的按批次聚合行；cost_known 为 false 时成本按 0 计入、毛利偏高。 */
+export type ResaleProfitPurchaseRowTransport = components['schemas']['ResaleProfitPurchaseRow'];
+/** ResaleProfitMonthRowTransport 表示生成的按成交月份聚合行；月份为 UTC 的 YYYY-MM，不含实际损失。 */
+export type ResaleProfitMonthRowTransport = components['schemas']['ResaleProfitMonthRow'];
+/** ResaleProfitSummaryTransport 表示生成的毛利看板响应；truncated 为 true 时不得被当作完整数据。 */
+export type ResaleProfitSummaryTransport = components['schemas']['ResaleProfitSummary'];
+/** ResalePressureAdviceTransport 表示生成的压货降价建议响应；预期售价未校准时建议价与下探幅度都是 0.00。 */
+export type ResalePressureAdviceTransport = components['schemas']['ResalePressureAdvice'];
+/** ResalePressureTransport 表示生成的压货提醒响应；上架时间恒为正，仅提示而不触发任何改价。 */
+export type ResalePressureTransport = components['schemas']['ResalePressure'];

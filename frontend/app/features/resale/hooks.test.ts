@@ -2,9 +2,11 @@
 import { act, renderHook } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { ApiError } from '../../../shared/http/client';
 import {
   addResaleCandidate,
   addResaleInspection,
+  addResaleReturn,
   createResaleDraft,
   createResalePurchase,
   deleteResaleCandidate,
@@ -16,17 +18,23 @@ import {
   listResaleCandidates,
   listResaleDrafts,
   listResaleInspections,
+  listResalePressures,
   listResalePurchases,
+  listResaleReturns,
+  listResaleSaleCandidates,
+  listResaleSales,
   publishResaleDraft,
   recommendDraftCategory,
+  registerResaleSale,
   saveResaleCostSettings,
   screenResaleCandidate,
   searchResaleMarket,
+  summarizeResaleProfits,
   updateResaleCandidateDecision,
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
-import { useResaleCandidates, useResaleCostSettings, useResaleDrafts, useResaleInspections, useResaleLedger, useResaleMarket } from './hooks';
+import { useResaleCandidates, useResaleCostSettings, useResaleDrafts, useResaleInspections, useResaleLedger, useResaleMarket, useResaleProfits, useResaleSales } from './hooks';
 import type {
   ResaleAccountOption,
   ResaleCandidate,
@@ -38,14 +46,22 @@ import type {
   ResaleInspection,
   ResaleInspectionDraft,
   ResaleMarketSearchResult,
+  ResalePressure,
+  ResaleProfitSummary,
   ResalePurchase,
   ResalePurchaseDraft,
+  ResaleReturn,
+  ResaleReturnDraft,
+  ResaleSale,
+  ResaleSaleCandidate,
+  ResaleSaleDraft,
   ResaleScreeningResult,
 } from './types';
 
 vi.mock('./api', () => ({
   addResaleCandidate: vi.fn(),
   addResaleInspection: vi.fn(),
+  addResaleReturn: vi.fn(),
   createResaleDraft: vi.fn(),
   createResalePurchase: vi.fn(),
   deleteResaleCandidate: vi.fn(),
@@ -57,12 +73,18 @@ vi.mock('./api', () => ({
   listResaleCandidates: vi.fn(),
   listResaleDrafts: vi.fn(),
   listResaleInspections: vi.fn(),
+  listResalePressures: vi.fn(),
   listResalePurchases: vi.fn(),
+  listResaleReturns: vi.fn(),
+  listResaleSaleCandidates: vi.fn(),
+  listResaleSales: vi.fn(),
   publishResaleDraft: vi.fn(),
   recommendDraftCategory: vi.fn(),
+  registerResaleSale: vi.fn(),
   saveResaleCostSettings: vi.fn(),
   screenResaleCandidate: vi.fn(),
   searchResaleMarket: vi.fn(),
+  summarizeResaleProfits: vi.fn(),
   updateResaleCandidateDecision: vi.fn(),
   updateResaleDraft: vi.fn(),
   updateResalePurchase: vi.fn(),
@@ -112,12 +134,26 @@ const removeDraftMock = vi.mocked(deleteResaleDraft);
 const publishDraftMock = vi.mocked(publishResaleDraft);
 // recommendCategoryMock 是类目推荐平台请求的可控测试替身。
 const recommendCategoryMock = vi.mocked(recommendDraftCategory);
+// saleCandidateListMock 是可登记成交候选读取的可控测试替身。
+const saleCandidateListMock = vi.mocked(listResaleSaleCandidates);
+// saleListMock 是销售单列表读取的可控测试替身。
+const saleListMock = vi.mocked(listResaleSales);
+// returnListMock 是退货记录读取的可控测试替身。
+const returnListMock = vi.mocked(listResaleReturns);
+// registerSaleMock 是销售单登记请求的可控测试替身。
+const registerSaleMock = vi.mocked(registerResaleSale);
+// addReturnMock 是退货登记请求的可控测试替身。
+const addReturnMock = vi.mocked(addResaleReturn);
+// profitsSummaryMock 是毛利看板读取的可控测试替身。
+const profitsSummaryMock = vi.mocked(summarizeResaleProfits);
+// pressureListMock 是压货提醒读取的可控测试替身。
+const pressureListMock = vi.mocked(listResalePressures);
 
 // purchase 是列表测试使用的最小采购单 UI 模型。
 const purchase: ResalePurchase = {
   id: 1, sourceItemId: '', sourceUrl: '', title: 'iPad Pro', category: '', conditionNote: '', accessories: '',
   buyPrice: '100.00', buyShipping: '10.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '0.00',
-  floorPrice: '144.33', status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, createdAt: 1, updatedAt: 2,
+  floorPrice: '144.33', status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
 };
 
 // draft 是保存测试使用的最小合法采购单草稿。
@@ -128,10 +164,10 @@ const draft: ResalePurchaseDraft = {
 };
 
 // settings 是成本参数测试使用的服务端返回值。
-const settings: ResaleCostSettings = { platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', updatedAt: 9 };
+const settings: ResaleCostSettings = { platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7, updatedAt: 9 };
 
 // costDraft 是成本参数保存测试使用的最小合法草稿。
-const costDraft: ResaleCostSettingsDraft = { platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00' };
+const costDraft: ResaleCostSettingsDraft = { platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7 };
 
 // StrictModeWrapperProps 描述 StrictMode 测试包装器接收的 React 子节点。
 interface StrictModeWrapperProps {
@@ -1181,5 +1217,467 @@ describe('useResaleDrafts', /* 当前测试组验证上架草稿的列表、可�
     expect(hook.result.current.drafts).toEqual([listing]);
     expect(draftListMock).toHaveBeenCalledTimes(1);
     hook.unmount();
+  });
+});
+
+// saleCandidate 是成交登记测试使用的最小候选订单，金额可解析且尚未登记过销售单。
+const saleCandidate: ResaleSaleCandidate = {
+  orderId: 'order-1', cookieId: 'cookie-1', itemId: 'item-1', amount: '¥199.00', amountPrice: '199.00',
+  amountValid: true, quantity: '1', orderStatus: 'paid', buyerId: 'buyer-1', createdAt: '2026-01-01', paidAt: '2026-01-02',
+  alreadyRegistered: false,
+};
+
+// registeredCandidate 是登记成交后重新读取到的候选，同一订单已标记为已登记。
+const registeredCandidate: ResaleSaleCandidate = { ...saleCandidate, alreadyRegistered: true };
+
+// staleSaleCandidate 是应当被代次保护丢弃的过期候选，订单标识来自上一个选择。
+const staleSaleCandidate: ResaleSaleCandidate = { ...saleCandidate, orderId: 'order-stale' };
+
+// sale 是成交登记测试使用的最小销售单，尚未发生卖出退货。
+const sale: ResaleSale = {
+  id: 51, purchaseId: 1, orderId: 'order-1', cookieId: 'cookie-1', itemId: 'item-1', amount: '199.00',
+  quantity: '1', orderStatus: 'paid', returned: false, soldAt: 100, createdAt: 101, updatedAt: 102,
+};
+
+// saleDraft 是登记成交测试使用的最小合法草稿，成交时间 0 表示交给服务端按当前时间写入。
+const saleDraft: ResaleSaleDraft = { orderId: 'order-1', soldAt: 0 };
+
+// saleReturn 是退货对账测试使用的最小卖出退货记录，指向一条已登记的销售单。
+const saleReturn: ResaleReturn = {
+  id: 61, purchaseId: 1, saleId: 51, kind: 'sell_return', responsibility: 'buyer',
+  refund: '199.00', actualLoss: '15.00', note: '买家拒收', occurredAt: 200, createdAt: 201,
+};
+
+// staleSaleReturn 是应当被代次保护丢弃的过期退货记录，归属上一个选择的采购单。
+const staleSaleReturn: ResaleReturn = { ...saleReturn, id: 62, purchaseId: 2, note: '过期退货' };
+
+// returnDraft 是登记退货测试使用的最小合法草稿，类型与责任方均已显式选定。
+const returnDraft: ResaleReturnDraft = {
+  saleId: 51, kind: 'sell_return', responsibility: 'buyer', refund: '199.00', actualLoss: '15.00', note: '买家拒收', occurredAt: 0,
+};
+
+// profitSummary 是毛利看板测试使用的最小汇总，truncated 为 false 表示明细未被硬上限截断。
+const profitSummary: ResaleProfitSummary = {
+  totals: { saleCount: 1, gross: '89.00', platformFee: '1.99', returnLoss: '3.98', estimatedNet: '83.03', actualLoss: '0.00', actualNet: '87.01' },
+  byCategory: [], byPurchase: [], byMonth: [], truncated: false, warnings: [],
+};
+
+// staleProfitSummary 是应当被代次保护丢弃的过期看板，毛利金额与截断标记均不同。
+const staleProfitSummary: ResaleProfitSummary = { ...profitSummary, totals: { ...profitSummary.totals, gross: '999.00' }, truncated: true };
+
+// pressure 是压货提醒测试使用的最小提醒，预期售价已校准因此建议价可读。
+const pressure: ResalePressure = {
+  purchaseId: 1, title: 'iPad Pro', category: '平板电脑', listedCookieId: 'cookie-1', listedItemId: 'item-1', listedAt: 100,
+  advice: {
+    pressureDays: 30, thresholdDays: 7, overDays: 23, expectedPrice: '199.00', floorPrice: '144.33',
+    suggestedPrice: '179.00', actualDrop: '20.00', reason: '已超出压货阈值 23 天',
+  },
+};
+
+// stalePressure 是应当被代次保护丢弃的过期压货提醒，归属另一个采购单。
+const stalePressure: ResalePressure = { ...pressure, purchaseId: 2, title: '旧批次' };
+
+// pendingResponse 返回一份由测试控制落地时机的挂起响应，用于制造迟到响应或卸载后的响应。
+const pendingResponse = <T>(): [Promise<T>, (value: T) => void] => {
+  // resolve 是测试用来让挂起响应落地的完成回调。
+  let resolve: (value: T) => void = () => undefined;
+  // promise 是尚未落地的响应，何时完成完全由测试决定。
+  const promise = new Promise<T>(/* promiseExecutor 把完成回调交给测试控制，用于制造迟到响应。 */ currentResolve => { resolve = currentResolve; });
+  return [promise, resolve];
+};
+
+describe('useResaleSales', /* 当前测试组验证成交登记与退货对账的切换代次、变更后唯一刷新、取消与卸载保护。 */ () => {
+  beforeEach(/* 当前回调彻底重置成交与退货 API 替身，避免 once 队列跨用例残留。 */ () => {
+    vi.resetAllMocks();
+    listMock.mockResolvedValue([purchase]);
+    saleCandidateListMock.mockResolvedValue([saleCandidate]);
+    saleListMock.mockResolvedValue([sale]);
+    returnListMock.mockResolvedValue([saleReturn]);
+    registerSaleMock.mockResolvedValue(sale);
+    addReturnMock.mockResolvedValue(saleReturn);
+  });
+
+  test('切换采购单时迟到的旧响应不会覆盖最新候选与退货', /* 当前回调验证代次保护覆盖两个并行读取。 */ async () => {
+    // [staleCandidates, resolveStaleCandidates] 是第一次选择留下的挂起候选响应及其完成回调。
+    const [staleCandidates, resolveStaleCandidates] = pendingResponse<ResaleSaleCandidate[]>();
+    // [staleReturns, resolveStaleReturns] 是第一次选择留下的挂起退货响应及其完成回调。
+    const [staleReturns, resolveStaleReturns] = pendingResponse<ResaleReturn[]>();
+    saleCandidateListMock.mockReturnValueOnce(staleCandidates).mockResolvedValueOnce([saleCandidate]);
+    returnListMock.mockReturnValueOnce(staleReturns).mockResolvedValueOnce([saleReturn]);
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    // pendingFirstSelect 是尚未完成的首次选择，它的两份读取都还挂着。
+    const pendingFirstSelect = hook.result.current.changePurchaseId(1);
+    await act(/* secondSelectAction 在首次读取未完成时切换到另一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(2);
+    });
+    await act(/* settleStaleAction 让过期的首次响应落地。 */ async () => {
+      resolveStaleCandidates([staleSaleCandidate]);
+      resolveStaleReturns([staleSaleReturn]);
+      await pendingFirstSelect.catch(/* pendingSelectError 是被代次保护丢弃的首次选择错误。 */ () => undefined);
+    });
+    expect(hook.result.current.purchaseId).toBe(2);
+    expect(saleCandidateListMock).toHaveBeenLastCalledWith(2, expect.anything());
+    expect(returnListMock).toHaveBeenLastCalledWith(2, expect.anything());
+    expect(hook.result.current.candidates).toEqual([saleCandidate]);
+    expect(hook.result.current.returns).toEqual([saleReturn]);
+    hook.unmount();
+  });
+
+  test('登记成交成功后同时刷新候选、退货与销售单', /* 当前回调验证变更后的三份本地列表都会重新读取。 */ async () => {
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* registerAction 执行一次成交登记并等待三份列表刷新。 */ async () => {
+      await hook.result.current.registerSale(saleDraft);
+    });
+    expect(registerSaleMock).toHaveBeenCalledWith(1, saleDraft, expect.anything());
+    expect(saleCandidateListMock).toHaveBeenCalledTimes(2);
+    expect(returnListMock).toHaveBeenCalledTimes(2);
+    expect(saleListMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.sales).toEqual([sale]);
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('登记退货成功后同时刷新候选、退货与销售单', /* 当前回调验证退货同样触发唯一一次三表刷新。 */ async () => {
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* returnAction 执行一次退货登记并等待三份列表刷新。 */ async () => {
+      await hook.result.current.addReturn(returnDraft);
+    });
+    expect(addReturnMock).toHaveBeenCalledWith(1, returnDraft, expect.anything());
+    expect(saleCandidateListMock).toHaveBeenCalledTimes(2);
+    expect(returnListMock).toHaveBeenCalledTimes(2);
+    expect(saleListMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('未选择采购单时拒绝提交并写入可读错误', /* 当前回调验证不会写出归属不明的销售单或退货记录。 */ async () => {
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* registerAction 在未选择采购单时尝试登记成交并断言错误向页面抛出。 */ async () => {
+      await expect(hook.result.current.registerSale(saleDraft)).rejects.toThrow('请先选择要登记成交的采购单');
+    });
+    expect(hook.result.current.error).toBe('请先选择要登记成交的采购单');
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* returnAction 在未选择采购单时尝试登记退货并断言错误向页面抛出。 */ async () => {
+      await expect(hook.result.current.addReturn(returnDraft)).rejects.toThrow('请先选择要登记退货的采购单');
+    });
+    expect(hook.result.current.error).toBe('请先选择要登记退货的采购单');
+    expect(registerSaleMock).not.toHaveBeenCalled();
+    expect(addReturnMock).not.toHaveBeenCalled();
+    expect(saleCandidateListMock).not.toHaveBeenCalled();
+    expect(returnListMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  test('登记成交成功但列表刷新失败时只提示且不撤销变更', /* 当前回调验证刷新失败不会把已完成的登记当成失败。 */ async () => {
+    saleCandidateListMock.mockResolvedValueOnce([saleCandidate]).mockResolvedValueOnce([registeredCandidate]);
+    saleListMock.mockRejectedValueOnce(new Error('刷新失败'));
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* registerAction 执行一次成交登记并等待销售单列表刷新失败。 */ async () => {
+      await hook.result.current.registerSale(saleDraft);
+    });
+    expect(registerSaleMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.error).toBe('销售单已登记，但列表刷新失败：刷新失败');
+    expect(hook.result.current.candidates).toEqual([registeredCandidate]);
+    expect(hook.result.current.returns).toEqual([saleReturn]);
+    expect(hook.result.current.sales).toEqual([]);
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('登记退货成功但列表刷新失败时只提示且不撤销变更', /* 当前回调验证退货的刷新失败同样只降级为提示。 */ async () => {
+    saleListMock.mockRejectedValueOnce(new Error('刷新失败'));
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* returnAction 执行一次退货登记并等待销售单列表刷新失败。 */ async () => {
+      await hook.result.current.addReturn(returnDraft);
+    });
+    expect(addReturnMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.error).toBe('退货记录已登记，但列表刷新失败：刷新失败');
+    expect(hook.result.current.candidates).toEqual([saleCandidate]);
+    expect(hook.result.current.returns).toEqual([saleReturn]);
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('变更进行中时重复提交被忽略', /* 当前回调验证在飞守卫不依赖渲染时机，连点不会发出第二个变更请求。 */ async () => {
+    // [pendingSale, resolveSale] 是挂起中的成交登记请求及其完成回调。
+    const [pendingSale, resolveSale] = pendingResponse<ResaleSale>();
+    registerSaleMock.mockReturnValueOnce(pendingSale);
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    // firstSale 是第一次登记成交，尚未完成。
+    const firstSale = hook.result.current.registerSale(saleDraft);
+    await act(/* secondSaleAction 在第一次登记未完成时发起第二次登记。 */ async () => {
+      await hook.result.current.registerSale(saleDraft);
+    });
+    expect(registerSaleMock).toHaveBeenCalledTimes(1);
+    await act(/* settleSaleAction 让第一次登记落地并等待唯一一次刷新。 */ async () => {
+      resolveSale(sale);
+      await firstSale;
+    });
+    expect(registerSaleMock).toHaveBeenCalledTimes(1);
+    expect(saleCandidateListMock).toHaveBeenCalledTimes(2);
+    hook.unmount();
+  });
+
+  test('登记成交失败时不刷新三份列表并继续抛出错误', /* 当前回调验证原始变更失败不会被刷新逻辑掩盖。 */ async () => {
+    registerSaleMock.mockRejectedValueOnce(new Error('订单不属于该采购单的上架账号'));
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定一个采购单。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* registerAction 执行一次失败的成交登记并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.registerSale(saleDraft)).rejects.toThrow('不属于该采购单');
+    });
+    expect(saleCandidateListMock).toHaveBeenCalledTimes(1);
+    expect(returnListMock).toHaveBeenCalledTimes(1);
+    expect(saleListMock).not.toHaveBeenCalled();
+    expect(hook.result.current.error).toBe('订单不属于该采购单的上架账号');
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('读取被取消时不写入错误提示', /* 当前回调验证取消造成的失败不会弹给用户。 */ async () => {
+    saleCandidateListMock.mockRejectedValueOnce(new Error('请求已取消'));
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 选定采购单，其中候选读取以取消结束。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.candidates).toEqual([]);
+    expect(hook.result.current.returns).toEqual([saleReturn]);
+    expect(hook.result.current.loading).toBe(false);
+    hook.unmount();
+  });
+
+  test('超时失败不含取消字样时按真实错误展示并继续抛出', /* 当前回调验证只有含取消字样的失败才被静默，超时仍需提示。 */ async () => {
+    saleCandidateListMock.mockRejectedValueOnce(new Error('请求超时，请稍后重试'));
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* selectAction 选定采购单，其中候选读取以超时结束。 */ async () => {
+      await expect(hook.result.current.changePurchaseId(1)).rejects.toThrow('请求超时');
+    });
+    expect(hook.result.current.error).toContain('请求超时');
+    expect(hook.result.current.candidates).toEqual([]);
+    hook.unmount();
+  });
+
+  test('卸载后取消全部在飞读取且迟到响应不再写入状态', /* 当前回调验证卸载清理会释放全部控制器并推进代次。 */ async () => {
+    // [pendingPurchases, resolvePurchases] 是挂起中的采购台账读取及其完成回调。
+    const [pendingPurchases, resolvePurchases] = pendingResponse<ResalePurchase[]>();
+    // [pendingCandidates, resolveCandidates] 是挂起中的候选读取及其完成回调。
+    const [pendingCandidates, resolveCandidates] = pendingResponse<ResaleSaleCandidate[]>();
+    // [pendingSales, resolveSales] 是挂起中的销售单读取及其完成回调。
+    const [pendingSales, resolveSales] = pendingResponse<ResaleSale[]>();
+    // [pendingReturns, resolveReturns] 是挂起中的退货读取及其完成回调。
+    const [pendingReturns, resolveReturns] = pendingResponse<ResaleReturn[]>();
+    listMock.mockReturnValueOnce(pendingPurchases);
+    saleCandidateListMock.mockReturnValueOnce(pendingCandidates);
+    saleListMock.mockReturnValueOnce(pendingSales);
+    returnListMock.mockReturnValueOnce(pendingReturns);
+    // hook 保存成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交登记 Hook 测试实例。 */ () => useResaleSales());
+    // pendingPurchasesLoad 是尚未完成的采购台账读取。
+    const pendingPurchasesLoad = hook.result.current.loadPurchases();
+    // pendingSelect 是尚未完成的选择切换，它同时挂着候选与退货两份读取。
+    const pendingSelect = hook.result.current.changePurchaseId(1);
+    // pendingSalesLoad 是尚未完成的销售单读取。
+    const pendingSalesLoad = hook.result.current.loadSales();
+    hook.unmount();
+    expect(listMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(saleCandidateListMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(returnListMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(saleListMock.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    await act(/* settleAction 让全部迟到响应在卸载后落地。 */ async () => {
+      resolvePurchases([purchase]);
+      resolveCandidates([saleCandidate]);
+      resolveSales([sale]);
+      resolveReturns([saleReturn]);
+      await pendingPurchasesLoad.catch(/* pendingPurchasesError 是卸载后被丢弃的台账读取错误。 */ () => undefined);
+      await pendingSelect.catch(/* pendingSelectError 是卸载后被丢弃的选择切换错误。 */ () => undefined);
+      await pendingSalesLoad.catch(/* pendingSalesError 是卸载后被丢弃的销售单读取错误。 */ () => undefined);
+    });
+    expect(hook.result.current.purchases).toEqual([]);
+    expect(hook.result.current.candidates).toEqual([]);
+    expect(hook.result.current.sales).toEqual([]);
+    expect(hook.result.current.returns).toEqual([]);
+    expect(hook.result.current.error).toBe('');
+  });
+
+  test('StrictMode 重挂载后仍能写入候选与退货', /* 当前回调验证模拟卸载不会永久阻断最新响应。 */ async () => {
+    // hook 保存 StrictMode 下成交登记 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建 StrictMode 成交登记 Hook 测试实例。 */ () => useResaleSales(), { wrapper: strictModeWrapper });
+    await act(/* selectAction 选定采购单并等待 StrictMode 重挂载后的状态更新。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    expect(hook.result.current.candidates).toEqual([saleCandidate]);
+    expect(hook.result.current.returns).toEqual([saleReturn]);
+    expect(saleCandidateListMock).toHaveBeenCalledTimes(1);
+    expect(returnListMock).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+});
+
+describe('useResaleProfits', /* 当前测试组验证毛利看板与压货提醒的只读边界、独立代次、失败与卸载保护。 */ () => {
+  beforeEach(/* 当前回调彻底重置毛利与压货 API 替身，避免 once 队列跨用例残留。 */ () => {
+    vi.resetAllMocks();
+    profitsSummaryMock.mockResolvedValue(profitSummary);
+    pressureListMock.mockResolvedValue([pressure]);
+  });
+
+  test('毛利看板只提供读取入口且不触发任何写请求', /* 当前回调验证压货提醒只提示，Hook 不暴露任何改价或写入口。 */ async () => {
+    // hook 保存毛利看板 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建毛利看板 Hook 测试实例。 */ () => useResaleProfits());
+    await act(/* loadAction 并行发起看板与压货提醒读取。 */ async () => {
+      await hook.result.current.loadProfits();
+      await hook.result.current.loadPressures();
+    });
+    expect(Object.keys(hook.result.current).sort()).toEqual(['error', 'loadPressures', 'loadProfits', 'loading', 'pressures', 'summary']);
+    expect(registerSaleMock).not.toHaveBeenCalled();
+    expect(addReturnMock).not.toHaveBeenCalled();
+    expect(updateMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+    expect(deleteMock).not.toHaveBeenCalled();
+    expect(decisionMock).not.toHaveBeenCalled();
+    expect(updateDraftMock).not.toHaveBeenCalled();
+    expect(removeDraftMock).not.toHaveBeenCalled();
+    expect(publishDraftMock).not.toHaveBeenCalled();
+    expect(saveSettingsMock).not.toHaveBeenCalled();
+    expect(addCandidateMock).not.toHaveBeenCalled();
+    expect(removeCandidateMock).not.toHaveBeenCalled();
+    expect(addInspectionMock).not.toHaveBeenCalled();
+    expect(searchMarketMock).not.toHaveBeenCalled();
+    expect(recommendCategoryMock).not.toHaveBeenCalled();
+    expect(hook.result.current.summary).toEqual(profitSummary);
+    expect(hook.result.current.pressures).toEqual([pressure]);
+    expect(hook.result.current.loading).toBe(false);
+    hook.unmount();
+  });
+
+  test('看板与压货提醒各自独立维护代次且旧响应不覆盖新响应', /* 当前回调验证两个读取互不牵连。 */ async () => {
+    // [staleSummary, resolveStaleSummary] 是挂起中的首次看板响应及其完成回调。
+    const [staleSummary, resolveStaleSummary] = pendingResponse<ResaleProfitSummary>();
+    // [stalePressureList, resolveStalePressureList] 是挂起中的首次压货响应及其完成回调。
+    const [stalePressureList, resolveStalePressureList] = pendingResponse<ResalePressure[]>();
+    profitsSummaryMock.mockReturnValueOnce(staleSummary).mockResolvedValueOnce(profitSummary);
+    pressureListMock.mockReturnValueOnce(stalePressureList).mockResolvedValueOnce([pressure]);
+    // hook 保存毛利看板 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建毛利看板 Hook 测试实例。 */ () => useResaleProfits());
+    // pendingProfits 是尚未落地的首次看板读取。
+    const pendingProfits = hook.result.current.loadProfits();
+    // pendingPressureLoad 是尚未落地的首次压货读取。
+    const pendingPressureLoad = hook.result.current.loadPressures();
+    await act(/* reloadProfitsAction 只重新读取看板，压货读取不应被打断。 */ async () => {
+      await hook.result.current.loadProfits();
+    });
+    expect(pressureListMock.mock.calls[0][0]?.signal?.aborted).toBe(false);
+    await act(/* reloadPressuresAction 重新读取压货提醒。 */ async () => {
+      await hook.result.current.loadPressures();
+    });
+    await act(/* settleStaleAction 让两份过期响应落地。 */ async () => {
+      resolveStaleSummary(staleProfitSummary);
+      resolveStalePressureList([stalePressure]);
+      await pendingProfits.catch(/* pendingProfitsError 是被代次保护丢弃的首次看板读取错误。 */ () => undefined);
+      await pendingPressureLoad.catch(/* pendingPressureError 是被代次保护丢弃的首次压货读取错误。 */ () => undefined);
+    });
+    expect(hook.result.current.summary).toEqual(profitSummary);
+    expect(hook.result.current.pressures).toEqual([pressure]);
+    hook.unmount();
+  });
+
+  test('看板读取失败时写入服务端原因并继续抛出', /* 当前回调验证统一错误 envelope 的消息能展示给用户。 */ async () => {
+    profitsSummaryMock.mockRejectedValueOnce(new ApiError(500, { code: 'resale_profit_failed', message: '毛利汇总失败', request_id: 'req-1' }));
+    // hook 保存毛利看板 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建毛利看板 Hook 测试实例。 */ () => useResaleProfits());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* loadAction 执行一次失败的看板读取并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.loadProfits()).rejects.toThrow('毛利汇总失败');
+    });
+    expect(hook.result.current.error).toBe('毛利汇总失败');
+    expect(hook.result.current.summary).toBeNull();
+    expect(hook.result.current.loading).toBe(false);
+    hook.unmount();
+  });
+
+  test('压货提醒读取失败时写入原因且不影响看板', /* 当前回调验证两个读取的失败彼此隔离。 */ async () => {
+    pressureListMock.mockRejectedValueOnce(new Error('压货提醒读取失败'));
+    // hook 保存毛利看板 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建毛利看板 Hook 测试实例。 */ () => useResaleProfits());
+    await act(/* loadAction 先成功读取看板。 */ async () => {
+      await hook.result.current.loadProfits();
+    });
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* pressureAction 执行一次失败的压货读取并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.loadPressures()).rejects.toThrow('压货提醒读取失败');
+    });
+    expect(hook.result.current.error).toBe('压货提醒读取失败');
+    expect(hook.result.current.summary).toEqual(profitSummary);
+    expect(hook.result.current.pressures).toEqual([]);
+    hook.unmount();
+  });
+
+  test('读取被取消时不写入错误提示', /* 当前回调验证取消造成的失败不会弹给用户。 */ async () => {
+    profitsSummaryMock.mockRejectedValueOnce(new Error('请求已取消'));
+    // hook 保存毛利看板 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建毛利看板 Hook 测试实例。 */ () => useResaleProfits());
+    await act(/* loadAction 执行一次被取消的看板读取。 */ async () => {
+      await hook.result.current.loadProfits();
+    });
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.summary).toBeNull();
+    expect(hook.result.current.loading).toBe(false);
+    hook.unmount();
+  });
+
+  test('卸载后取消两个在飞读取且迟到响应不再写入状态', /* 当前回调验证卸载清理会释放两个控制器并推进代次。 */ async () => {
+    // [pendingSummary, resolveSummary] 是挂起中的看板响应及其完成回调。
+    const [pendingSummary, resolveSummary] = pendingResponse<ResaleProfitSummary>();
+    // [pendingPressureList, resolvePressureList] 是挂起中的压货响应及其完成回调。
+    const [pendingPressureList, resolvePressureList] = pendingResponse<ResalePressure[]>();
+    profitsSummaryMock.mockReturnValueOnce(pendingSummary);
+    pressureListMock.mockReturnValueOnce(pendingPressureList);
+    // hook 保存毛利看板 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建毛利看板 Hook 测试实例。 */ () => useResaleProfits());
+    // pendingProfits 是尚未落地的看板读取。
+    const pendingProfits = hook.result.current.loadProfits();
+    // pendingPressureLoad 是尚未落地的压货读取。
+    const pendingPressureLoad = hook.result.current.loadPressures();
+    hook.unmount();
+    expect(profitsSummaryMock.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    expect(pressureListMock.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    await act(/* settleAction 让两份迟到响应在卸载后落地。 */ async () => {
+      resolveSummary(profitSummary);
+      resolvePressureList([pressure]);
+      await pendingProfits.catch(/* pendingProfitsError 是卸载后被丢弃的看板读取错误。 */ () => undefined);
+      await pendingPressureLoad.catch(/* pendingPressureError 是卸载后被丢弃的压货读取错误。 */ () => undefined);
+    });
+    expect(hook.result.current.summary).toBeNull();
+    expect(hook.result.current.pressures).toEqual([]);
+    expect(hook.result.current.error).toBe('');
   });
 });

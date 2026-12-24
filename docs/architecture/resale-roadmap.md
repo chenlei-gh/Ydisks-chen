@@ -297,6 +297,186 @@ POST   /api/v1/resale/drafts/{draft_id}/publish
 
 验收要点：毛利计算为纯函数并有聚焦测试；跨仓储原子操作走应用层 Unit of Work，handler 不直接 `BeginTx`。
 
+#### 3.4.1 第四批设计定稿（2026-12-24，写代码前定稿）
+
+以下为核实全部相关源码后的最终口径，与 §3.4 的范围描述冲突时**以本节为准**；实现与测试都必须照此执行，不得临场改口径。
+
+**零平台请求**
+
+本批全部能力只读本地事实（`orders`、`resale_*`）与使用者录入，**不新增任何 MTOP 请求**；因此不触碰 `mtop/pacer.go`、`TestProductionNeverInjectsHTTPClient` 与任何自动化顺序。
+
+**销售单连接键（与第三批门禁同一连接键）**
+
+- 按 `orders.(cookie_id, item_id)` ↔ `resale_purchases.(listed_cookie_id, listed_item_id)` 关联，命中即视为该采购单的成交订单。
+- 归属必须在 **SQL 内**限制：候选查询 join `cookies` 并带 `c.user_id=?`，且 `o.deleted_at IS NULL`，避免先查归属再读订单的 TOCTOU 泄漏；不读取也不解密任何账号凭证。
+- 候选查询为本地读，需要在 `orders` 上补 `(cookie_id, item_id)` 索引（现有只有 `cookie_id`、`(cookie_id, deleted_at)`、`(cookie_id, deleted_at, created_at DESC, order_id DESC)` 三个索引，按商品反查会退化为扫描）。
+- 销售单 `order_id` **必填且必须在本地 `orders` 表存在并匹配该采购单的上架账号与商品**，不允许凭空记账；同一 `order_id` 只能登记一条销售单（唯一索引守护），重复登记返回 409。
+- 采购单一件货对应销售单一对多（同一上架商品可能多次成交、买家取消后重拍），因此以「存在至少一条销售单」作为已售事实，不把销售单压成采购单的一列。
+- `orders.amount` 是字符串（`¥1,299.00` / `1299` / `1299.00` 均可能出现）。金额解析在 `internal/adapter` 完成（adapter 允许 import `internal/db`，应用层不允许），**解析失败必须报错，不得静默当 0**——当 0 会算出虚高毛利。
+- `sold_at_unix` 由调用方显式传入、缺省取服务当前时间；**不从 `orders.paid_at` / `created_at` 自动解析**（平台时间文本格式未实测，自动解析失败会造成错值）。订单的 `created_at` / `paid_at` 原文只作为候选列表的展示字段，供人工核对。
+
+**登记销售单的订单状态白名单**
+
+- 归一后只接受已付款及以后：`pending_ship`、`shipped`、`completed`、`refunding`。
+- 归一必须走 `db.NormalizeOrderStatus`（`internal/db/orders_ext.go`）：订单状态原文可能是数字码（`"2"`→`pending_ship`、`"1"`→`processing`、`"6"`→`cancelled`）或历史别名（`paid`/`pending_delivery`），直接比较原文会把已付款订单误判为未付款；空串归一为 `unknown`（**不是空串**）。
+- 拒绝分两类状态码：`processing`（未付款）与 `cancelled`（已取消）返回 `ErrOrderNotPaid`（**409**，语义是「订单状态与登记要求冲突」）；`unknown` 与任何不在白名单内的取值返回 `ValidationError`（**400**，语义是「输入不可用」）。两者都拒绝登记，但状态码必须可区分：已取消订单是业务事实冲突，无法识别的状态是输入问题。
+- 订单 `quantity` 原样记录并展示，**不参与任何算术**；毛利按整单金额计算，不做按件拆分。
+
+**登记前置校验（2026-12-24 补定）**
+
+- 采购单状态必须是 `listed` 才允许登记销售单；其它状态（`pending_inspect` / `inspected` / `sold` / `returned` / `abandoned`）返回 `ValidationError`（400）。理由：销售单连接键要求 `listed_cookie_id` 与 `listed_item_id` 非空且匹配订单，未上架的采购单不可能有对应订单；显式校验可防止把 `returned` / `abandoned` 的采购单重新标成已售。
+- 候选订单的 `cookie_id` / `item_id` 必须与采购单的 `listed_cookie_id` / `listed_item_id` **完全相等**，不等时返回 `ValidationError`（400）。销售单连接键是唯一关联依据，不允许登记到别的账号或别的商品上。
+- 订单金额解析（`db.NormalizeOrderAmount` 返回归一后的十进制**元**字符串）由 adapter 完成「元 → 分」整数换算，**解析失败必须报错，不得静默当 0**。应用层 `SaleCandidate` 携带 `AmountValid bool`：
+  - 候选**列表**（`GET .../sale-candidates`）遇到解析失败的订单**不报错**，`AmountCents` 为 0 且 `AmountValid=false`，前端据此禁用该行——一条脏订单不得让整个候选列表不可用；
+  - 登记路径（`POST .../sales`）遇到 `AmountValid=false` 返回 `ValidationError`（400）——金额不可信时禁止记账，否则会算出虚高毛利。
+  - 解析逻辑只在 adapter 存在一处，两条路径共用同一模型，应用层统一按 `AmountValid` 判定。
+- 同一 `order_id` 重复登记由 `uk_resale_sales_order` 唯一索引拦截，仓储把唯一冲突转成 `ErrSaleAlreadyExists`（409）。应用层**不做先查后插**（TOCTOU），也不预检，冲突完全交给唯一索引。
+
+**毛利与净利口径（纯函数，`internal/application/resale/profit.go`）**
+
+路线图公式里的「退货损耗」是**按售价比例的预期损耗**（`return_loss_bps`），退货对账的「实际损失」是**已发生的实际值**。两者**并列呈现、不得叠加**，否则同一笔损耗会被扣两次：
+
+| 指标 | 公式 |
+| --- | --- |
+| 毛利 `gross` | 售价 − 买入价 − 买入运费 − 卖出运费 |
+| 预估净利 `estimated_net` | 毛利 − 平台服务费 − 退货损耗（按费率，与 `estimateProfitCents` 同口径） |
+| 实际净利 `actual_net` | 毛利 − 平台服务费 − 该采购单全部退货记录 `actual_loss_cents` 合计 |
+
+- 费率项一律**向下取整**（保守：宁可低估毛利），与 `screening.go` 的 `scaleByBps` / `floorDivide` 同一口径；`FloorPriceCents` 的向上取整是底价口径，两者不可互换。
+- 纯函数必须与 `estimateProfitCents` 同包同口径，**复用 `scaleByBps` / `clampAmountCents` / `floorDivide`**，不得另写第二套取整逻辑。
+- `screening.go` 已 728 行，**不得在其中新增声明**；新声明全部放新文件。
+- 毛利可为负（亏损），不得用 `clampAmountCents` 之类只接受非负的截断处理结果值；费率项只对售价计算，售价非负，截断安全。
+
+**压货提醒（只提示，不自动改价）**
+
+- 压货天数从**上架时间**算起，而 `resale_purchases` 当前没有上架时间列（第三批发布时只改了 `Status`/`ListedCookieID`/`ListedItemID`）→ 迁移 `00069` 必须补 `listed_at_unix`。
+- `listed_at_unix` **不接受请求传入**，也不进 `normalize` 的覆盖范围：`UpdatePurchase` 必须从 `existing` 继承，否则编辑采购单会静默丢上架时间；只有 `PublishDraft` 成功回写采购单时写入。
+- 压货天数 = `floorDivide(now − listed_at_unix, 86400)`；`listed_at_unix == 0`（未上架或迁移前上架）一律**不计入压货**，不得按 `created_at_unix` 顶替。
+- 阈值存 `resale_cost_settings.pressure_days`，`0` 表示不提醒。
+- 建议只输出「已压货天数 + 当前冻结底价 + 建议下探幅度」，**建议价不得跌破 `FloorPriceCents`**（成本线）；系统**不调用任何改价接口**。
+- 提醒范围：只列状态为 `listed`（已上架未售）且 `listed_at_unix > 0` 的采购单；已售（`sold`）、未上架与迁移前上架的行一律不提醒。阈值 `pressure_days == 0` 时整体不提醒（返回空列表，不是错误）。
+- **下探幅度规则（2026-12-24 补定，必须确定性）**：
+  - 超出天数 `overDays = 压货天数 − 阈值`（恒为正，否则不提醒）；
+  - 每天下探 `pressureDropBpsPerDay = 100`（1%），按**预期售价** `expected_price_cents` 计算：先 `perDayCents = scaleByBps(expected, 100)`，再 `dropCents = perDayCents × min(overDays, maxPressureOverDays=365)`（先缩放再乘天数，避免「金额 × 万分比 × 天数」溢出）；
+  - 建议价 `suggestedCents = max(expected − dropCents, floorPriceCents)`，实际下探幅度 `actualDropCents = expected − suggestedCents`（不小于 0）；
+  - `expected_price_cents <= 0`（未校准）时**不给建议价**：`suggestedCents` 与 `actualDropCents` 均为 0，只输出已压货天数与冻结底价，由 `Reason` 说明「预期售价未校准，无法给出下探建议」。
+  - 全程只用 `scaleByBps` / `floorDivide` / `clampAmountCents` 三个既有纯函数，不得另写取整逻辑。
+
+**退货对账**
+
+- 卖出退货与买入退款落到**同一件货**上，因此以 `purchase_id` 为归属键，`resale_returns` 允许同一采购单多条记录；`sale_id` 在卖出退货时指向具体销售单主键，买入退款时为 `0`（列类型为整数，刻意不加外键）。
+- `kind` 取值 `sell_return`（卖出退货）/ `buy_refund`（买入退款）；`responsibility` 取值 `seller`（我方）/ `buyer`（买家）/ `carrier`（物流）/ `platform`（平台）；取值合法性由应用层校验，迁移**不写 CHECK**（沿用 00065–00068 三方言一致口径）。
+- `actual_loss_cents` 由**使用者填写**——图片与文本判断不出货损，系统不得替使用者编造损失额；系统只给出理论损失供参考，不覆盖填写值。
+- 状态语义按「货是否还在我手上」区分：**买入退款**把采购单改为 `returned`；**卖出退货**只标记销售单，不改采购单状态（货回到我手上，可重新上架）。因此只新增 `sold → returned` 一条显式状态边，不引入通用状态机。
+- **退货登记校验（2026-12-24 补定）**：
+  - `kind=sell_return` 时 `sale_id` 必须为正且该销售单属于同一用户与同一采购单，否则返回 `ErrSaleNotFound`（404）；`kind=buy_refund` 时 `sale_id` 必须为 0，否则返回 `ValidationError`（400）；
+  - 同一销售单**只能登记一次**卖出退货：已 `returned` 的销售单再次登记返回 `ValidationError`（400）。重复登记会让同一笔损失在实际净利里被扣两次；
+  - 买入退款要求采购单当前状态为 `sold`（即 `sold → returned` 这条唯一状态边的起点），其它状态返回 `ValidationError`（400）；
+  - `actual_loss_cents` 原样接受使用者填写值，**非负校验但不覆盖、不重算**；`refund_cents` 同样只校验非负；
+  - 退货与销售单标记、采购单状态三件事在**同一个应用层 UoW 事务**内完成，任一失败整体回滚。
+
+**跨仓储原子性：应用层 Unit of Work**
+
+- 登记销售单 = 写 `resale_sales` + 改 `resale_purchases.status`；登记退货 = 写 `resale_returns` + 标记销售单 + 采购单状态。两者都是跨仓储写入，**必须走应用层 UoW**，handler 不得直接 `BeginTx`，也不得向上层暴露新的裸 `*sql.DB`。
+- db 层照 `order_write_uow.go` 范式新增 `ResaleWriteUnitOfWork` / `ResaleWriteTransaction`：`WithTransaction(ctx, work func(*ResaleWriteTransaction) error) error`，含 nil 守卫、`work == nil` 守卫、`committed` 标志 + defer Rollback；`*sql.Tx` **只在回调内存活，不出 db 包**。
+- 窄方法只暴露本批需要的写入：`CreateSale` / `MarkSaleReturned` / `CreateReturn` / `UpdatePurchaseStatus`。**不使用全字段 `Update`** 改状态——`normalize` 会重算并覆盖 `FloorPriceCents`，且容易丢 `listed_at_unix`。
+- 上层适配器范式照 `internal/adapter/order_repository.go` 的 `WithTransaction`：adapter 持有 `store`，把 `*db.ResaleWriteTransaction` 包成应用层 `SaleWriter` 再回调。
+- 状态更新用**条件写入**（`WHERE id=? AND user_id=?`）并检查 `RowsAffected`，0 行即 `ErrNotFound`，不得静默成功。
+
+**毛利看板聚合落点**
+
+- db 层只提供**明细读取**（销售单 + 采购单 + 退货记录），聚合与算术全部在应用层纯函数完成。理由：毛利口径必须只有一处，避免 SQL 与 Go 两套算术漂移；单用户转卖数据量小，无需 SQL 聚合。
+- 明细读取设**硬上限 500**（沿用 `resaleDraftMaxLimit` 惯例），超出截断并在响应里带 `truncated: true`，不得静默丢数据。db 层截断不返回标记，应用层按「任一明细读取条数达到 500」判定 `truncated=true`（可能截断时必须告知使用者，不得假装完整）。
+- 维度：按类目（`purchase.category`）、按批次（采购单）、按时间（`sale.sold_at_unix`，按 UTC 自然月聚合）。
+- **聚合口径（2026-12-24 补定）**：
+  - 销售单只统计 `returned=false` 的成交（退货成交不代表正常毛利）；
+  - 退货实际损失按 `purchase_id` 归到对应采购单与类目，**全部**退货记录都计入（买入退款的损失同样是损失）；
+  - 预估净利 = 毛利 − 平台服务费 − 退货损耗（费率预期值）；实际净利 = 毛利 − 平台服务费 − 实际损失合计；两者**并列呈现、不得叠加**；
+  - 毛利按整单金额计算，`quantity` 不参与算术；
+  - 采购单不在用户名下（明细读不到）时该销售单归入空类目与「未知批次」，不得丢弃。
+
+**流动性数据源（收口 §7「流动性恒为未知」）**
+
+- 第四批有了销售单后，`ScreenCandidate` 的 `LiquidityStats` 不再一律传零值：按类目读取已售采购单的「上架到售出天数」。
+- db 层只返回天数明细（硬上限 500），**中位数在应用层算**（MySQL 无 `percentile_cont`，三方言写中位数会分叉）。
+- `listed_at_unix == 0` 的历史行必须排除（天数不可信）；**无同类已售数据时仍传零值，行为与第二批完全一致**，既有筛选测试不得弱化。
+- 新声明放新文件 `liquidity.go`，`screening.go` 只改调用点，不新增声明。
+- **天数取整与类目匹配（2026-12-24 补定）**：
+  - 排除 `ElapsedSeconds <= 0` 的行：SQL 的 `ELSE 0` 分支表示时间戳异常（成交时间早于上架时间），不可信；
+  - 先对**秒**求中位数，再换算天数 `floorDivide(medianSeconds, 86400)`；中位数用排序取中间值（偶数个取两中间值均值，向下取整）；
+  - 中位数为 0 天（当天成交）时**必须算作 1 天**：`evaluateLiquidity` 把 `MedianDaysToSell <= 0` 判为「成交天数未知」，直接传 0 会把「当天秒成交」误报成「流动性未知」。因此 `medianSeconds > 0` 时 `MedianDaysToSell = max(1, floorDivide(medianSeconds, 86400))`；
+  - 类目匹配用 `normalizeText`（去空白 + 转小写）**精确相等**，不做包含匹配：类目是 AI 与人工的自由归类，模糊匹配会把不同类目串成一个中位数；
+  - 类目为空串的行**不纳入任何类目**的统计（无法证明它属于候选的类目），候选类目为空串时同样返回零值；
+  - `SoldCount` 是该类目参与统计的行数；为 0 时整体返回零值 `LiquidityStats`，与第二批行为完全一致；
+  - 流动性读取失败**必须报错**，不得静默降级为「流动性未知」——静默降级会让使用者以为没有历史成交，与 `resolveMarketStats` 口径一致。
+
+**迁移 `00069`（三方言）**
+
+| 变更 | 说明 |
+| --- | --- |
+| `resale_purchases.listed_at_unix` | `BIGINT NOT NULL DEFAULT 0`，压货计算起点 |
+| `resale_cost_settings.pressure_days` | `INTEGER/INT NOT NULL DEFAULT 0`，0 表示不提醒 |
+| `resale_sales` | 新表：归属、关联采购单、`order_id`（唯一）、账号与商品标识、成交金额分、订单数量原文、订单状态、`sold_at_unix`、创建/更新时间 |
+| `resale_returns` | 新表：归属、关联采购单、可选销售单、`kind`、`responsibility`、退款金额分、实际损失分、说明、发生时间、创建时间 |
+| `idx_resale_sales_user_sold` | `(user_id, sold_at_unix)`，看板按时间读 |
+| `idx_resale_sales_purchase` | `(purchase_id)`，按采购单反查 |
+| `uk_resale_sales_order` | `(order_id)` 唯一，**防重复记账** |
+| `idx_resale_returns_purchase` | `(purchase_id)`，同一件货的退货对账 |
+| `idx_orders_cookie_item` | `(cookie_id, item_id)`，按上架商品本地反查订单 |
+
+- 方言惯例：SQLite `INTEGER PRIMARY KEY AUTOINCREMENT` / 索引与外键写在表外 / Down 先 `DROP INDEX` 再 `DROP TABLE`；MySQL `BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY` / 索引与外键写在表内 / `TEXT NOT NULL` 不设默认值 / **不写 CHECK** / `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`；Postgres `BIGSERIAL PRIMARY KEY` / `TEXT NOT NULL DEFAULT ''` / 索引与外键写在表外。
+- MySQL 的 `DROP INDEX` 必须带 `ON orders`；`ALTER TABLE ... DROP COLUMN` 三方言一致。
+- 外键：两张新表都 `FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE` 与 `FOREIGN KEY (purchase_id) REFERENCES resale_purchases(id) ON DELETE CASCADE`（沿用 00068）。`resale_returns.sale_id` **不加外键**——买入退款没有销售单，而 `0` 不是合法外键值，加外键会让买入退款无法落库；列类型必须是整数（与 `resale_sales.id` 一致），避免靠隐式类型转换关联，也避免与本仓库「0 表示未填写」的既有惯例分叉。
+
+**本批新增 HTTP 路径（7 条）**
+
+```
+GET    /api/v1/resale/purchases/{purchase_id}/sale-candidates
+POST   /api/v1/resale/purchases/{purchase_id}/sales
+GET    /api/v1/resale/sales
+GET    /api/v1/resale/profits/summary
+GET    /api/v1/resale/pressures
+GET    /api/v1/resale/purchases/{purchase_id}/returns
+POST   /api/v1/resale/purchases/{purchase_id}/returns
+```
+
+- 两条 `POST` 返回 **201**；路径主键统一用 `libraryPathID`。
+- `PUT /api/v1/resale/cost-settings` 扩展 `pressure_days`（既有路径，不新增）。
+- `purchase_id` 不匹配契约测试的任何名称规则，自动取 `"1"`，测试库无 1 号资源 → **必然 404，YAML 必须声明 404**。
+- 请求 schema 的**每个 property 都必须给 `example`**（尤其金额字符串，否则 `"contract-test"` 会让 `parseMoneyCents` 在 handler 阶段 400）。
+- 每个 operation 必须声明 handler 可能返回的**全部**状态码（`400`/`401`/`404`/`409`/`500`），未声明即 `t.Fatalf`；每个 operation 必须有 `operationId`、成功响应、`400`、`401` 与 `Security`（`apicheck` 硬要求）。
+- 响应体必须与 schema **严格一致**（`ValidateResponse` 校验 required / 类型 / `nullable`），nil 集合一律归一化为空数组。
+
+**错误映射（`writeResaleError` 扩展）**
+
+| 错误 | 状态码 |
+| --- | --- |
+| `*resaleapp.ValidationError` | 400（用 `validation.Message`） |
+| `ErrPurchaseNotFound` / `ErrSaleNotFound` / `ErrReturnNotFound` / `ErrOrderNotFound` | 404 |
+| `ErrSaleAlreadyExists`（同一 `order_id` 重复登记） | 409 |
+| `ErrOrderNotPaid`（订单未付款或已取消） | 409 |
+
+**应用服务与组合根**
+
+- 新增服务：`SaleService`（候选、登记、列表）、`ReturnService`（登记、列表）、`ProfitService`（看板、压货提醒、类目流动性）。
+- `ServiceSet` 嵌入从 7 个变 10 个，`NewServiceSet` 参数同步扩展；**`floor_lookup_test.go` 两处 `NewServiceSet` 调用必须同步扩展**（测试只能扩展，不得弱化）。
+- 组合根：`buildResaleService` 新增 sales / returns 仓储（**缺失必须报错**，与 inspection / draft 同口径）；UoW 适配器缺失同样报错。**无降级项**：本批全部能力只读本地数据，不存在「能力未接入」的合法降级形态。
+- `internal/adapter/resale_dependencies.go` 新增工厂，**nil 接收者必须返回 nil**（或按 `(*T, error)` 形态返回错误），与既有工厂一致。
+
+**前端**
+
+- 新增两个页面：`ResaleSales`（销售单登记 + 列表 + 退货对账）、`ResaleProfits`（毛利看板 + 压货提醒）。
+- 四处必须同步：`frontend/app/router/routes.ts`（`AppRoute` 联合类型 + `routeByPath`）、`frontend/shared/ui/Sidebar.tsx`（`menuItems`）、`frontend/app/shell/AuthenticatedShell.tsx`（`lazy` + `renderPage` 的 `case`）、`frontend/bundleBoundary.test.ts`（`PAGE_CHUNK_BUDGETS`）。
+- `routing.test.ts` 守卫要求 sidebar 的 id 集合与 shell 的 `case` 集合**排序后完全相等**，两边必须同时加且 id 一致；`routing.test.ts` test 3 的 `lazyPageCount` 正则**不含 `Resale*`**（断言 9），`bundleBoundary.test.ts` test 2 的 11 页面正则同样**不含 `Resale*`**，两者都**不要改**。
+- chunk 预算键名必须精确匹配 chunk 文件名前缀（`ResaleSales-`、`ResaleProfits-`），注释里的「实际约 X KiB」要与实测字节一致。
+- 前端注释**不得出现 `fetch` / `axios` 单词**；feature 不得直接 import `shared/api-contract/generated/schema`；`frontend/shared/api-contract/resale.ts` 需为每个新 schema 加对应 transport 类型导出。
+
+**本批收口的 §7 遗留项**
+
+- 「流动性恒为未知」→ 由类目已售天数补齐（无数据时行为不变）。
+- 「卖出端周转未解决」→ 压货提醒给出可见的周转事实与降价建议，**仍只提示，不自动改价**。
+- 「物流成本未实测」**不收口**：平台运费字段与费率仍需使用者按实际类目填写。
+
 ## 4. 每个批次必须满足的固定约束
 
 以下来自 `AGENTS.md`、`docs/architecture/dependency-rules.md`、`docs/architecture/comment-standard.md`，每批都适用，不逐批复述。
@@ -322,7 +502,7 @@ POST   /api/v1/resale/drafts/{draft_id}/publish
 ### 4.3 数据库
 
 - 每个迁移保持 SQLite、MySQL、PostgreSQL 编号与最终 schema 对齐。
-- 当前最新迁移为 `00068`（订单快递单号、验货记录、上架草稿），新迁移从 `00069` 起。
+- 当前最新迁移为 `00069`（销售单、退货对账、上架时间与压货阈值），新迁移从 `00070` 起。
 - 不向上层暴露新的裸 `*sql.DB`；加窄仓储方法或显式 Unit of Work。
 - SQL 行结构、持久化模型、领域模型、HTTP DTO 不得合并成一个便利类型。
 - 数据库行为变更需 SQLite 聚焦测试，可用时补 MySQL/PostgreSQL 回归或 `cmd/dbverify` 证据。
@@ -415,7 +595,7 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 第一批 采购台账与成本底价 | 已完成 | 第一批：采购台账与成本底价 | 见 §6.1 |
 | 第二批 手动行情搜索与选品池 | 已完成 | 第二批：手动行情搜索与选品池 | 见 §6.2 |
 | 第三批 验货门禁、上架草稿与发货单号门禁 | 已完成 | 第三批：验货门禁、上架草稿与发货单号门禁 | 见 §6.3 |
-| 第四批 毛利核算、压货提醒与退货对账 | 未开始 | — | — |
+| 第四批 毛利核算、压货提醒与退货对账 | 已完成 | 第四批：毛利核算、压货提醒与退货对账 | 见 §6.4 |
 
 状态只能由「未开始」变为「已完成」，且必须同时写入最终提交与验证证据。不得标记部分完成。
 
@@ -506,6 +686,44 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 
 `make cover-browser`（使用 `RUN_BROWSER_INTEGRATION=1`）本轮**未重跑**：§6.1 记录的既有环境性失败仍在（冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的 `duration_ms` 超过上限 1300），且本批次 `internal/browser` 零改动（`git status -- internal/browser` 为空）。
 
+### 6.4 第四批验证证据（2026-12-24 实测）
+
+以下命令全部在 macOS arm64、`go1.26.4`、`node v24.24.0`、`npm 11.21.3` 上实际执行并通过。
+
+| 命令 | 结果 |
+| --- | --- |
+| `npm --prefix frontend run typecheck` | 通过；`tsc --noEmit` 零报错（`TYPECHECK_EXIT=0`） |
+| `npm --prefix frontend run comments:check` | 通过；`commentlint: 通过（无缺少中文注释或模板化注释）`（`COMMENTS_EXIT=0`） |
+| `make frontend` | 通过；`ResaleSales` chunk 17.57 KiB（17989 字节）、`ResaleProfits` chunk 10.14 KiB（10385 字节），均在 `bundleBoundary` 的 19 KiB / 11 KiB 预算内 |
+| `npm --prefix frontend run test` | 通过；147 文件 / 1125 测试 |
+| `make check` | 全绿：fmt、architecture、api-check、docs-check、vet、golangci-lint 0 issues、`go test ./...` 全部 ok、commentlint（Go + 前端）双通过（`MAKE_CHECK_EXIT=0`） |
+| `make cover` | 通过；Go 语句总覆盖率 90.4%；`internal/application/resale` 99.2%、`internal/application/orders` 99.8%、`internal/application/items` 97.2%、`internal/automation` 97.9%、`internal/server` 96.5%、`internal/xianyu/mtop` 92.7%、`internal/adapter` 92.1%、`internal/db` 91.5%、`internal/composition` 79.0% |
+| `make cover-frontend` | 通过；147 文件 / 1125 测试；语句 93.75%、分支 79.91%、函数 94.19%、行 96.1%；`app/features/resale` 97.57% / 83.81% / 100% / 97.52%，其中 `api.ts` 100% / 97.4% / 100% / 100%、`format.ts` 99.17% / 99.07% / 100% / 100%、`hooks.ts` 96.5% / 77.2% / 100% / 96.6%、`types.ts` 100% |
+| `make smoke` | 通过（真实二进制启动、健康检查、初始化、登录、核心列表、前端首页、优雅退出） |
+| `make test-server-race` | 通过；`ok xianyu-go/internal/server 5.764s` |
+| `go test ./internal/db -run TestMultiDB_TargetMatrix -v` | 通过；sqlite PASS，mysql 与 postgres 因未配置 `TEST_MYSQL_URL` / `TEST_POSTGRES_URL` 而 SKIP（本机无 Docker/OrbStack，**只有 SQLite 证据，不得宣称 mysql/postgres 实测通过**） |
+| `git diff --check` | 无空白错误（exit=0） |
+
+覆盖率声明：Go 语句 90.4%（`make cover`，未使用 `RUN_BROWSER_INTEGRATION=1`），前端语句 93.75%（`make cover-frontend`）。真实账号/外部平台例外：本批全部能力只读本地事实（`orders`、`resale_*`）与使用者录入，**零新增 MTOP 请求**（§3.4.1「零平台请求」），不涉及 Chromium 页面、真实账号或私有平台状态，因此不存在需跳过的外部依赖行为。
+
+本批次新增生产代码的聚焦补测（本轮完成）：
+
+- `internal/application/resale/sales_test.go`、`returns_test.go`、`profit_test.go`、`profits_test.go`、`liquidity_test.go`（新增）：覆盖候选列表与登记校验顺序、订单状态白名单两类拒绝（409 与 400 可区分）、金额不可解析拒绝记账、退货类型与责任方校验、同一销售单不可重复退货、买入退款唯一状态边、毛利与净利纯函数、压货建议下探与冻结底价约束、类目流动性中位数与当天成交算 1 天。补测后 `sales.go`、`returns.go`、`profit.go`、`profits.go`、`liquidity.go` 全部函数 100%。
+- `internal/adapter/resale_sale_repository_test.go`、`resale_return_repository_test.go`、`resale_write_uow_test.go`（新增）：覆盖金额「元 → 分」解析（含溢出拒绝与非数字拒绝）、唯一冲突映射 `ErrSaleAlreadyExists`、基础设施错误不得误映射成「不存在」或「已登记」、事务内重复登记整笔回滚、他人按主键读取必须 `ErrReturnNotFound`。补测后三个生产文件全部函数 100%。
+- `internal/server/resale_sale_dto_test.go`、`resale_return_dto_test.go`、`resale_profit_dto_test.go`、`resale_sale_profit_contract_test.go`（新增）：覆盖 7 条新路径的 OpenAPI 契约一致性、DTO nil 集合归一化、负毛利金额正确序列化、月份口径不含 `actual_loss` / `actual_net`。补测后 `resale_sale_dto.go`、`resale_return_dto.go`、`resale_profit_dto.go`、`resale_sale_handlers.go`、`resale_profit_handlers.go` 全部函数 100%。
+- `internal/db/resale_sales_test.go`、`resale_returns_test.go`、`resale_write_uow_test.go`、`resale_sales_returns_test.go`（新增）：覆盖三方言 `00069` 迁移后的销售单、退货与跨仓储事务读写，以及 `orders.(cookie_id, item_id)` 新索引。
+- 前端 `ResaleSales.test.tsx`（18 测试）、`ResaleProfits.test.tsx`（15 测试，新增）：覆盖候选禁用而非隐藏、未选采购单拦截、金额/数量/状态不得随成交登记提交、卖出退货与买入退款的销售单下拉差异、六个金额负号在货币符号之前、成本不可读提示、月份口径不渲染实际损失、截断与警示横幅、压货卡片未校准不给建议价、**压货页无任何改价入口**、三个聚合空态、读取失败横幅、晚到响应不覆盖。
+
+前三批已建的 `api.test.ts` / `format.test.ts` / `hooks.test.ts` 在本批扩展到 58 / 34 / 79 测试（既有 38 / 23 / 61 条用例一条未删未改，已按 HEAD 版本比对标题确认）。
+
+架构门禁处置：本批未新增任何白名单、baseline、忽略路径或 warning-only 旁路；新增 Go 生产文件最大为 `internal/application/resale/profits.go` 427 行、`internal/db/resale_sales.go` 348 行、`internal/adapter/resale_sale_repository.go` 322 行，均远低于 800 行上限；`screening.go` 保持 728 行（**未新增任何声明**）。
+
+本批新增的 `featureArchitecture.test.ts` 规范页面清单已同步登记 `ResaleSales.tsx` 与 `ResaleProfits.tsx`——这是既有门禁在新增页面时的必然要求，不是白名单扩大。
+
+冻结项复核：`internal/browser` 七个冻结滑块文件、`internal/automation/bargain_pending.go` 与 `free_shipping_action.go` 在本批次**零改动**（`git status --porcelain` 对这些路径输出为空）。
+
+`make cover-browser`（使用 `RUN_BROWSER_INTEGRATION=1`）本轮**未重跑**：§6.1 记录的既有环境性失败仍在（冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的 `duration_ms` 超过上限 1300），且本批次 `internal/browser` 零改动。
+
 ## 7. 遗留与风险
 
 | 项 | 说明 |
@@ -525,3 +743,9 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 手动发货不受门禁约束 | 发货单号门禁只拦自动化确认发货（`confirmShipmentWithProof`），手动 `manualStatusShip` 是使用者显式操作，不拦。这是「不得**自动**确认发货」字面语义的直接结果，使用者需自行保证手动发货前已填单号 |
 | 草稿发布的本地收口不可事务化 | 远端发布与本地草稿/采购单回写无法放进同一事务（决策 F）。远端已成功而本地回写失败时返回**可重试**错误，使用者重新点发布即可；只有远端结果不确定（`ErrPublishOperationUncertain` / `ErrPublishResultMissingItemID`）才置 `uncertain` 并永久禁止自动重放。存在「远端已上架但本地仍为 `draft`」的窗口，需使用者到平台核对 |
 | 订单物流字段「未提供」语义 | `UpdateRequest.TrackingNo` / `Carrier` 为 `*string`（决策 K）：nil = 不涉及，非 nil = 写入（含指向空串的显式清空）。**修复前的 BUG**：两列在应用层被无条件取地址写入，而 server 的 `orderUpdateRequest` 与 `orderHTTPAdapter.Update` 都没有映射这两个字段，导致**任何经过 HTTP 的订单更新都会静默清空已填单号**。本批修复并补真实 HTTP 回归测试 |
+| 第四批：组合根 nil 守卫只覆盖到一部分 | `internal/composition/application_services_resale.go` 的 12 处 `== nil` 守卫（`buildResaleService` 内 9 处：L36 / L41 / L46 / L51 / L56 / L61 / L66 / L71 / L86；`buildResaleCandidateParser` L147；`buildResaleAIDraftWriter` L167；`buildResaleDraftPublisher` L184）中，只有 L36（`ResaleDependencies` 整体为 nil）被 `TestBuildResaleServiceRejectsMissingDependencies` 实际走到（单独跑该测试时 `buildResaleService` 覆盖率 4.9%，全包为 70.5%）。其余 8 处依赖 `adapter.ResaleDependencies` 的单个工厂返回 nil，而 13 个工厂只在接收者为 nil 时返回 nil、构造器不可能返回 nil 指针，因此这 8 处在生产路径上不可达。**不是缺陷**：守卫是「不得半装配」的纵深防御；要做有意义的测试需要构造部分工厂返 nil 的 `ResaleDependencies`，当前类型不支持 |
+| 第四批：adapter 工厂的 nil 接收者分支无测试 | `internal/adapter/resale_dependencies.go` 的 13 个工厂中，`NewResaleDependencies` / `NewResaleRepository` / `NewResaleAIConfigReader` / `NewResaleAIDraftConfigReader` 四个函数的 nil 分支被跨包测试覆盖（`go test ./internal/composition -coverpkg=./internal/adapter/...` 下这四个为 100% / 66.7%）；其余 9 个工厂的 `if d == nil { return nil }` 分支未被任何测试执行（`make cover` 下整个文件显示 0.0%，因为 `internal/adapter` 自身测试不覆盖它，只有跨包 `-coverpkg` 才能看到真实覆盖）。**不是缺陷**：nil 接收者只可能由 `Dependencies{}` 零值触发，已由上述组合根测试覆盖到 |
+| 第四批：`ErrReturnNotFound` 当前无 HTTP 路径可达 | 退货仓储的 `Get` 只供应用层内部校验使用（`internal/application/resale/returns.go` 的 `validateReturnTarget`），没有对外读取单条退货记录的端点（7 条新路由中退货只有列表与登记）。映射仍保留在 `writeResaleError` 里，避免将来新增端点时退化成 500；代码里已写明该事实 |
+| 第四批：`resaleAmountCentsFromYuan` 对三位及以上小数保守拒绝 | `internal/adapter/resale_sale_repository.go` L56：`len(fractionText) > 2` 时返回 `(0, false)` → `AmountValid=false` → 候选列表不报错但禁用登记、登记路径 400。**不截断也不四舍五入**：截断会让账目与平台原文不一致，舍入会凭空造出差额；宁可让使用者人工核对。平台是否真会返回三位小数未实测 |
+| 第四批：`ErrSaleAlreadyExists` 在 HTTP 路径**可达**（409） | 交接阶段一度误判为不可达，**实测证明可达**：`resale_purchases` 对 `(listed_cookie_id, listed_item_id)` 只有普通索引 `idx_resale_purchases_listed`、**无唯一约束**，因此两张采购单可以共用同一上架账号与上架商品（同一件货退货后重新上架、或使用者重复建单）。此时第二张采购单仍是 `listed`，`RegisterSale` 的状态校验（`purchase.Status != "listed"`）与连接键校验都能通过，最终由 `uk_resale_sales_order` 唯一索引拦成 409。`internal/composition/application_services_resale_test.go` 的 `TestBuildResaleServiceRunsFourthBatchOnRealDatabase` 已用真实数据库验证该路径，且断言事务回滚后第二张采购单仍为 `listed`、名下无销售单 |
+| 第四批：候选 `AlreadyRegistered` 子查询不带用户过滤 | `internal/db/resale_sales.go` L241 的 `EXISTS(SELECT 1 FROM resale_sales s WHERE s.order_id=o.order_id)` 不带 `s.user_id=?`。这**依赖 `uk_resale_sales_order` 是 `(order_id)` 全局唯一**（不包含 `user_id`）：若将来把唯一索引改成 `(user_id, order_id)`，该子查询会跨用户误报「已登记」，必须同步加用户过滤。外层查询已在 SQL 内用 `JOIN cookies c ... c.user_id=?` 与 `o.deleted_at IS NULL` 限制归属，不读也不解密任何凭证 |

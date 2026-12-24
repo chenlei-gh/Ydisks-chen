@@ -407,6 +407,9 @@ func (s *DraftService) PublishDraft(ctx context.Context, userID, id int64) (Draf
 	purchase.Status = "listed"
 	purchase.ListedCookieID = existing.ListedCookieID
 	purchase.ListedItemID = result.ItemID
+	// 上架时间是压货天数的唯一权威起点，必须与已上架状态在同一秒写入：
+	// 漏写会让压货提醒永久失效（零值一律不计入压货），且不得按创建时间顶替。
+	purchase.ListedAtUnix = s.now()
 	purchase.UpdatedAtUnix = s.now()
 	// purchaseUpdateErr 保存采购单回写的失败原因；同样返回可重试错误。
 	if purchaseUpdateErr := s.purchases.Update(ctx, purchase); purchaseUpdateErr != nil {

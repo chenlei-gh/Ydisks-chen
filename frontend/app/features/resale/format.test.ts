@@ -16,9 +16,20 @@ import {
   formatMarketStats,
   formatOptionalNote,
   formatOptionalYuan,
+  formatOrderQuantity,
+  formatOrderRawTime,
+  formatOrderStatus,
   formatParsedFreeShipping,
+  formatPressureAdviceText,
   formatPressureDays,
+  formatPressureSuggestedPrice,
   formatProfitPerDay,
+  formatProfitTruncation,
+  formatReturnKind,
+  formatReturnResponsibility,
+  formatReturnSaleTarget,
+  formatSaleAmount,
+  formatSaleReturned,
   formatScreeningLayerLabel,
   formatScreeningValue,
   formatSignedYuan,
@@ -27,17 +38,27 @@ import {
   formatYuan,
   fromDateTimeLocal,
   purchaseToDraft,
+  saleCandidateBlockReason,
   settingsToDraft,
   toDateTimeLocal,
 } from './format';
-import type { ResaleDraft, ResaleMarketSample, ResaleMarketStats, ResalePurchase } from './types';
+import type {
+  ResaleDraft,
+  ResaleMarketSample,
+  ResaleMarketStats,
+  ResalePressureAdvice,
+  ResalePurchase,
+  ResaleReturnKind,
+  ResaleReturnResponsibility,
+  ResaleSaleCandidate,
+} from './types';
 
 // purchase 是草稿转换测试使用的完整采购单 UI 模型。
 const purchase: ResalePurchase = {
   id: 1, sourceItemId: 'src-1', sourceUrl: 'https://example.invalid/item', title: 'iPad Pro', category: '平板电脑',
   conditionNote: '屏幕无划痕', accessories: '原装充电器', buyPrice: '100.00', buyShipping: '10.00',
   sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '0.00', floorPrice: '144.33',
-  status: 'listed', listedCookieId: 'cookie-1', listedItemId: 'item-1', boughtAt: 0, createdAt: 1, updatedAt: 2,
+  status: 'listed', listedCookieId: 'cookie-1', listedItemId: 'item-1', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
 };
 
 describe('转卖台账展示格式化', /* 当前测试组验证金额、费率与时间的纯展示换算不引入业务重算。 */ () => {
@@ -85,9 +106,9 @@ describe('转卖台账展示格式化', /* 当前测试组验证金额、费率�
   });
 
   test('成本参数转草稿在未读取时回落零值', /* 当前回调验证空表单不会展示未定义字段。 */ () => {
-    expect(settingsToDraft(null)).toEqual({ platformFeeBps: 0, returnLossBps: 0, defaultSellShipping: '0.00', defaultTargetProfit: '0.00' });
-    expect(settingsToDraft({ platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', updatedAt: 9 })).toEqual({
-      platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00',
+    expect(settingsToDraft(null)).toEqual({ platformFeeBps: 0, returnLossBps: 0, defaultSellShipping: '0.00', defaultTargetProfit: '0.00', pressureDays: 0 });
+    expect(settingsToDraft({ platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7, updatedAt: 9 })).toEqual({
+      platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7,
     });
   });
 });
@@ -243,5 +264,115 @@ describe('验货与上架草稿展示格式化', /* 当前测试组验证门禁�
     expect(editDraft).not.toHaveProperty('status');
     expect(editDraft).not.toHaveProperty('publishedItemId');
     expect(draftToEditDraft({ ...draft, location: null }).location).toBeNull();
+  });
+});
+
+// candidate 是成交登记展示测试使用的候选模型：金额可解析且尚未登记成交。
+const candidate: ResaleSaleCandidate = {
+  orderId: 'order-1', cookieId: 'cookie-1', itemId: 'item-1', amount: '¥199.00', amountPrice: '199.00',
+  amountValid: true, quantity: '2', orderStatus: 'pending_ship', buyerId: 'buyer-1',
+  createdAt: '2026-01-02 03:04:05', paidAt: '2026-01-02 03:05:06', alreadyRegistered: false,
+};
+
+// advice 是压货提醒展示测试使用的降价建议：预期售价已校准，建议价仍高于冻结底价。
+const advice: ResalePressureAdvice = {
+  pressureDays: 30, thresholdDays: 7, overDays: 23, expectedPrice: '199.00', floorPrice: '144.33',
+  suggestedPrice: '169.00', actualDrop: '30.00', reason: '已超出压货阈值，建议下调售价加快周转',
+};
+
+// returnKinds 是全部已知退货类型；卖出退货必须指向销售单，买入退款不得指定销售单。
+const returnKinds: readonly ResaleReturnKind[] = ['sell_return', 'buy_refund'];
+
+// responsibilities 是全部已知责任方；只用于售后归因，不参与任何金额重算。
+const responsibilities: readonly ResaleReturnResponsibility[] = ['seller', 'buyer', 'carrier', 'platform'];
+
+describe('成交登记展示格式化', /* 当前测试组验证候选金额与登记拦截原因不会被渲染成零元或空白。 */ () => {
+  test('归一订单状态转换为中文标签且未知取值回落原值', /* 当前回调验证服务端新增状态不会渲染出空白标签。 */ () => {
+    expect(formatOrderStatus('pending_ship')).toBe('待发货');
+    expect(formatOrderStatus('shipped')).toBe('已发货');
+    expect(formatOrderStatus('completed')).toBe('已完成');
+    expect(formatOrderStatus('refunding')).toBe('退款中');
+    expect(formatOrderStatus('processing')).toBe('处理中');
+    expect(formatOrderStatus('cancelled')).toBe('已取消');
+    expect(formatOrderStatus('unknown')).toBe('状态未知');
+    expect(formatOrderStatus('weird_status')).toBe('weird_status');
+  });
+
+  test('金额不可解析时显式说明而不是展示零元', /* 当前回调验证零元不会被误读为免费成交而让毛利变成假账。 */ () => {
+    expect(formatSaleAmount(candidate)).toBe('¥199.00');
+    expect(formatSaleAmount({ ...candidate, amountPrice: ' 199.00 ' })).toBe('¥199.00');
+    expect(formatSaleAmount({ ...candidate, amountValid: false, amountPrice: '0.00' })).toBe('金额无法解析');
+  });
+
+  test('登记拦截原因在两个原因同时成立时优先提示已登记', /* 当前回调验证毛利已入账的事实优先于金额问题。 */ () => {
+    expect(saleCandidateBlockReason(candidate)).toBe('');
+    expect(saleCandidateBlockReason({ ...candidate, amountValid: false, amountPrice: '0.00' })).toBe('订单金额无法解析，不能登记成交');
+    expect(saleCandidateBlockReason({ ...candidate, alreadyRegistered: true })).toBe('该订单已登记过销售单');
+    expect(saleCandidateBlockReason({ ...candidate, alreadyRegistered: true, amountValid: false, amountPrice: '0.00' })).toBe('该订单已登记过销售单');
+  });
+
+  test('数量与时间原文缺失时给出平台未给出的提示', /* 当前回调验证空白原文不会被渲染成空行，也不会被猜成 0 件或 1970 年。 */ () => {
+    expect(formatOrderQuantity('2')).toBe('2');
+    expect(formatOrderQuantity(' 2 件 ')).toBe('2 件');
+    expect(formatOrderQuantity('')).toBe('平台未给出数量');
+    expect(formatOrderQuantity('   ')).toBe('平台未给出数量');
+    expect(formatOrderRawTime('2026-01-02 03:04:05')).toBe('2026-01-02 03:04:05');
+    expect(formatOrderRawTime('2026/01/02 03时04分')).toBe('2026/01/02 03时04分');
+    expect(formatOrderRawTime('')).toBe('平台未给出时间');
+    expect(formatOrderRawTime('   ')).toBe('平台未给出时间');
+  });
+});
+
+describe('退货对账展示格式化', /* 当前测试组验证退货类型、责任方与销售单指向的未知取值不会渲染成空白。 */ () => {
+  test('退货类型与责任方转换为中文标签且未知取值回落原值', /* 当前回调验证服务端扩展取值仍然可辨识。 */ () => {
+    expect(returnKinds.map(/* kind 是待转换的单个退货类型。 */ kind => formatReturnKind(kind))).toEqual(['卖出退货', '买入退款']);
+    expect(responsibilities.map(/* party 是待转换的单个责任方。 */ party => formatReturnResponsibility(party))).toEqual(['卖家', '买家', '承运方', '平台']);
+    expect(formatReturnKind('x')).toBe('x');
+    expect(formatReturnResponsibility('x')).toBe('x');
+  });
+
+  test('退货指向的销售单与销售单退货事实使用固定文案', /* 当前回调验证买入退款不会被渲染成销售单 #0。 */ () => {
+    expect(formatReturnSaleTarget(12)).toBe('销售单 #12');
+    expect(formatReturnSaleTarget(0)).toBe('不指向销售单');
+    expect(formatReturnSaleTarget(-1)).toBe('不指向销售单');
+    expect(formatSaleReturned(true)).toBe('已退货');
+    expect(formatSaleReturned(false)).toBe('未退货');
+  });
+});
+
+describe('毛利核算展示格式化', /* 当前测试组验证负毛利带符号且截断警示不会被省略。 */ () => {
+  test('负毛利把负号放在货币符号之前', /* 当前回调验证亏损不会被读成收益。 */ () => {
+    expect(formatSignedYuan('-15.00')).toBe('-¥15.00');
+    expect(formatSignedYuan(' -15.00 ')).toBe('-¥15.00');
+    expect(formatSignedYuan('15.00')).toBe('¥15.00');
+    expect(formatSignedYuan('0.00')).toBe('¥0.00');
+    expect(formatSignedYuan('')).toBe('未产出');
+  });
+
+  test('明细被硬上限截断时必须给出不完整警示', /* 当前回调验证看板不会被当成全量统计。 */ () => {
+    expect(formatProfitTruncation(true)).toBe('明细读取已达硬上限，看板数据不完整，不能当作全量统计。');
+    expect(formatProfitTruncation(false)).toBe('');
+  });
+});
+
+describe('压货提醒展示格式化', /* 当前测试组验证未校准的零值建议价不会被呈现为可执行的降价动作。 */ () => {
+  test('三种零值建议价都展示为无法给出建议价', /* 当前回调验证空串、零值与带空白的零值都不被当成真实定价。 */ () => {
+    expect(formatPressureSuggestedPrice(advice)).toBe('¥169.00');
+    expect(formatPressureSuggestedPrice({ ...advice, suggestedPrice: ' 169.00 ' })).toBe('¥169.00');
+    expect(formatPressureSuggestedPrice({ ...advice, suggestedPrice: '' })).toBe('无法给出建议价');
+    expect(formatPressureSuggestedPrice({ ...advice, suggestedPrice: '0.00' })).toBe('无法给出建议价');
+    expect(formatPressureSuggestedPrice({ ...advice, suggestedPrice: '  0.00  ' })).toBe('无法给出建议价');
+  });
+
+  test('已校准建议拼接压货天数、下调幅度与冻结底价', /* 当前回调验证建议文本包含全部可人工核对的数字。 */ () => {
+    expect(formatPressureAdviceText(advice)).toBe('已压货 30 天，超出阈值 23 天；建议降到 ¥169.00，下调 ¥30.00，不得跌破冻结底价 ¥144.33。');
+  });
+
+  test('未校准建议只给原因与冻结底价而不给降价动作', /* 当前回调验证零值建议价不会出现在可执行句式里。 */ () => {
+    // uncalibrated 是预期售价尚未校准的建议：建议价与下探幅度都是零值，页面不得据此改价。
+    const uncalibrated: ResalePressureAdvice = { ...advice, expectedPrice: '0.00', suggestedPrice: '0.00', actualDrop: '0.00', reason: '预期售价尚未校准，暂不给出降价建议' };
+    expect(formatPressureAdviceText(uncalibrated)).toBe('预期售价尚未校准，暂不给出降价建议（冻结底价 ¥144.33）');
+    expect(formatPressureAdviceText({ ...uncalibrated, suggestedPrice: '' })).toBe('预期售价尚未校准，暂不给出降价建议（冻结底价 ¥144.33）');
+    expect(formatPressureAdviceText({ ...uncalibrated, suggestedPrice: '  0.00  ' })).toBe('预期售价尚未校准，暂不给出降价建议（冻结底价 ¥144.33）');
   });
 });
