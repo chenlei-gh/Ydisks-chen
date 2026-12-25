@@ -202,29 +202,37 @@ func (*resaleMarketStubError) Error() string {
 	return "RGV587 风控拦截：本次请求被平台拒绝"
 }
 
-// TestResaleMarketReadEndpointsRequireAuth 确认行情只读端点未登录时返回 401 且不泄露任何样本。
+// TestResaleMarketReadEndpointsRequireAuth 确认行情只读端点与样本录入候选池端点未登录时返回 401 且不泄露任何样本。
 func TestResaleMarketReadEndpointsRequireAuth(t *testing.T) {
 	// srv、_、cleanup 分别是测试 HTTP 服务、数据库与资源释放函数。
 	srv, _, cleanup := newTestServer(t)
 	defer cleanup()
 	// handler 是完整路由树；本用例故意不携带会话。
 	handler := srv.Router()
-	// paths 是需要鉴权的行情只读端点。
-	paths := []string{
-		"/api/v1/resale/market/samples?keyword=耳机",
-		"/api/v1/resale/market/categories",
-		"/api/v1/resale/market/stats?keyword=耳机",
-		"/api/v1/resale/market/category-stats?category=数码",
+	// cases 是需要鉴权的行情端点；method 与 path 一起构成待验证的请求。
+	cases := []struct {
+		// method 是该端点的 HTTP 方法。
+		method string
+		// path 是该端点的路径。
+		path string
+	}{
+		{http.MethodGet, "/api/v1/resale/market/samples?keyword=耳机"},
+		{http.MethodGet, "/api/v1/resale/market/categories"},
+		{http.MethodGet, "/api/v1/resale/market/stats?keyword=耳机"},
+		{http.MethodGet, "/api/v1/resale/market/category-stats?category=数码"},
+		// 样本 → 候选池：即使不读请求体，未登录也必须先 401，不得落到 404 泄露「样本是否存在」。
+		{http.MethodPost, "/api/v1/resale/market/samples/1/candidates"},
 	}
-	// path 是当前待验证的端点。
-	for _, path := range paths {
+	// current 是当前待验证的端点。
+	for _, current := range cases {
 		// request 是本次未登录请求。
-		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request := httptest.NewRequest(current.method, current.path, nil)
 		// recorder 捕获响应。
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusUnauthorized {
-			t.Fatalf("%s 未登录必须返回 401: status=%d body=%s", path, recorder.Code, recorder.Body.String())
+			t.Fatalf("%s %s 未登录必须返回 401: status=%d body=%s",
+				current.method, current.path, recorder.Code, recorder.Body.String())
 		}
 	}
 }

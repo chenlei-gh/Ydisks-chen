@@ -389,6 +389,7 @@
 - **#24 AI Token 用量与最大输出 token**：解决 `internal/engine/ai.go`、`internal/db/migrate_test.go`、`internal/db/keyword_expressions_test.go` 的合并冲突（保留 #24 的用量记录封装，迁移版本断言统一到 00063）并重建静态资源；合并提交 `e8e6d6f69268718b61fa44c20919ab921f551f64`；合并前 head `220cfc26` 的 CI run [`50726004388`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50726004388) Go、React、多数据库、冒烟、范围判断 5/5 成功。
 - **本地合并验证**：每次合并后均运行 `go test` 相关包（`internal/engine`、`internal/db`、`internal/server`、`internal/adapter`、`internal/application/chat`、`internal/application/settings` 等）、`go run ./tools/commentlint -mode check -root .`、`npm --prefix frontend run comments:check`、`npm --prefix frontend run api:check` 和 `npm --prefix frontend run typecheck`，均以退出码 0 通过；这些是本地命令结果，CI 以对应 head 的 run 为准。
 - **已知非质量门禁失败**：主分支每次 push 触发的 `sync-wiki.yml`（同步 GitHub Wiki）在“提交并推送 Wiki”步骤退出码 128，属于既有 Wiki 同步工作流权限/配置问题，与本次代码质量门禁无关；`main` 不自动运行 `ci.yml`，因此合并后的代码证据使用各 PR 最新 head 的 CI。
+- **更正（2026-12-25，转卖路线图第五批校核）**：上一条关于「`main` 不自动运行 `ci.yml`」的记载**已过期**。现行 `.github/workflows/ci.yml` L3-9 为 `on: pull_request` / `push: branches: [main, dev]` / `workflow_dispatch`，因此 `main` push **会**触发 `ci.yml`。历史记录本身不改写，仅在此补注。
 - **剩余边界**：以上均为本地 SQLite/CI 多数据库和模拟平台行为验证，不证明闲鱼真实账号、真实买家或真实订单 E2E；真实平台验证继续暂停。5.7 的预算执行和用量 UI 已在本地实现，见下方“阶段 5.7/5.9 预算执行与用量面板”记录。
 
 ### 2026-12-21 阶段 6 系统级故障验证记录
@@ -402,6 +403,7 @@
   - `make cover-browser` 在补齐 Chromium 后运行，退出码 2：冻结测试 `TestReferencePlaywrightSliderBrowserIntegration`（`internal/browser/token_captcha_fallback_integration_test.go:125`）失败，首跑 `moves=127 duration_ms=2232 vertical_span=22 overshoot=10`，单独重跑 `moves=85 duration_ms=1530 vertical_span=22 overshoot=7`，均仅 `durationMS > 1300` 条件不满足；该测试及滑块实现属冻结保护范围，未修改阈值或实现，不记录为通过。
 - **6.3 数据库验证边界**：本机无 Docker/MySQL/PostgreSQL，本地仅 SQLite 实测；新增 SQLite 文件重开测试未在 MySQL/PostgreSQL 复跑，多方言结论依赖 CI `multidb` job。
 - **CI 状态**：`main` push 不触发 `ci.yml`；提交 `fc220c56` 推送后通过 `workflow_dispatch` 手动触发 run [`50743016380`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50743016380)，最终 `completed success`：判断改动范围、Go 检查、冒烟测试、MySQL/PostgreSQL 多数据库回归均成功，React 前端检查按改动路径跳过。已有 `sync-wiki.yml` 失败仍为既有非质量门禁问题。
+- **更正（2026-12-25，转卖路线图第五批校核）**：上一条关于「`main` push 不触发 `ci.yml`」的记载**已过期**，现行 `ci.yml` L3-9 的 `push: branches: [main, dev]` 会触发。历史记录本身不改写，仅在此补注。
 - **真实平台**：未执行任何真实账号/订单/商品发布/滑块操作，前置条件见 `docs/REAL_PLATFORM_VERIFICATION.md`。
 - **未完成项（本节撰写时）**：当时 6.3 尚未接受 CI 证据，6.5 的 `make cover-browser` 因冻结滑块集成测试实际耗时超上限未通过。后续 run [`50777572321`](https://github.com/chenlei-gh/Ydisks-chen/actions/runs/50777572321) 补上了完整 Go 测试、server race、冒烟和含清理测试的三方言 `make test-multidb`。产品不计划用 Docker 运行，本机也不安装 Docker；6.3 因此改为以该 CI 的真实 MySQL 8.4 / PostgreSQL 17 为验收证据并勾完成。6.5 随后按“运行并记录结果”收口：`make cover-browser` 的失败保留为已知限制，不改冻结滑块实现、测试或 1300ms 阈值，也不把浏览器覆盖率记为通过。
 

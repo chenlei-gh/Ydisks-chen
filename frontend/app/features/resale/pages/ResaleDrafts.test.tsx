@@ -61,9 +61,9 @@ const draftLocation: ResaleDraftLocation = {
   poiId: 'B0FFH0X1', poiName: '西溪大厦', province: '浙江省',
 };
 
-// pendingPurchase 是已通过验货、等待生成上架草稿的采购单。
+// pendingPurchase 是已通过验货、等待生成上架草稿的采购单；candidateId 为 0 表示手工建立。
 const pendingPurchase: ResalePurchase = {
-  id: 7, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 256G',
+  id: 7, candidateId: 0, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 256G',
   category: '平板电脑', conditionNote: '几乎全新', accessories: '原装充电器',
   buyPrice: '1200.00', buyShipping: '0.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '1999.00', floorPrice: '1450.00',
   status: 'inspected', listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
@@ -88,12 +88,12 @@ const failInspection: ResaleInspection = {
   flawNote: '屏幕有划痕', imageIds: [], inspectedAt: 1, createdAt: 3,
 };
 
-// incompleteDraft 是缺少类目三项、发货地与实拍图的可编辑草稿；发布门禁必须把它拦在平台请求之前。
+// incompleteDraft 是缺少类目三项、发货地与实拍图的可编辑草稿；发布门禁必须把它拦在平台请求之前；writeDegradedReason 为空串表示文案由 AI 生成。
 const incompleteDraft: ResaleDraft = {
   id: 21, purchaseId: 7, listedCookieId: 'cookie-a', title: 'iPad Pro 11 256G 几乎全新', description: '原装充电器齐全',
   price: '1999.00', originalPrice: '0.00', quantity: 1, postageMode: 'free', postage: '0.00',
   location: null, catId: '', catName: '', channelCatId: '', tbCatId: '', imageIds: [],
-  status: 'draft', publishedItemId: '', publishedItemUrl: '', createdAt: 1, updatedAt: 2,
+  status: 'draft', publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1, updatedAt: 2,
 };
 
 // readyDraft 是门禁项齐全、可以直接发布的上架草稿。
@@ -111,6 +111,9 @@ const publishedDraft: ResaleDraft = {
 
 // uncertainDraft 是远端结果不确定的草稿；它永久禁止自动重放，必须提示人工核对。
 const uncertainDraft: ResaleDraft = { ...readyDraft, id: 24, title: '结果不确定的草稿', status: 'uncertain' };
+
+// degradedDraft 是写稿降级的可编辑草稿；标题与描述来自确定性模板而不是 AI 写稿，发布前必须人工逐字审核。
+const degradedDraft: ResaleDraft = { ...readyDraft, id: 25, title: '降级文案的 AirPods Pro 2', writeDegradedReason: 'AI 写稿不可用，已按验货事实生成模板文案' };
 
 // LibraryImageIDPickerStub 是注入草稿页的多选图片库选择器替身；未打开时不渲染，打开后提供回传固定主键的入口。
 const LibraryImageIDPickerStub: LibraryImageIDPickerComponent = ({ open, onClose, onSelect }) => (
@@ -133,12 +136,10 @@ const ResaleLocationPickerStub: ResaleLocationPickerComponent = ({ open, onClose
   ) : null
 );
 
-// alertSpy 记录页面通过 alert 提示的用户可见校验与失败信息。
+// alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。
 let alertSpy: ReturnType<typeof vi.spyOn>;
-// confirmSpy 记录页面的确认弹窗调用，并按 confirmResult 返回用户是否确认。
+// confirmSpy 在页面仍调用原生确认框时直接抛错，让回归立刻失败；发布与删除确认已改为 role="alertdialog"。
 let confirmSpy: ReturnType<typeof vi.spyOn>;
-// confirmResult 保存下一次确认弹窗的返回值；测试改写它即可模拟用户取消。
-let confirmResult = true;
 
 // openEditorForPurchase 选中指定采购单、等待门禁读取发起并打开生成草稿编辑器。
 const openEditorForPurchase = async (purchaseId: number): Promise<void> => {
@@ -146,6 +147,9 @@ const openEditorForPurchase = async (purchaseId: number): Promise<void> => {
   await waitFor(/* gateAssertion 等待该采购单的门禁读取发起。 */ () => expect(gateMock).toHaveBeenCalledWith(purchaseId, expect.anything()));
   fireEvent.click(screen.getByRole('button', { name: '生成上架草稿' }));
 };
+
+// dialogNoticeText 返回当前编辑器浮窗内的页内提示文本；提示必须渲染在浮窗内部，否则会被 fixed 遮罩盖住。
+const dialogNoticeText = (): string => within(screen.getByRole('dialog')).getByRole('status').textContent ?? '';
 
 // fillDraftBasics 填写上架账号、售价与类目三项，使草稿通过本地字段校验。
 const fillDraftBasics = (): void => {
@@ -172,9 +176,8 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     removeMock.mockResolvedValue(undefined);
     publishMock.mockResolvedValue(publishedDraft);
     recommendMock.mockResolvedValue({ catId: 'cat-9', catName: '平板电脑', channelCatId: 'chan-9', tbCatId: 'tb-9' });
-    confirmResult = true;
-    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 拦截页面提示，避免 jsdom 未实现弹窗报错。 */ () => undefined);
-    confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(/* confirmStub 按 confirmResult 模拟用户确认或取消。 */ () => confirmResult);
+    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
+    confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(/* confirmStub 禁止页面使用原生确认框，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生确认框'); });
   });
 
   afterEach(/* 当前回调清理页面 DOM、替身与提示拦截。 */ () => {
@@ -206,7 +209,8 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     await waitFor(/* optionsAssertion 等待可选数据首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '生成上架草稿' }));
-    expect(alertSpy).toHaveBeenCalledWith('请先选择要生成草稿的采购单');
+    expect(screen.getByRole('status').textContent).toContain('请先选择要生成草稿的采购单');
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(createMock).not.toHaveBeenCalled();
   });
@@ -288,7 +292,7 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
 
     fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '' } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('请先选择要生成草稿的采购单');
+    expect(dialogNoticeText()).toContain('请先选择要生成草稿的采购单');
     expect(createMock).not.toHaveBeenCalled();
   });
 
@@ -298,42 +302,43 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     await openEditorForPurchase(7);
 
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('请选择上架账号');
+    expect(dialogNoticeText()).toContain('请选择上架账号');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('上架账号'), { target: { value: 'cookie-a' } });
     fireEvent.change(screen.getByLabelText('商品标题'), { target: { value: 't'.repeat(256) } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('商品标题超过 255 字符上限，请删减后再提交');
+    expect(dialogNoticeText()).toContain('商品标题超过 255 字符上限，请删减后再提交');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('商品标题'), { target: { value: 'iPad Pro 11 256G' } });
     fireEvent.change(screen.getByLabelText('商品描述'), { target: { value: 'd'.repeat(5001) } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('商品描述超过 5000 字符上限，请删减后再提交');
+    expect(dialogNoticeText()).toContain('商品描述超过 5000 字符上限，请删减后再提交');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('商品描述'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('售价（元）'), { target: { value: '199.999' } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('售价格式错误，请填写如 199.00 的金额');
+    expect(dialogNoticeText()).toContain('售价格式错误，请填写如 199.00 的金额');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('售价（元）'), { target: { value: '0' } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('售价必须大于零');
+    expect(dialogNoticeText()).toContain('售价必须大于零');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('售价（元）'), { target: { value: '1999.00' } });
     fireEvent.change(screen.getByLabelText('原价（元，留空不展示）'), { target: { value: '.5' } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('原价格式错误，请填写如 299.00 的金额或留空');
+    expect(dialogNoticeText()).toContain('原价格式错误，请填写如 299.00 的金额或留空');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('原价（元，留空不展示）'), { target: { value: '-1' } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('原价不能为负数');
+    expect(dialogNoticeText()).toContain('原价不能为负数');
     expect(createMock).not.toHaveBeenCalled();
+    expect(alertSpy).not.toHaveBeenCalled();
   });
 
   test('生成草稿时依次拦截邮费、类目三项、标识超长与实拍图超限', /* 当前回调验证后半段校验顺序，邮费与标识问题优先于类目缺失与图片张数。 */ async () => {
@@ -346,17 +351,17 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
 
     fireEvent.change(screen.getByLabelText('邮费金额（元）'), { target: { value: '12.345' } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('邮费格式错误，请填写如 12.00 的金额');
+    expect(dialogNoticeText()).toContain('邮费格式错误，请填写如 12.00 的金额');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('邮费金额（元）'), { target: { value: '0.00' } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('固定邮费时邮费金额必须大于零');
+    expect(dialogNoticeText()).toContain('固定邮费时邮费金额必须大于零');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('邮费金额（元）'), { target: { value: '12.00' } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('类目三项（类目主键、类目名称、频道类目主键）必须齐全');
+    expect(dialogNoticeText()).toContain('类目三项（类目主键、类目名称、频道类目主键）必须齐全');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('类目主键'), { target: { value: 'c'.repeat(129) } });
@@ -365,13 +370,14 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     fireEvent.click(screen.getByRole('button', { name: '选择实拍图' }));
     fireEvent.click(screen.getByRole('button', { name: '回传二十一张实拍图' }));
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('账号与类目标识超过 128 字符上限，请删减后再提交');
+    expect(dialogNoticeText()).toContain('账号与类目标识超过 128 字符上限，请删减后再提交');
     expect(createMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('类目主键'), { target: { value: 'cat-1' } });
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('实拍图超过 20 张上限，请删减后再提交');
+    expect(dialogNoticeText()).toContain('实拍图超过 20 张上限，请删减后再提交');
     expect(createMock).not.toHaveBeenCalled();
+    expect(alertSpy).not.toHaveBeenCalled();
   });
 
   test('生成成功后只提交一次、刷新一次列表并关闭编辑器', /* 当前回调验证提交载荷、唯一刷新与弹窗收起。 */ async () => {
@@ -406,7 +412,7 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
 
     fireEvent.change(screen.getByLabelText('商品标题'), { target: { value: '   ' } });
     clickDialogButton('保存上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('请填写商品标题');
+    expect(dialogNoticeText()).toContain('请填写商品标题');
     expect(updateMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('商品标题'), { target: { value: 'AirPods Pro 2 全新未拆 顺丰包邮' } });
@@ -429,7 +435,8 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     fireEvent.change(screen.getByLabelText('商品标题'), { target: { value: 'iPad Pro 11 256G' } });
     clickDialogButton('生成上架草稿');
 
-    await waitFor(/* alertAssertion 等待生成失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('生成上架草稿失败：最新验货结论不是通过'));
+    await waitFor(/* noticeAssertion 等待生成失败提示出现在浮窗内。 */ () => expect(dialogNoticeText()).toContain('生成上架草稿失败：最新验货结论不是通过'));
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect((screen.getByLabelText('商品标题') as HTMLInputElement).value).toBe('iPad Pro 11 256G');
     expect(draftsMock).toHaveBeenCalledTimes(1);
@@ -444,7 +451,8 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));
     clickDialogButton('保存上架草稿');
 
-    await waitFor(/* alertAssertion 等待保存失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('保存上架草稿失败：草稿已锁定'));
+    await waitFor(/* noticeAssertion 等待保存失败提示出现在浮窗内。 */ () => expect(dialogNoticeText()).toContain('保存上架草稿失败：草稿已锁定'));
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect(draftsMock).toHaveBeenCalledTimes(1);
   });
@@ -473,13 +481,13 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     fireEvent.change(screen.getByLabelText('类目关键词'), { target: { value: 'iPad Pro 11' } });
     expect(recommendMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '获取类目推荐' }));
-    expect(alertSpy).toHaveBeenCalledWith('请先选择上架账号');
+    expect(dialogNoticeText()).toContain('请先选择上架账号');
     expect(recommendMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('上架账号'), { target: { value: 'cookie-a' } });
     fireEvent.change(screen.getByLabelText('类目关键词'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '获取类目推荐' }));
-    expect(alertSpy).toHaveBeenCalledWith('请填写类目关键词');
+    expect(dialogNoticeText()).toContain('请填写类目关键词');
     expect(recommendMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('类目关键词'), { target: { value: 'iPad Pro 11' } });
@@ -532,8 +540,9 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     await waitFor(/* hintAssertion 等待缺频道类目提示出现。 */ () => expect(screen.getByText('平台未给出频道类目主键，请手动补全后再提交。')).toBeTruthy());
     expect((screen.getByLabelText('频道类目主键') as HTMLInputElement).value).toBe('');
     clickDialogButton('生成上架草稿');
-    expect(alertSpy).toHaveBeenCalledWith('类目三项（类目主键、类目名称、频道类目主键）必须齐全');
+    expect(dialogNoticeText()).toContain('类目三项（类目主键、类目名称、频道类目主键）必须齐全');
     expect(createMock).not.toHaveBeenCalled();
+    expect(alertSpy).not.toHaveBeenCalled();
   });
 
   test('类目推荐在飞期间按钮禁用且只发出一次平台请求', /* 当前回调验证平台频率约束由界面禁用与在飞守卫共同保证。 */ async () => {
@@ -562,26 +571,33 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(recommendMock).toHaveBeenCalledTimes(1);
   });
 
-  test('发布缺少类目三项、发货地或实拍图时在确认与平台请求之前被拦', /* 当前回调验证必然被拒的发布不会触发确认弹窗也不会发出请求。 */ async () => {
+  test('发布缺少类目三项、发货地或实拍图时在确认框与平台请求之前被拦', /* 当前回调验证必然被拒的发布不会打开确认框也不会发出请求。 */ async () => {
     render(<ResaleDrafts />);
     await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
 
     expect(screen.getByText('发布前还缺：类目三项、发货地、实拍图')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '发布上架' }));
-    expect(alertSpy).toHaveBeenCalledWith('发布前还缺：类目三项、发货地、实拍图');
+    expect(screen.getByRole('status').textContent).toContain('发布前还缺：类目三项、发货地、实拍图');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(publishMock).not.toHaveBeenCalled();
   });
 
   test('发布确认被取消时不发起发布请求', /* 当前回调验证发布会永久锁定草稿，因此必须得到显式确认。 */ async () => {
     draftsMock.mockResolvedValue([readyDraft]);
-    confirmResult = false;
     render(<ResaleDrafts />);
     await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '发布上架' }));
-    expect(confirmSpy).toHaveBeenCalledWith('确定发布这条上架草稿吗？发布后草稿锁定，不能再编辑或删除。');
+    // confirmDialog 是发布二次确认框；确认前不得发起任何平台发布请求。
+    const confirmDialog = screen.getByRole('alertdialog');
+    expect(confirmDialog.textContent).toContain('确定发布这条上架草稿吗？发布后草稿锁定，不能再编辑或删除。');
     expect(publishMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(publishMock).not.toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
   });
 
   test('发布成功后只发起一次发布请求并刷新一次列表', /* 当前回调验证一次点击最多对应一次平台发布请求。 */ async () => {
@@ -590,9 +606,12 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '发布上架' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认发布上架草稿' }));
     await waitFor(/* publishAssertion 等待发布请求完成。 */ () => expect(publishMock).toHaveBeenCalledTimes(1));
     expect(publishMock).toHaveBeenCalledWith(22, expect.anything());
     await waitFor(/* refreshAssertion 等待发布后的唯一一次列表刷新。 */ () => expect(draftsMock).toHaveBeenCalledTimes(2));
+    // successNotice 是发布成功后的页内提示；确认框已关闭，提示必须回到页面顶部。
+    expect(screen.getByRole('status').textContent).toContain('已发布上架草稿');
   });
 
   test('发布失败时提示原因且不重复发起发布请求', /* 当前回调验证平台拒绝不会导致自动重放。 */ async () => {
@@ -602,19 +621,27 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '发布上架' }));
-    await waitFor(/* alertAssertion 等待发布失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('发布上架草稿失败：平台返回风控校验'));
+    fireEvent.click(screen.getByRole('button', { name: '确认发布上架草稿' }));
+    await waitFor(/* noticeAssertion 等待发布失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('发布上架草稿失败：平台返回风控校验'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(publishMock).toHaveBeenCalledTimes(1);
     expect(draftsMock).toHaveBeenCalledTimes(1);
   });
 
   test('删除确认被取消时不发起删除请求', /* 当前回调验证删除不可恢复，因此必须得到显式确认。 */ async () => {
-    confirmResult = false;
     render(<ResaleDrafts />);
     await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
-    expect(confirmSpy).toHaveBeenCalledWith('确定删除这条上架草稿吗？删除后无法恢复。');
+    // confirmDialog 是删除二次确认框；确认前不得发起任何删除请求。
+    const confirmDialog = screen.getByRole('alertdialog');
+    expect(confirmDialog.textContent).toContain('确定删除这条上架草稿吗？删除后无法恢复。');
     expect(removeMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
   });
 
   test('删除成功后只发起一次删除请求并刷新一次列表', /* 当前回调验证删除按草稿主键发起且只刷新一次。 */ async () => {
@@ -622,9 +649,12 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除上架草稿' }));
     await waitFor(/* removeAssertion 等待删除请求完成。 */ () => expect(removeMock).toHaveBeenCalledTimes(1));
     expect(removeMock).toHaveBeenCalledWith(21, expect.anything());
     await waitFor(/* refreshAssertion 等待删除后的唯一一次列表刷新。 */ () => expect(draftsMock).toHaveBeenCalledTimes(2));
+    // successNotice 是删除成功后的页内提示；确认框已关闭，提示必须回到页面顶部。
+    expect(screen.getByRole('status').textContent).toContain('已删除上架草稿');
   });
 
   test('删除失败时提示原因且不额外刷新列表', /* 当前回调验证已上架草稿被服务端拒绝时用户能看清原因。 */ async () => {
@@ -633,9 +663,44 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
-    await waitFor(/* alertAssertion 等待删除失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('删除上架草稿失败：草稿已锁定'));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除上架草稿' }));
+    await waitFor(/* noticeAssertion 等待删除失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('删除上架草稿失败：草稿已锁定'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(removeMock).toHaveBeenCalledTimes(1);
     expect(draftsMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('写稿降级原因为空时不展示人工审核提示', /* 当前回调验证正常 AI 写稿的草稿不会被误报为降级。 */ async () => {
+    draftsMock.mockResolvedValue([readyDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.queryByText(/文案非 AI 生成，需人工审核后才能发布：/u)).toBeNull();
+  });
+
+  test('写稿降级原因非空时在卡片上展示人工审核提示', /* 当前回调验证降级草稿发布前必须人工逐字审核，提示不能省略。 */ async () => {
+    draftsMock.mockResolvedValue([degradedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByText('文案非 AI 生成，需人工审核后才能发布：AI 写稿不可用，已按验货事实生成模板文案')).toBeTruthy();
+  });
+
+  test('编辑降级草稿时浮窗内仍展示人工审核提示', /* 当前回调验证编辑端口不会因为保存而静默丢掉降级事实。 */ async () => {
+    draftsMock.mockResolvedValue([degradedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    expect(within(screen.getByRole('dialog')).getByText('文案非 AI 生成，需人工审核后才能发布：AI 写稿不可用，已按验货事实生成模板文案')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('商品标题'), { target: { value: '降级文案的 AirPods Pro 2 顺丰包邮' } });
+    clickDialogButton('保存上架草稿');
+    await waitFor(/* updateAssertion 等待覆盖保存请求完成。 */ () => expect(updateMock).toHaveBeenCalledTimes(1));
+    await waitFor(/* closedAssertion 等待编辑器关闭。 */ () => expect(screen.queryByRole('dialog')).toBeNull());
+    // degradedAfterSave 是保存后列表刷新带回的降级事实；服务端 UpdateDraft 继承降级原因，因此卡片提示不能消失。
+    const degradedAfterSave = screen.getByText('文案非 AI 生成，需人工审核后才能发布：AI 写稿不可用，已按验货事实生成模板文案');
+    expect(degradedAfterSave).toBeTruthy();
   });
 
   test('草稿卡片按三种状态渲染发布结果与不可重放提示且只有可编辑草稿提供操作按钮', /* 当前回调验证已上架与结果不确定的草稿不再提供编辑、发布与删除入口。 */ async () => {

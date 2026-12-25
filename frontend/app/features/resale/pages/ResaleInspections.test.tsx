@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { LibraryImageIDPickerComponent } from '../../../../shared/ui/imageSource';
 import { addResaleInspection, listResaleInspections, listResalePurchases } from '../api';
@@ -19,9 +19,9 @@ const inspectionsMock = vi.mocked(listResaleInspections);
 // addMock 是追加验货记录请求的可控替身。
 const addMock = vi.mocked(addResaleInspection);
 
-// pendingPurchase 是尚未验货的采购单，标题用于断言下拉可选项文本。
+// pendingPurchase 是尚未验货的采购单，标题用于断言下拉可选项文本；candidateId 为 0 表示手工建立。
 const pendingPurchase: ResalePurchase = {
-  id: 7, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 256G',
+  id: 7, candidateId: 0, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 256G',
   category: '平板电脑', conditionNote: '几乎全新', accessories: '原装充电器',
   buyPrice: '1200.00', buyShipping: '0.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '1999.00', floorPrice: '1450.00',
   status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
@@ -55,7 +55,7 @@ const LibraryImageIDPickerStub: LibraryImageIDPickerComponent = ({ open, onClose
   ) : null
 );
 
-// alertSpy 记录页面通过 alert 提示的用户可见校验与失败信息。
+// alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。
 let alertSpy: ReturnType<typeof vi.spyOn>;
 
 describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货记录页面的首屏读取、采购单切换、追加校验、记录渲染与选图注入。 */ () => {
@@ -63,7 +63,7 @@ describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货�
     purchasesMock.mockResolvedValue([pendingPurchase, inspectedPurchase]);
     inspectionsMock.mockResolvedValue([passInspection, failInspection]);
     addMock.mockResolvedValue(passInspection);
-    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 拦截页面提示，避免 jsdom 未实现弹窗报错。 */ () => undefined);
+    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
   });
 
   afterEach(/* 当前回调清理页面 DOM、替身与提示拦截。 */ () => {
@@ -90,7 +90,8 @@ describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货�
     await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
-    expect(alertSpy).toHaveBeenCalledWith('请先选择要验货的采购单');
+    expect(screen.getByRole('status').textContent).toContain('请先选择要验货的采购单');
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(screen.queryByText('验货记录只能追加，提交后无法修改或删除。')).toBeNull();
     expect(addMock).not.toHaveBeenCalled();
   });
@@ -152,7 +153,8 @@ describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货�
     fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
     expect(screen.getByText('验货记录只能追加，提交后无法修改或删除。')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
-    expect(alertSpy).toHaveBeenCalledWith('请先选择验货结论');
+    expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toContain('请先选择验货结论');
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(addMock).not.toHaveBeenCalled();
   });
 
@@ -167,20 +169,21 @@ describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货�
 
     fireEvent.change(screen.getByLabelText('配件清单'), { target: { value: 'a'.repeat(2001) } });
     fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
-    expect(alertSpy).toHaveBeenCalledWith('配件清单超过 2000 字符上限，请删减后再提交');
+    expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toContain('配件清单超过 2000 字符上限，请删减后再提交');
     expect(addMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('配件清单'), { target: { value: '原装充电器' } });
     fireEvent.change(screen.getByLabelText('序列号'), { target: { value: 'b'.repeat(129) } });
     fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
-    expect(alertSpy).toHaveBeenCalledWith('序列号超过 128 字符上限，请删减后再提交');
+    expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toContain('序列号超过 128 字符上限，请删减后再提交');
     expect(addMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('序列号'), { target: { value: 'SN-2' } });
     fireEvent.change(screen.getByLabelText('瑕疵说明'), { target: { value: 'c'.repeat(2001) } });
     fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
-    expect(alertSpy).toHaveBeenCalledWith('瑕疵说明超过 2000 字符上限，请删减后再提交');
+    expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toContain('瑕疵说明超过 2000 字符上限，请删减后再提交');
     expect(addMock).not.toHaveBeenCalled();
+    expect(alertSpy).not.toHaveBeenCalled();
   });
 
   test('追加成功后只提交一次、刷新一次列表并关闭编辑器', /* 当前回调验证提交载荷、唯一刷新与弹窗收起。 */ async () => {
@@ -202,6 +205,8 @@ describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货�
     }), expect.anything());
     await waitFor(/* refreshAssertion 等待追加后的唯一一次列表刷新。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(2));
     await waitFor(/* closedAssertion 等待编辑器关闭。 */ () => expect(screen.queryByText('验货记录只能追加，提交后无法修改或删除。')).toBeNull());
+    // successNotice 是追加成功后的页内提示；编辑器已关闭，提示必须回到页面顶部。
+    expect(screen.getByRole('status').textContent).toContain('已追加验货记录');
   });
 
   test('追加失败时保留编辑器内容并提示原因', /* 当前回调验证服务端拒绝不会静默丢弃用户输入。 */ async () => {
@@ -216,7 +221,8 @@ describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货�
     fireEvent.change(screen.getByLabelText('序列号'), { target: { value: 'SN-2' } });
     fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
 
-    await waitFor(/* alertAssertion 等待追加失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('追加验货记录失败：验货结论非法'));
+    await waitFor(/* noticeAssertion 等待追加失败提示出现在浮窗内。 */ () => expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toContain('追加验货记录失败：验货结论非法'));
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(screen.getByText('验货记录只能追加，提交后无法修改或删除。')).toBeTruthy();
     expect((screen.getByLabelText('序列号') as HTMLInputElement).value).toBe('SN-2');
     expect(inspectionsMock).toHaveBeenCalledTimes(1);
@@ -295,7 +301,8 @@ describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货�
     fireEvent.change(screen.getByLabelText('验货结论'), { target: { value: 'pass' } });
     fireEvent.click(screen.getByRole('button', { name: '提交验货记录' }));
 
-    expect(alertSpy).toHaveBeenCalledWith('实拍图超过 20 张上限，请删减后再提交');
+    expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toContain('实拍图超过 20 张上限，请删减后再提交');
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(addMock).not.toHaveBeenCalled();
   });
 

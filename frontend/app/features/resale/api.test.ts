@@ -15,6 +15,7 @@ import {
   addResaleCandidate,
   addResaleInspection,
   addResaleReturn,
+  createPurchaseFromCandidate,
   createResaleDraft,
   createResalePurchase,
   deleteResaleCandidate,
@@ -38,6 +39,7 @@ import {
   listResaleReturns,
   listResaleSaleCandidates,
   listResaleSales,
+  promoteSampleToCandidate,
   publishResaleDraft,
   recommendDraftCategory,
   registerResaleSale,
@@ -73,18 +75,22 @@ import {
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
-import type { ResaleDraftDraft, ResaleInspectionDraft, ResalePurchaseDraft, ResaleReturnDraft, ResaleSaleDraft } from './types';
+import type { ResaleCostSettingsDraft, ResaleDraftDraft, ResaleInspectionDraft, ResalePurchaseDraft, ResaleReturnDraft, ResaleSaleDraft } from './types';
 
-// purchaseTransport 是转换测试使用的完整采购单传输对象，金额为服务端元字符串。
+// purchaseTransport 是转换测试使用的完整采购单传输对象，金额为服务端元字符串；candidate_id 为 0 表示手工建立。
 const purchaseTransport = {
-  id: 3, source_item_id: 'src-1', source_url: 'https://example.invalid/item', title: 'iPad Pro', category: '平板电脑',
+  id: 3, candidate_id: 0, source_item_id: 'src-1', source_url: 'https://example.invalid/item', title: 'iPad Pro', category: '平板电脑',
   condition_note: '屏幕无划痕', accessories: '原装充电器', buy_price: '100.00', buy_shipping: '10.00',
   sell_shipping: '0.00', target_profit: '30.00', expected_price: '0.00', floor_price: '144.33',
   status: 'pending_inspect' as const, listed_cookie_id: '', listed_item_id: '', bought_at: 0, listed_at: 0, created_at: 1, updated_at: 2,
 };
 
-// costSettingsTransport 是转换测试使用的成本参数传输对象，费率单位为万分比，压货阈值单位为天。
-const costSettingsTransport = { platform_fee_bps: 100, return_loss_bps: 200, default_sell_shipping: '12.00', default_target_profit: '30.00', pressure_days: 0, updated_at: 9 };
+// costSettingsTransport 是转换测试使用的成本参数传输对象，费率单位为万分比，压货阈值单位为天；四张表与金额护栏均已设置。
+const costSettingsTransport = {
+  platform_fee_bps: 100, return_loss_bps: 200, default_sell_shipping: '12.00', default_target_profit: '30.00', pressure_days: 0,
+  allowed_categories: ['平板电脑'], banned_brand_keywords: ['苹果'], require_qualified: ['医疗器械'], virtual_keywords: ['充值卡'],
+  max_buy_price: '500.00', min_profit: '20.00', updated_at: 9,
+};
 
 // draft 是创建与更新测试共用的最小合法采购单草稿。
 const draft: ResalePurchaseDraft = {
@@ -106,15 +112,34 @@ describe('转卖台账 API 适配器', /* 台账 API 测试覆盖 DTO 转换、�
     // model 是转换后的 UI 模型。
     const model = toPurchase(purchaseTransport);
     expect(model).toEqual({
-      id: 3, sourceItemId: 'src-1', sourceUrl: 'https://example.invalid/item', title: 'iPad Pro', category: '平板电脑',
+      id: 3, candidateId: 0, sourceItemId: 'src-1', sourceUrl: 'https://example.invalid/item', title: 'iPad Pro', category: '平板电脑',
       conditionNote: '屏幕无划痕', accessories: '原装充电器', buyPrice: '100.00', buyShipping: '10.00',
       sellShipping: '0.00', targetProfit: '30.00', expectedPrice: '0.00', floorPrice: '144.33',
       status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
     });
   });
 
-  test('成本参数传输对象转换为 UI 模型并保留万分比整数', /* 当前回调验证费率不被提前换算成百分比。 */ () => {
-    expect(toCostSettings(costSettingsTransport)).toEqual({ platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 0, updatedAt: 9 });
+  test('成本参数传输对象转换为 UI 模型并保留万分比整数', /* 当前回调验证费率不被提前换算成百分比且四张筛选表与金额护栏不丢项。 */ () => {
+    expect(toCostSettings(costSettingsTransport)).toEqual({
+      platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 0,
+      allowedCategories: ['平板电脑'], bannedBrandKeywords: ['苹果'], requireQualified: ['医疗器械'], virtualKeywords: ['充值卡'],
+      maxBuyPrice: '500.00', minProfit: '20.00', updatedAt: 9,
+    });
+  });
+
+  test('成本参数的四张筛选表在响应为非数组时归一为空数组', /* 当前回调验证异常载荷不会让页面的关键词列表遍历失败。 */ () => {
+    // broken 是四张表被错误序列化成非数组的异常响应。
+    const broken = {
+      ...costSettingsTransport,
+      allowed_categories: null as never, banned_brand_keywords: undefined as never,
+      require_qualified: '平板电脑' as never, virtual_keywords: 0 as never,
+    };
+    // model 是归一化后的 UI 模型。
+    const model = toCostSettings(broken);
+    expect(model.allowedCategories).toEqual([]);
+    expect(model.bannedBrandKeywords).toEqual([]);
+    expect(model.requireQualified).toEqual([]);
+    expect(model.virtualKeywords).toEqual([]);
   });
 
   test('列表请求在无筛选时不带查询参数', /* 当前回调验证全部状态不产生 status 查询。 */ async () => {
@@ -170,8 +195,18 @@ describe('转卖台账 API 适配器', /* 台账 API 测试覆盖 DTO 转换、�
     expect(settings.platformFeeBps).toBe(100);
 
     putMock.mockResolvedValue({ data: costSettingsTransport });
-    await saveResaleCostSettings({ platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7 });
-    expect(putMock).toHaveBeenCalledWith('/api/v1/resale/cost-settings', expect.objectContaining({ body: { platform_fee_bps: 100, return_loss_bps: 200, default_sell_shipping: '12.00', default_target_profit: '30.00', pressure_days: 7 } }));
+    // savedDraft 是提交保存的完整成本参数草稿，四张表与金额护栏均已填写。
+    const savedDraft: ResaleCostSettingsDraft = {
+      platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7,
+      allowedCategories: ['平板电脑'], bannedBrandKeywords: ['苹果'], requireQualified: ['医疗器械'], virtualKeywords: ['充值卡'],
+      maxBuyPrice: '500.00', minProfit: '20.00',
+    };
+    await saveResaleCostSettings(savedDraft);
+    expect(putMock).toHaveBeenCalledWith('/api/v1/resale/cost-settings', expect.objectContaining({ body: {
+      platform_fee_bps: 100, return_loss_bps: 200, default_sell_shipping: '12.00', default_target_profit: '30.00', pressure_days: 7,
+      allowed_categories: ['平板电脑'], banned_brand_keywords: ['苹果'], require_qualified: ['医疗器械'], virtual_keywords: ['充值卡'],
+      max_buy_price: '500.00', min_profit: '20.00',
+    } }));
   });
 });
 
@@ -332,6 +367,56 @@ describe('行情搜索与选品池 API 适配器', /* 行情与候选测试覆�
     const disabledOption = toAccountOption({ ...accountDetailTransport, id: 'cookie-2', nickname: '', username: 'other', enabled: false, has_cookie: false });
     expect(disabledOption).toEqual({ id: 'cookie-2', nickname: '', username: 'other', enabled: false, hasCookie: false });
   });
+
+  test('样本转候选按样本主键请求且绝不携带请求体', /* 当前回调验证无体端点不会被前端附加空对象而触发服务端解码失败。 */ async () => {
+    // candidate 是样本转候选成功后返回的 UI 模型。
+    const candidate = await promoteSampleToCandidate(4);
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/market/samples/{sample_id}/candidates', expect.objectContaining({ params: { path: { sample_id: 4 } } }));
+    // promoteArgs 是本次调用实际传给契约客户端的参数，用于证明没有 body 键。
+    const promoteArgs = postMock.mock.calls[0][1];
+    expect(promoteArgs).not.toHaveProperty('body');
+    expect(Object.keys(promoteArgs)).toEqual(['params', 'signal']);
+    expect(candidate).toEqual(toCandidate(candidateTransport));
+  });
+
+  test('样本不存在时转候选的 404 原样传播', /* 当前回调验证样本归属校验失败不会被适配层吞成空候选。 */ async () => {
+    // notFoundFailure 是样本不存在或不属于当前用户时服务端返回的统一错误实例。
+    const notFoundFailure = new ApiError(404, { code: 'not_found', message: '行情样本不存在' });
+    postMock.mockRejectedValue(notFoundFailure);
+    await expect(promoteSampleToCandidate(404)).rejects.toBe(notFoundFailure);
+    await expect(promoteSampleToCandidate(404)).rejects.toMatchObject({ status: 404, code: 'not_found' });
+  });
+
+  test('候选转采购在不给覆盖值时完全不发送请求体', /* 当前回调验证省略覆盖值不会退化成空对象请求体。 */ async () => {
+    postMock.mockResolvedValue({ data: { ...purchaseTransport, candidate_id: 8 } });
+    // purchase 是候选转采购成功后返回的 UI 模型，candidateId 必须来自服务端事实。
+    const purchase = await createPurchaseFromCandidate(8);
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/candidates/{candidate_id}/purchases', expect.objectContaining({ params: { path: { candidate_id: 8 } } }));
+    // purchaseArgs 是本次调用实际传给契约客户端的参数，用于证明没有 body 键。
+    const purchaseArgs = postMock.mock.calls[0][1];
+    expect(purchaseArgs).not.toHaveProperty('body');
+    expect(Object.keys(purchaseArgs)).toEqual(['params', 'signal']);
+    expect(purchase.candidateId).toBe(8);
+  });
+
+  test('候选转采购在给覆盖值时只提交可编辑字段', /* 当前回调验证服务端事实字段无法被前端伪造。 */ async () => {
+    postMock.mockResolvedValue({ data: { ...purchaseTransport, candidate_id: 8 } });
+    await createPurchaseFromCandidate(8, { title: '实际谈成的标题', buy_price: '95.00' });
+    // overridesBody 是转采购请求实际提交的请求体，只允许八个可编辑字段里的子集。
+    const overridesBody = postMock.mock.calls[0][1].body;
+    expect(overridesBody).toEqual({ title: '实际谈成的标题', buy_price: '95.00' });
+    expect(overridesBody).not.toHaveProperty('status');
+    expect(overridesBody).not.toHaveProperty('candidate_id');
+    expect(overridesBody).not.toHaveProperty('floor_price');
+    expect(overridesBody).not.toHaveProperty('listed_item_id');
+  });
+
+  test('候选不存在时转采购的 404 原样传播', /* 当前回调验证候选归属校验失败不会被适配层吞成空采购单。 */ async () => {
+    // notFoundFailure 是候选不存在或不属于当前用户时服务端返回的统一错误实例。
+    const notFoundFailure = new ApiError(404, { code: 'not_found', message: '候选不存在' });
+    postMock.mockRejectedValue(notFoundFailure);
+    await expect(createPurchaseFromCandidate(404)).rejects.toBe(notFoundFailure);
+  });
 });
 
 // inspectionTransport 是验货记录转换测试使用的完整传输对象；该契约不含任何金额字段。
@@ -350,7 +435,7 @@ const draftTransport = {
   id: 21, purchase_id: 3, listed_cookie_id: 'cookie-1', title: '二手显示器', description: '成色良好', price: '169.00',
   original_price: '199.00', quantity: 1, postage_mode: 'fixed' as const, postage: '12.00', location: draftLocationTransport,
   cat_id: '5001', cat_name: '数码', channel_cat_id: '6001', tb_cat_id: '7001', image_ids: [7, 9], status: 'draft' as const,
-  published_item_id: '', published_item_url: '', created_at: 1700000200, updated_at: 1700000300,
+  published_item_id: '', published_item_url: '', write_degraded_reason: '', created_at: 1700000200, updated_at: 1700000300,
 };
 
 // inspectionDraft 是追加验货测试使用的最小合法草稿，结论已显式选定。
@@ -427,9 +512,15 @@ describe('验货门禁与上架草稿 API 适配器', /* 验货与草稿测试�
       originalPrice: '199.00', quantity: 1, postageMode: 'fixed', postage: '12.00',
       location: { area: '滨江区', city: '杭州市', divisionId: '330108', longitude: 120.2, latitude: 30.2, poiId: 'poi-1', poiName: '某小区', province: '浙江省' },
       catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '7001', imageIds: [7, 9], status: 'draft',
-      publishedItemId: '', publishedItemUrl: '', createdAt: 1700000200, updatedAt: 1700000300,
+      publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1700000200, updatedAt: 1700000300,
     });
     expect(toDraft({ ...draftTransport, location: null, image_ids: null as never })).toMatchObject({ location: null, imageIds: [] });
+  });
+
+  test('草稿转换透传写稿降级原因且不把它当可编辑字段', /* 当前回调验证降级原因是服务端事实，非空时必须原样带回页面提示人工审核。 */ () => {
+    // degraded 是写稿降级为确定性模板的草稿传输对象，降级原因含服务端脱敏后的文本。
+    const degraded = { ...draftTransport, write_degraded_reason: 'AI 写稿不可用：接口返回 503' };
+    expect(toDraft(degraded).writeDegradedReason).toBe('AI 写稿不可用：接口返回 503');
   });
 
   test('草稿列表请求不携带任何参数并在非数组响应时归一为空列表', /* 当前回调验证该端点在生成契约里没有 path 与 query。 */ async () => {

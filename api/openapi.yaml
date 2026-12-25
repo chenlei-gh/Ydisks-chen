@@ -5179,6 +5179,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/market/samples/{sample_id}/candidates":
+    post:
+      operationId: postApiV1ResaleMarketSamplesBysample_idCandidates
+      summary: 把一条已落库行情样本录入选品池
+      description: 全程零平台请求；本端点不接受请求体。解析降级不是错误，候选仍然入库。
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: sample_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '201':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleCandidate'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   "/api/v1/resale/market/categories":
     get:
       operationId: getApiV1ResaleMarketCategories
@@ -5500,6 +5544,56 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResaleScreeningResult'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/candidates/{candidate_id}/purchases":
+    post:
+      operationId: postApiV1ResaleCandidatesBycandidate_idPurchases
+      summary: 由一条候选的解析结果预填并创建采购单
+      description: 全程零平台请求；请求体可省略，省略时全部采用候选预填值。底价由服务端按当前成本参数冻结。
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: candidate_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResalePurchaseFromCandidateRequest'
+      responses:
+        '201':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResalePurchase'
         '400':
           description: 统一错误响应
           content:
@@ -12186,7 +12280,7 @@ components:
         publish_interval_seconds: {type: integer, minimum: 0, maximum: 3600}
     ResalePurchase:
       type: object
-      required: [id, source_item_id, source_url, title, category, condition_note, accessories, buy_price, buy_shipping, sell_shipping, target_profit, expected_price, floor_price, status, listed_cookie_id, listed_item_id, bought_at, listed_at, created_at, updated_at]
+      required: [id, source_item_id, source_url, title, category, condition_note, accessories, buy_price, buy_shipping, sell_shipping, target_profit, expected_price, floor_price, status, listed_cookie_id, listed_item_id, bought_at, listed_at, candidate_id, created_at, updated_at]
       properties:
         id: {type: integer, format: int64}
         source_item_id: {type: string}
@@ -12206,6 +12300,7 @@ components:
         listed_item_id: {type: string}
         bought_at: {type: integer, format: int64}
         listed_at: {type: integer, format: int64, description: 实际成功上架的时间，Unix 秒；0 表示未上架或迁移前上架的历史行。该字段由上架发布回写，调用方不能通过请求指定}
+        candidate_id: {type: integer, format: int64, description: 来源选品池候选主键；0 表示手工建立或迁移前的历史行。该字段由候选转采购闭环写入，调用方不能通过请求指定}
         created_at: {type: integer, format: int64}
         updated_at: {type: integer, format: int64}
     ResalePurchaseRequest:
@@ -12229,13 +12324,31 @@ components:
         bought_at: {type: integer, format: int64}
     ResaleCostSettings:
       type: object
-      required: [platform_fee_bps, return_loss_bps, default_sell_shipping, default_target_profit, pressure_days, updated_at]
+      required: [platform_fee_bps, return_loss_bps, default_sell_shipping, default_target_profit, pressure_days, allowed_categories, banned_brand_keywords, require_qualified, virtual_keywords, max_buy_price, min_profit, updated_at]
       properties:
         platform_fee_bps: {type: integer, description: 万分比，100 表示 1%}
         return_loss_bps: {type: integer, description: 万分比，100 表示 1%}
         default_sell_shipping: {type: string, description: 元，两位小数}
         default_target_profit: {type: string, description: 元，两位小数}
         pressure_days: {type: integer, description: 压货天数阈值，超过则给出降价建议；0 表示不提醒}
+        allowed_categories:
+          type: array
+          description: 四层筛选的类目白名单；空数组表示不限制。匹配语义为精确相等
+          items: {type: string}
+        banned_brand_keywords:
+          type: array
+          description: 品牌黑名单关键词；空数组表示不限制。匹配语义为子串包含
+          items: {type: string}
+        require_qualified:
+          type: array
+          description: 需资质类目关键词；空数组表示不限制。命中即不买
+          items: {type: string}
+        virtual_keywords:
+          type: array
+          description: 虚拟与服务类关键词；空数组表示不限制。命中即不买
+          items: {type: string}
+        max_buy_price: {type: string, description: 单件买入金额上限，元，两位小数；0.00 表示不限制}
+        min_profit: {type: string, description: 最低可接受毛利，元，两位小数；0.00 表示只用默认目标毛利}
         updated_at: {type: integer, format: int64}
     ResaleCostSettingsRequest:
       type: object
@@ -12246,11 +12359,41 @@ components:
         default_sell_shipping: {type: string, description: 元，两位小数, example: "10.00"}
         default_target_profit: {type: string, description: 元，两位小数, example: "10.00"}
         pressure_days: {type: integer, minimum: 0, description: 压货天数阈值，超过则给出降价建议；0 表示不提醒，负数会被拒绝, example: 7}
+        allowed_categories:
+          type: array
+          description: 四层筛选的类目白名单；省略或空数组表示不限制
+          items: {type: string}
+        banned_brand_keywords:
+          type: array
+          description: 品牌黑名单关键词；省略或空数组表示不限制
+          items: {type: string}
+        require_qualified:
+          type: array
+          description: 需资质类目关键词；省略或空数组表示不限制
+          items: {type: string}
+        virtual_keywords:
+          type: array
+          description: 虚拟与服务类关键词；省略或空数组表示不限制
+          items: {type: string}
+        max_buy_price: {type: string, description: 单件买入金额上限，元，两位小数；空串表示不限制, example: "10.00"}
+        min_profit: {type: string, description: 最低可接受毛利，元，两位小数；空串表示只用默认目标毛利, example: "10.00"}
+    ResalePurchaseFromCandidateRequest:
+      type: object
+      description: 候选转采购的覆盖值，全部字段可选；留空或零值时采用候选解析结果的预填值。状态、上架账号、上架商品与来源候选都是服务端事实，调用方不得指定
+      properties:
+        source_item_id: {type: string, description: 原卖家商品标识；留空时用候选解析结果}
+        source_url: {type: string, description: 原商品链接；留空时用候选解析结果}
+        title: {type: string, description: 买入时记录的商品标题；留空时用候选解析结果}
+        category: {type: string, description: 类目文本；留空时用候选解析结果}
+        condition_note: {type: string, description: 成色备注；留空时用候选解析结果}
+        accessories: {type: string, description: 配件清单；留空时用候选解析结果}
+        buy_price: {type: string, description: 买入价，元，两位小数；空串或 0.00 时用候选里的卖家要价, example: "10.00"}
+        buy_shipping: {type: string, description: 买入运费，元，两位小数；空串或 0.00 时用候选里的卖家运费, example: "10.00"}
     ResaleMarketSample:
       type: object
       required: [id, keyword, category, item_id, title, price, shipping, free_shipping, want_count, sold_count, condition_text, seller_id, detail_url, image_url, sampled_at, created_at]
       properties:
-        id: {type: integer, format: int64, description: 样本主键；平台刚返回且尚未落库时为 0}
+        id: {type: integer, format: int64, description: 样本主键；响应里的样本必然已落库，因此恒为正数}
         keyword: {type: string, description: 触发本次搜索的关键词}
         category: {type: string, description: 类目文本；平台给不出时为空串}
         item_id: {type: string, description: 平台商品标识；平台未返回时为空串}
@@ -12411,7 +12554,7 @@ components:
         province: {type: string, description: 发货地的省份名称；发布实物时必须非空}
     ResaleDraft:
       type: object
-      required: [id, purchase_id, listed_cookie_id, title, description, price, original_price, quantity, postage_mode, postage, cat_id, cat_name, channel_cat_id, tb_cat_id, image_ids, status, published_item_id, published_item_url, created_at, updated_at]
+      required: [id, purchase_id, listed_cookie_id, title, description, price, original_price, quantity, postage_mode, postage, cat_id, cat_name, channel_cat_id, tb_cat_id, image_ids, status, published_item_id, published_item_url, write_degraded_reason, created_at, updated_at]
       properties:
         id: {type: integer, format: int64, description: 草稿主键}
         purchase_id: {type: integer, format: int64, description: 草稿对应的采购单主键}
@@ -12438,6 +12581,7 @@ components:
         status: {type: string, enum: [draft, published, uncertain], description: 草稿状态；uncertain 永久禁止自动重放}
         published_item_id: {type: string, description: 发布成功后平台返回的商品标识；未发布时为空串}
         published_item_url: {type: string, description: 发布成功后平台返回的商品详情地址；未发布时为空串}
+        write_degraded_reason: {type: string, description: 写稿降级原因；空串表示未降级（AI 正常写稿）。非空时标题与描述来自确定性模板，必须人工审核后才发布。该字段是服务端事实，调用方不能通过请求指定}
         created_at: {type: integer, format: int64, description: 记录创建时间，Unix 秒}
         updated_at: {type: integer, format: int64, description: 最近更新时间，Unix 秒}
     ResaleDraftRequest:

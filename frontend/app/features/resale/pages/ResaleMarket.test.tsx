@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { listResaleAccountOptions, searchResaleMarket } from '../api';
-import type { ResaleAccountOption, ResaleMarketSample, ResaleMarketSearchResult } from '../types';
+import { listResaleAccountOptions, promoteSampleToCandidate, searchResaleMarket } from '../api';
+import type { ResaleAccountOption, ResaleCandidate, ResaleMarketSample, ResaleMarketSearchResult } from '../types';
 import ResaleMarket from './ResaleMarket';
 
 vi.mock('../api', /* resaleMarketApiMockFactory 提供行情搜索页面所需的全部接口替身。 */ () => ({
   listResaleAccountOptions: vi.fn(),
+  promoteSampleToCandidate: vi.fn(),
   searchResaleMarket: vi.fn(),
 }));
 
@@ -14,6 +15,8 @@ vi.mock('../api', /* resaleMarketApiMockFactory 提供行情搜索页面所需�
 const accountOptionsMock = vi.mocked(listResaleAccountOptions);
 // searchMock 是手动行情搜索请求的可控替身。
 const searchMock = vi.mocked(searchResaleMarket);
+// promoteMock 是样本转候选请求的可控替身。
+const promoteMock = vi.mocked(promoteSampleToCandidate);
 
 // usableAccount 是已启用且持有凭证的账号，可用于平台搜索。
 const usableAccount: ResaleAccountOption = { id: 'cookie-1', nickname: '小明', username: 'xiaoming', enabled: true, hasCookie: true };
@@ -50,14 +53,26 @@ const emptyResult: ResaleMarketSearchResult = {
   hasMore: false,
 };
 
-// alertSpy 记录页面通过 alert 提示的用户可见校验与失败信息。
+// promotedCandidate 是样本转候选成功后服务端返回的候选；解析降级不属于失败，降级原因写在 notes 里。
+const promotedCandidate: ResaleCandidate = {
+  id: 12, rawText: 'iPad Pro 11 256G',
+  parsed: {
+    category: '平板电脑', brand: 'Apple', model: 'iPad Pro 11', condition: '几乎全新', accessories: '',
+    freeShipping: false, askPrice: '199.00', askShipping: '12.00', sourceItemId: 'item-1', sourceUrl: 'https://example.invalid/item/1',
+    confidence: {}, notes: [],
+  },
+  decision: '', createdAt: 3, updatedAt: 4,
+};
+
+// alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。
 let alertSpy: ReturnType<typeof vi.spyOn>;
 
-describe('ResaleMarket 页面组合行为', /* 当前测试组验证手动行情搜索的输入校验、结果展示与失败提示。 */ () => {
+describe('ResaleMarket 页面组合行为', /* 当前测试组验证手动行情搜索的输入校验、结果展示、样本转候选与失败提示。 */ () => {
   beforeEach(/* 当前回调重置接口替身与浏览器提示拦截。 */ () => {
     accountOptionsMock.mockResolvedValue([usableAccount, unusableAccount, disabledAccount]);
     searchMock.mockResolvedValue(searchResult);
-    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 拦截页面提示，避免 jsdom 未实现弹窗报错。 */ () => undefined);
+    promoteMock.mockResolvedValue(promotedCandidate);
+    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
   });
 
   afterEach(/* 当前回调清理页面 DOM、替身与提示拦截。 */ () => {
@@ -85,12 +100,12 @@ describe('ResaleMarket 页面组合行为', /* 当前测试组验证手动行情
     await waitFor(/* loadAssertion 等待账号选项读取完成。 */ () => expect(accountOptionsMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '搜索行情' }));
-    expect(alertSpy).toHaveBeenCalledWith('请选择搜索账号');
+    expect(screen.getByRole('status').textContent).toContain('请选择搜索账号');
     expect(searchMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('搜索账号'), { target: { value: 'cookie-1' } });
     fireEvent.click(screen.getByRole('button', { name: '搜索行情' }));
-    expect(alertSpy).toHaveBeenCalledWith('请填写搜索关键词');
+    expect(screen.getByRole('status').textContent).toContain('请填写搜索关键词');
     expect(searchMock).not.toHaveBeenCalled();
   });
 
@@ -151,7 +166,7 @@ describe('ResaleMarket 页面组合行为', /* 当前测试组验证手动行情
     fireEvent.click(screen.getByRole('button', { name: '搜索行情' }));
 
     await waitFor(/* errorAssertion 等待错误横幅出现。 */ () => expect(screen.getByRole('alert').textContent).toContain('行情搜索失败，请稍后重试'));
-    expect(alertSpy).toHaveBeenCalledWith('行情搜索失败：行情搜索失败，请稍后重试');
+    expect(screen.getByRole('status').textContent).toContain('行情搜索失败：行情搜索失败，请稍后重试');
     expect(screen.getByText('选择账号并填写关键词后点击「搜索行情」。')).toBeTruthy();
   });
 
@@ -184,5 +199,65 @@ describe('ResaleMarket 页面组合行为', /* 当前测试组验证手动行情
       await pendingResult;
     });
     await waitFor(/* idleAssertion 等待按钮恢复可点击。 */ () => expect((screen.getByRole('button', { name: '搜索行情' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  test('样本卡提供录入候选池入口且按服务端回填主键提交', /* 当前回调验证页面直接使用样本主键，不再自行推断主键。 */ async () => {
+    render(<ResaleMarket />);
+    await waitFor(/* loadAssertion 等待账号选项读取完成。 */ () => expect(accountOptionsMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('搜索账号'), { target: { value: 'cookie-1' } });
+    fireEvent.change(screen.getByLabelText('搜索关键词'), { target: { value: 'iPad Pro' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索行情' }));
+    await waitFor(/* searchAssertion 等待搜索请求完成。 */ () => expect(searchMock).toHaveBeenCalledTimes(1));
+
+    // promoteButtons 是每条样本各一个的录入入口。
+    const promoteButtons = screen.getAllByRole('button', { name: '录入候选池' });
+    expect(promoteButtons).toHaveLength(2);
+    fireEvent.click(promoteButtons[0]);
+
+    await waitFor(/* promoteAssertion 等待转候选请求完成。 */ () => expect(promoteMock).toHaveBeenCalledTimes(1));
+    expect(promoteMock).toHaveBeenCalledWith(4, expect.anything());
+    await waitFor(/* noticeAssertion 等待成功提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('已录入候选池：Apple iPad Pro 11（候选 #12）'));
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  test('录入候选池失败时在页内提示原因而不抛未捕获错误', /* 当前回调验证失败原因可被用户看到且不会冒泡为未捕获拒绝。 */ async () => {
+    promoteMock.mockRejectedValueOnce(new Error('行情样本不存在'));
+    render(<ResaleMarket />);
+    await waitFor(/* loadAssertion 等待账号选项读取完成。 */ () => expect(accountOptionsMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('搜索账号'), { target: { value: 'cookie-1' } });
+    fireEvent.change(screen.getByLabelText('搜索关键词'), { target: { value: 'iPad Pro' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索行情' }));
+    await waitFor(/* searchAssertion 等待搜索请求完成。 */ () => expect(searchMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '录入候选池' })[0]);
+    await waitFor(/* noticeAssertion 等待失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('录入候选池失败：行情样本不存在'));
+  });
+
+  test('录入候选池在飞期间禁用入口且连点只发一次请求', /* 当前回调验证不会因为连点建出重复候选。 */ async () => {
+    // resolvePromote 控制转候选请求的完成时机。
+    let resolvePromote: (value: ResaleCandidate) => void = () => undefined;
+    // pendingCandidate 是挂起中的转候选请求。
+    const pendingCandidate = new Promise<ResaleCandidate>(/* promiseExecutor 把完成回调交给测试控制，用于制造在飞窗口。 */ resolve => { resolvePromote = resolve; });
+    promoteMock.mockReturnValueOnce(pendingCandidate);
+    render(<ResaleMarket />);
+    await waitFor(/* loadAssertion 等待账号选项读取完成。 */ () => expect(accountOptionsMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('搜索账号'), { target: { value: 'cookie-1' } });
+    fireEvent.change(screen.getByLabelText('搜索关键词'), { target: { value: 'iPad Pro' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索行情' }));
+    await waitFor(/* searchAssertion 等待搜索请求完成。 */ () => expect(searchMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '录入候选池' })[0]);
+    // busyButtons 是转候选在飞期间的全部录入入口；进行中状态是页面级的，所有入口都应同时禁用。
+    const busyButtons = screen.getAllByRole('button', { name: '录入中…' }) as HTMLButtonElement[];
+    expect(busyButtons).toHaveLength(2);
+    expect(busyButtons.every(/* button 是其中一个录入入口，用于核对是否已全部禁用。 */ button => button.disabled)).toBe(true);
+    fireEvent.click(busyButtons[0]);
+    expect(promoteMock).toHaveBeenCalledTimes(1);
+
+    await waitFor(/* settleAssertion 等待转候选请求落地。 */ async () => {
+      resolvePromote(promotedCandidate);
+      await pendingCandidate;
+    });
+    await waitFor(/* idleAssertion 等待入口恢复可点击。 */ () => expect((screen.getAllByRole('button', { name: '录入候选池' })[0] as HTMLButtonElement).disabled).toBe(false));
   });
 });

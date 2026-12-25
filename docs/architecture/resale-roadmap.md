@@ -57,7 +57,7 @@
 
 ## 3. 批次划分
 
-六个批次（第一至第四批已完成；第五、六批为 2026-12-24 深度校核与社区调研后新增的规划批次，开工前需各自补全详细设计定稿），每批一条最终中文提交。批次内不得创建中间提交、切片交付或提前更新状态。
+六个批次（第一至第五批已完成；第六批为 2026-12-24 深度校核与社区调研后新增的规划批次，开工前需补全详细设计定稿），每批一条最终中文提交。批次内不得创建中间提交、切片交付或提前更新状态。
 
 | 批次 | 名称 | 依赖 | 平台请求 |
 | --- | --- | --- | --- |
@@ -506,6 +506,133 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 - 不新增任何 MTOP / 平台写接口，不修改 `internal/browser` 七个冻结滑块文件、`bargain_pending.go`、`free_shipping_action.go`。
 - 不做自动拍下、自动付款、定时全站扫货、自动改价。
 
+#### 3.5.1 设计定稿（2026-12-25）
+
+本节是第五批正式编码前的设计定稿，与实现、§6.5 验证证据必须落在**同一条**最终中文提交里，不得拆成中间提交或切片交付。以下全部结论均在 `HEAD = 96a7c67a` 上逐文件实读核实。
+
+**一、工程卫生与多方言验证（范围 1）**
+
+1. **CI 触发口径更正（已核实）**：`.github/workflows/ci.yml` L3-9 为 `on: pull_request` / `push: branches: [main, dev]` / `workflow_dispatch`，因此 **`main` push 会触发 `ci.yml`**。`ROADMAP.md:391`（「`main` 不自动运行 `ci.yml`」）与 `ROADMAP.md:404`（「`main` push 不触发 `ci.yml`」）**确认过期**，本批在 `ROADMAP.md` 对应行补注更正，不改写历史记录本身。
+2. **multidb 触发范围（已核实）**：`ci.yml` L101-116 的路径过滤器包含 `internal/db/**`、`migrations/**`、`go.mod`、`go.sum`、`Makefile`、`Dockerfile*`、`.docker/**`、`.dockerignore`、`compose*.yml`、`docker-compose*.yml`、`scripts/**`、`packaging/**`、`icon/**`、**`.gitignore`**、`.github/workflows/**` → 本批同时改 `internal/db/**` 与 `.gitignore`，**必然触发 `multidb` job**，可拿到真实 MySQL 8.4 / PostgreSQL 17 结果。
+3. **`.gitignore`**：在 `# Frontend dependencies` 段（L32-37）内补 `/node_modules/`（根目录 `node_modules/` 已核实仅含 `.vite` 缓存）。
+4. **PG 原生 `BOOLEAN` 是本批唯一的方言风险点**：`postgres/00066` 的 `resale_market_samples.free_shipping` 是 `BOOLEAN NOT NULL DEFAULT FALSE`（原生），而 `postgres/00069` 的 `returned` 是 `INTEGER`。`internal/db/resale_market.go:86` 注释声明「包邮列按 bool 扫描：SQLite 与 MySQL 的整数 0/1、PostgreSQL 的原生布尔都由驱动统一转换」→ **该声明必须由 `TestMultiDB_ResaleMarket*` 实测确认**，不能只靠注释。`resale_inspections.unboxed` 三方言都是 `INTEGER`（`scanResaleInspection` 用 `var unboxed int` + `unboxed != 0`，`Create` 用 `boolToInt`）→ **不需要 PG BOOLEAN 专项**。
+
+**二、表结构（迁移 `00070_resale_pipeline_rules.sql`，三方言同步）**
+
+命名与编号沿用 `internal/db/migrations/{sqlite,mysql,postgres}/` 现有惯例（三方言均已到 `00069_resale_sales_returns.sql`）。
+
+| 列 | sqlite | postgres | mysql | 语义 |
+| --- | --- | --- | --- | --- |
+| `resale_purchases.candidate_id` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | 来源候选主键；**0 = 无关联**；**不加外键**。理由与 `00069` 的 `resale_returns.sale_id` 同类：**0 不是合法外键值**，加外键会让手工建立的采购单（`candidate_id = 0`）无法落库；同时候选可被 `DeleteCandidate` 删除，而采购单是已成交的财务事实，**不得因删候选而级联影响**。注意 `00069` 的 `resale_sales`/`resale_returns` 本身**是**带外键的（`user_id` / `purchase_id`），不要误解为「本仓库一律不建外键」 |
+| `resale_drafts.write_degraded_reason` | `TEXT NOT NULL DEFAULT ''` | `TEXT NOT NULL DEFAULT ''` | `VARCHAR(1024) NOT NULL DEFAULT ''` | 写稿降级原因；空串 = 未降级 |
+| `resale_cost_settings.allowed_categories_json` | `TEXT`（可空） | `TEXT`（可空） | `TEXT NULL` | 类目白名单 JSON 数组；空 = 不限制 |
+| `resale_cost_settings.banned_brand_keywords_json` | 同上 | 同上 | 同上 | 品牌黑名单 JSON 数组；空 = 不限制 |
+| `resale_cost_settings.require_qualified_json` | 同上 | 同上 | 同上 | 必须含「全新/未拆」等资质词 JSON 数组；空 = 不限制 |
+| `resale_cost_settings.virtual_keywords_json` | 同上 | 同上 | 同上 | 虚拟商品关键词 JSON 数组；空 = 不限制 |
+| `resale_cost_settings.max_buy_price_cents` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | 买入价上限（分）；0 = 不限制 |
+| `resale_cost_settings.min_profit_cents` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | 最低毛利（分）；0 = 只用默认目标毛利 |
+
+写法依据（本轮逐文件验证）：
+
+- MySQL 文本列：`TEXT NULL` 已有 `mysql/00016_default_reply_delivery_state.sql:6`（`last_error TEXT NULL`）与 `mysql/00054_keyword_expressions.sql:2`（`keyword_expressions TEXT NULL`）两个 ALTER 先例；`VARCHAR(1024) NOT NULL DEFAULT ''` 已有 `mysql/00068:56`（`published_item_url`）、`mysql/00065:10`（`source_url`）、`mysql/00066:25-26`（`detail_url`/`image_url`）先例。
+- **反面先例（不要照抄）**：`mysql/00068` 的 `accessories`/`flaw_note`/`image_ids_json`/`location_json`/`description` 与 `mysql/00069:57` 的 `note TEXT NOT NULL` **都只在 CREATE TABLE 内**。本批全部是 `ALTER TABLE ADD COLUMN`，**不要写 `TEXT NOT NULL` 无 DEFAULT**（MySQL 不允许给 TEXT/BLOB 列设默认值，会直接报 1101）。
+- **不新增任何布尔列**：PG `00066`（原生 BOOLEAN）与 `00069`（INTEGER）口径已分叉，本批不引入第三种写法。`MaxPressureDays` **复用既有 `pressure_days` 列**，不新增列。
+- **索引**：`resale_purchases` 加 `idx_resale_purchases_candidate (candidate_id)`（sqlite/postgres 表外 `CREATE INDEX`；mysql 表外 `CREATE INDEX`，Down 用 `DROP INDEX x ON resale_purchases`）。
+- **一律不加 CHECK**：沿用 `00067`/`00068`/`00069` 的「只在两处方言加会让三方言行为分叉」口径，取值合法性由应用层 `validateCostSettings` 负责。注意 `postgres/00066` 的 `price_cents`/`shipping_cents` **带 CHECK**，本批不引入新的 CHECK 分叉。
+- **Down 顺序**：先 `DROP INDEX`，再 `ALTER TABLE ... DROP COLUMN`（列反序）。方言差异（本轮已验证 `00069`）：sqlite 裸 `DROP INDEX`；postgres `DROP INDEX IF EXISTS`；mysql `DROP INDEX x ON 表名`。
+- **列数变化（`internal/db/resale.go:274-275` 官方注释要求四处同步：INSERT 列清单、VALUES 占位符、绑定参数、`dialectUpsert` 的 EXCLUDED 映射；漏任何一处都会静默丢字段）**：
+  - `resalePurchaseColumns` 21 → **22**（INSERT 21 列、SET 20 列）。
+  - `ResaleCostSettings` 7 → **13**；`Upsert` 12 个 EXCLUDED 映射。
+  - `resaleDraftColumns` 22 → **23**（INSERT 22 列、SET 20 列）。
+- **JSON 列读写分工**：db 层只原样读写文本；**JSON 编解码放 adapter**（照 `resaleDraftLocationPayload` / `resaleParsedCandidatePayload` 先例）。**解码失败必须报错，不得静默回退空值**——否则筛选规则会静默变成「不限制」，等于把护栏悄悄关掉。db 层 `Get` 用 `COALESCE(col, '')` 把 NULL 归一化为空串（db 层测试用整结构体相等比较，NULL 会让比较失败）。
+
+**三、筛选规则接线（范围 2）**
+
+- `internal/application/resale/market.go` L308-309 的硬编码 `rules := ScreeningRules{CostSettings: settings}` 改为组装全部 8 个字段：`AllowedCategories` / `MaxBuyPriceCents` / `BannedBrandKeywords` / `RequireQualified` / `VirtualKeywords` / `CostSettings` / `MaxPressureDays: settings.PressureDays` / `MinProfitCents`。
+- **同步改写三处过期注释**：`market.go:246`（「规则配置在本批次仍不可用」）、`market.go:285-286`（「类目白名单、买入上限、三张关键词表、压货阈值与最低毛利全部留空（等于不限制）」）。
+- **`internal/application/resale/screening.go`（728 行）禁止新增任何声明**：`ScreeningRules`（L95-113）已含全部 8 个字段，`computeMaxBid`（L416）已用 `maxAmountCents(默认目标毛利, rules.MinProfitCents)`，`evaluateLiquidity`（L495）已用 `rules.MaxPressureDays`；未导出函数 `normalizeKeywords`（L585）、`containsExactText`（L602）、`firstMatchedKeyword`（L615）同包可直接调用。
+- 应用模型 `CostSettings`（`purchases.go:85-102`）加 6 个字段；`validateCostSettings`（`purchases.go:345-360`，现仅 4 项）加：四张关键词表/白名单的长度与单项长度上限（复用 `clipCandidateRunes`）、`max_buy_price_cents` / `min_profit_cents` 非负。
+- 匹配语义（已复核 `screening.go`）：类目白名单为**精确相等**；三张关键词表为**子串包含**。空集合 = 不限制，与既有行为一致。
+
+**四、API 契约（范围 3）**
+
+`operationId` 由路径派生（现有形态如 `postApiV1ResaleCandidatesBycandidate_idScreen`），两个新端点：
+
+| 端点 | operationId | 请求体 | 成功 | 错误 |
+| --- | --- | --- | --- | --- |
+| `POST /api/v1/resale/market/samples/{sample_id}/candidates` | `postApiV1ResaleMarketSamplesBysample_idCandidates` | 无（样本内容全部来自库内） | **201** + `ResaleCandidate` | 400 / 401 / **404** / 500 |
+| `POST /api/v1/resale/candidates/{candidate_id}/purchases` | `postApiV1ResaleCandidatesBycandidate_idPurchases` | `ResalePurchaseFromCandidateRequest`（全部字段可选，缺省用候选预填） | **201** + `ResalePurchase` | 400 / 401 / 404 / 500 |
+
+- **新应用服务 `internal/application/resale/pipeline.go`**：`PipelineService`（依赖 `*Service` + `*CandidateService` + `MarketSampleStore`），两个用例：
+  1. `PromoteSampleToCandidate(ctx, userID, sampleID)`：按主键读样本 → 组装 rawText（标题/价格/运费/成色/卖家/链接）→ 调 `CandidateService.AddCandidate`（复用既有 AI 解析，不新增解析路径）。**零平台请求**。
+  2. `CreatePurchaseFromCandidate(ctx, userID, candidateID, overrides)`：读候选 → 由 `ParsedCandidate` 预填 `SourceItemID` / `SourceURL` / `Title` / `Category` / `ConditionNote` / `Accessories` / `BuyPriceCents` / `BuyShippingCents` / `CandidateID` → 调 `Service.CreatePurchase`（**底价冻结口径保持唯一入口**，不旁路）。
+- **`MarketSampleStore`（`market.go:95-107`）新增按主键 `Get`**：全仓**只有 2 处实现** —— `internal/adapter/resale_market_repository.go`（真实，本轮确认无按主键 Get）与 `internal/application/resale/market_test.go` 的 `fakeMarketSampleStore`（L41-135，5 方法）；`fakes_test.go` 无此替身。
+- **新增 `ErrMarketSampleNotFound`**（`errors.go`，现有 6 个 sentinel + `ValidationError`）。
+- **`writeResaleMarketReadError`（`resale_market_handlers.go:28-38`）必须扩展 404 分支**（当前只有 400 `ValidationError` / 500），不得为单端点另起一个 writer。`writeResaleCandidateError`（`resale_candidate_handlers.go:15-29`）已含 400/404/500，可直接复用。
+- **不发起平台请求 → 不需要也不应该加账号归属校验**（`searchResaleMarket` 的 `requireCookieOwnership` L59 属于平台请求路径，与本端点无关）。
+- **`ServiceSet` / `NewServiceSet` 从 10 改 11**：牵动 `internal/composition/application_services_resale.go:136`（参数顺序 `(ledger, floors, market, candidates, screening, inspections, drafts, sales, returns, profits)` 后追加 pipeline）、`application_services_resale_test.go:63-66`（10 个服务非 nil 断言 + L66 失败文案「十个服务必须全部装配」）、`service.go:3-4`（「十个应用服务」）与 `application_ports_resale.go:97`（「八个子接口」→「九个子接口」）。
+- **OpenAPI 插入点**：`/market/samples` 块（L5141-5181）之后；`/candidates/{candidate_id}/screen` 块（L5484-5526）之后。schemas：`ResalePurchase`（L12187-12210）加 `candidate_id`；`ResalePurchaseRequest`（L12211-12229）**不加**（`candidate_id` 只能由闭环写入，不接受请求传入，与 `listed_at` 同口径）；`ResaleCostSettings`（L12230-12239）/ `ResaleCostSettingsRequest`（L12240-12248）各加 6 字段；`ResaleDraft`（L12412-12442）加 `write_degraded_reason`；新增 `ResalePurchaseFromCandidateRequest`。改完必须重新生成 `frontend/shared/api-contract/generated/schema.ts`，并在 `frontend/shared/api-contract/resale.ts`（33 个类型别名）为每个新 schema 加导出。
+- 路由插入点：`internal/server/versioned_resale_routes.go` L26 之后、L36 之后。
+
+**五、小瑕疵收口（范围 4）**
+
+1. **`FloorByListedItem`（`internal/db/resale.go:208-224`）状态过滤语义**：只保留 `pending_inspect` / `inspected` / `listed`，排除 `sold` / `returned` / `abandoned`。
+   - 既有 `TestResalePurchasesFloorByListedItem`（`resale_test.go:220-266`）三条**全部 `pending_inspect`** → 仍通过。
+   - `TestMultiDB_ResaleLedger`（`resale_multidb_test.go:74-78`）的底价查询在 L84-92 改 `sold` **之前** → 仍通过，但**不能证明过滤生效，必须新增聚焦单测**（同 `listed_item_id` 下 `sold`/`abandoned` 行不得覆盖 `listed` 行底价）。
+   - **行为变化必须显式记录**：牵动 `internal/engine/ai.go:385-402` 的 `costFloorPrice`（L390 调 `FloorByListedItem`，`db.ErrNotFound` 容忍且不记告警 L393-395，其他错误 `logger.Warn` L394，`floorCents <= 0` 返回 0 L398-400）与 `floor_lookup.go:34-44` 的 `FloorForItem`（`err != nil || floorCents <= 0` → `(0,false)`，不区分错误）→ **已售/已放弃商品不再返回底价，自动议价回落默认折扣边界**。这是期望行为（旧单/放弃单不得污染在售底价），但属于语义变更，须在 §6.5 记录。
+   - **`ExistsByListedItem` 绝对不动**（`internal/automation/physical_shipment_gate.go:65` 依赖它做发货门禁）。
+2. **草稿写稿降级原因落库 + 回显**：
+   - `DraftWriteResult`（`drafts.go:134-141`）加 `DegradedReason string`；**L135 注释必须改写**（「草稿表没有提示列，因此任何提示都只能通过标题与描述本身表达」不再成立）。
+   - `writeDraftContent`（`drafts.go:421-442`）返回降级原因两种：**未配置 AI**（L425-427 writer==nil）与**写稿失败**（L438-440 writeErr）；**L423 注释必须改写**（「降级原因不返回给调用方」不再成立）。
+   - **`normalizeDraft`（`drafts.go:488-504`）是新字面量构造**，不含 `Status`/`CreatedAtUnix`/`UpdatedAtUnix`/`PublishedItemID`/`PublishedItemURL`/`ImageIDs` → 新增 `WriteDegradedReason` **不会自动带入，必须显式赋值**。
+   - `UpdateDraft`（L315 传空 `DraftWriteResult{}`）→ 该字段**只能从 existing 继承**，在 L320-325 继承区加继承行；**否则一次普通编辑就会静默把降级原因清空**（与第四批「订单物流字段静默清空」同类 BUG）。
+   - `PublishDraft` L380 `uncertain := existing`、L393 `published := existing` 是整结构拷贝，自动带入。
+   - **降级原因来自外部，必须裁剪长度（复用 `clipCandidateRunes`，`candidates.go:216-224`）且绝不含 API Key / Token / Cookie。**
+   - 响应 DTO：`resale_draft_dto.go` 的 `resaleDraftResponse`（L30-75）+ `newResaleDraftResponse`（L146-165）；前端 `api.ts` 的 `toDraft`（L428-450）。
+3. **原生弹窗收口（实测计数更正）**：路线图原文「`ResaleMarket` / `ResaleLedger` / `ResaleSales` 三个页面」与实测不符。**实测为 6 个页面、50 处 `alert()` + 4 处 `confirm()`**（`ResaleProfits` 为 0）：
+   - `ResaleCandidates` alert L139/143/150/157/164/172 + confirm L170（7）
+   - `ResaleDrafts` alert L163/229/233/254/261/265/269/273/277/283/287/293/297/303/307/311/315/319/332/341/348/358 + confirm L344/354（24；校核更正：原文误记 23，实测 22 处 `alert` + 2 处 `confirm`）
+   - `ResaleInspections` alert L90/140/144/148/152/156/163（7）
+   - `ResaleLedger` alert L121/128/138/148 + confirm L134（5）
+   - `ResaleMarket` alert L23/27/33（3）
+   - `ResaleSales` alert L180/187/194/239/243/247/251/258（8）
+   - `frontend/shared/ui/` **既无 Toast 也无确认组件**，两者都必须新建；**不得 import `rules` feature 的 `Toast.tsx`**（跨 feature 内部文件）。
+   - **新提示组件绝不能用 `role="alert"`**：`ResaleCandidates.test.tsx:243`（空态断言 `queryByRole('alert')` 为 null）、L250（加载失败 `getByRole('alert')`）、`ResaleLedger.test.tsx:226/233/241` 依赖现有语义 → 用 `role="status"` 或无 role 容器。页面级错误横幅本身已用 `role="alert"`（`ResaleMarket.tsx:44`、`ResaleCandidates.tsx:178`、`ResaleLedger.tsx:159`），保持不变。
+   - **收口必须重写全部 54 处断言**，并复核易被新元素打破的计数断言：`ResaleMarket.test.tsx:122`（`'¥199.00'` 2 处）/ L124（`'运费未知'` 1 处）/ L141（`'暂无行情'` 5 处）；`ResaleCandidates.test.tsx:171-173`（`'最高可出价'` 2 处且 `tagName` 顺序 `['DT','SPAN']`）；`ResaleLedger.test.tsx:88`（`'最低售价（服务端冻结）'` 2 处）。
+   - **每个页面测试的 `vi.mock('../api', ...)` 都是白名单工厂**（Market L8-11 2 个 / Candidates L14-20 5 个 / Ledger L15-22 6 个 / Inspections L9 / Sales L15 / Drafts L27 / Profits L14）→ 新增任何 API 调用必须同步加进工厂。
+
+**六、前端交互**
+
+- `ResaleMarket` 样本卡（L84-99）加「录入候选池」按钮 → 调新端点 → 成功后跳候选池或页内提示。**不发起平台请求**，按 `useResaleCandidates.runCandidateAction`（`hooks.ts:537-573`：串行化 + 成功后刷新一次列表 + 刷新失败保留成功语义）的模式处理；**不要照抄 `useResaleMarket.search`（`hooks.ts:449-472`）的无代次写法**——那里的「在飞守卫 + 无代次」是为平台频率约束刻意设计的，与本动作无关。
+- `ResaleCandidates` 的 `CandidateCard`（`ResaleCandidates.tsx:66-120`，props 解构在 L80）加「转采购」按钮：**必须新增 prop 并在父组件 L198-206 传入**（现有 6 个 prop 显式列举：`candidate` / `screening?` / `saving` / `onDecisionChange` / `onScreen` / `onRemove`）；**不得在父组件内定义子组件**。新增 API 调用加进 `ResaleCandidates.test.tsx:14-20` 的 mock 工厂。
+- `ResaleLedger` 成本参数面板（L167-206）加 6 个筛选规则字段：**`updateCostTextField`（L99-102）的联合类型只有 `'defaultSellShipping' | 'defaultTargetProfit'`、`updateCostRateField`（L104-109）只有 `'platformFeeBps' | 'returnLossBps'`** → 必须扩展联合类型或新增专用更新函数。**`ResaleLedger.test.tsx:122` 的 `toEqual({platformFeeBps, returnLossBps, defaultSellShipping, defaultTargetProfit, pressureDays})` 精确对象断言必须同步扩展**（`alertSpy` 在 L59-60）。
+- 共享提示 + 确认组件放 `frontend/shared/ui/`（在 coverage exclude 内）：行为测试要写但不计覆盖率，业务逻辑必须落在 `hooks.ts` / `api.ts` / `format.ts`。
+
+**七、回归清单（全部必须在同一条提交内通过）**
+
+1. **多方言专项**：`TestMultiDB_ResaleMarket*`（**必须含 PG 原生 `BOOLEAN` `free_shipping` 的写入 + 扫描往返**）、`TestMultiDB_ResaleCandidate*`、`TestMultiDB_ResaleInspectionDraft*`（验货 `unboxed` 为 INTEGER + `boolToInt`，不需要 PG BOOLEAN 专项）；用 `allTestTargets(t)` + `seedTargetUser`（`resale_multidb_test.go:180-195`）。
+2. **状态过滤聚焦单测**：同 `listed_item_id` 下 `sold`/`abandoned` 行不得覆盖 `listed` 底价。
+3. **筛选规则接线**：8 字段全部生效 + 损坏 JSON 必须报错（不得静默变「不限制」）+ 空集合保持旧行为。
+4. **闭环端到端**：样本 → 候选 → 采购单（含 `candidate_id` 落库、`UpdatePurchase` 编辑后 `candidate_id` 不丢）。
+5. **草稿降级原因**：未配置 AI / 写稿失败两种降级落库 + 回显 + `UpdateDraft` 不清空 + 不含凭证。
+6. **提示收口**：6 页面 54 处 alert/confirm 全部替换 + 全部断言重写。
+7. **门禁**：`make check`（fmt + architecture + api-check + docs-check + vet + lint + test + comments）、`make cover`、`make cover-frontend`、`make frontend`（CI 有 `git diff --exit-code -- internal/webui/static`，改前端源码后必须重建并提交嵌入产物）、`make smoke`、`git diff --check`；涉及迁移，push 后在 GitHub Actions `multidb` job（`make test-multidb`）取真实 MySQL/PostgreSQL 证据。
+
+**八、行情样本主键回填契约（2026-12-25 实现期追加，范围 3 的一部分）**
+
+原定稿的「样本 → 候选池」闭环只要求 `MarketSampleStore` 新增按主键 `Get`，**没有**处理「搜索响应里的样本从哪里拿到主键」。实现期逐文件实读后发现这是一个真实缺陷，必须在本批一并修掉：
+
+- **缺陷**：`MarketService.SearchMarket` 先构造内存切片 → 调 `ReplaceKeywordSamples` 落库 → **直接返回该切片**，而切片里的 `ID` 从未回填 → **搜索响应里的样本 `id` 恒为 0**。前端「录入候选池」只能打 `sample_id=0`，被 `libraryPathID`（对 `id <= 0` 也返 400）必然拒绝，闭环在第一个按钮就断。
+- **契约文档与实现自相矛盾**：`api/openapi.yaml` 的 `ResaleMarketSample.id` 描述写「平台刚返回且尚未落库时为 0」，`frontend/shared/api-contract/generated/schema.ts` 有同一句，`internal/server/resale_market_dto.go` 的字段注释也写同一句 → **搜索返回的样本必然已落库，这三处描述与实现直接矛盾**，本批一并更正为「响应里的样本必然已落库，因此恒为正数」。
+- **两个前端绕过方案已否决**（不得回退）：
+  1. 用 `ListByKeyword` 重新拉取再对齐：`ORDER BY sampled_at_unix DESC, id DESC` 在同批样本时间戳相同的情况下，顺序退化为**写入顺序倒序**，无法与搜索响应逐条对齐。
+  2. 用 `item_id` 对齐：该列允许为空且不保证唯一，前端无法可靠定位点选的那一条。
+- **修法（端口签名三层同步变更）**：`ReplaceKeywordSamples` 由 `(int, error)` 改为 `([]int64, error)`，**显式返回按入参顺序排列的新主键列表**（`ids[i]` 属于 `samples[i]`）。
+  - **不在 db 层原地回填入参切片**：原地改调用方切片是跨包隐式副作用，调用方一旦复用该切片做别的事就会读到被篡改的值。这与本仓库既有 `insertReturningID` / `ResaleCandidates.Create` 显式返回主键的约定一致，无额外查询、无并发竞态。
+  - db 层（`internal/db/resale_market.go`）逐条改用 `insertReturningID(ctx, tx, r.Dialect, ...)` 累积主键；**任何错误都返回 `nil` 主键列表**（含事务提交失败），语义与原「失败返回 0 条」一致且更严格。
+  - 应用层（`internal/application/resale/market.go`）在落库前把 `sample.ID` 清零（平台结果不得自带主键），拿到主键后先校验 **`len(ids) != len(stored)` 必须报错**（端口契约被破坏时宁可失败也不能返回缺主键的样本），再逐条回填。
+- **失败语义同步调整**：所有「失败必须返回 0 条」的断言改为「失败必须返回 `nil` 主键列表」；所有「成功写入 N 条」改为 `len(ids) == N`。应用层 fake 必须**深拷贝入参切片**再保存，否则应用层回填主键会污染替身记录的入参，让「落库前主键恒为 0」无法被断言。
+
 ### 3.6 第六批：受控单品管理、残值区间与护栏增强（规划，2026-12-24）
 
 定位：对齐 2025–2026 社区收敛架构——**AI 负责抽取、文案与分析；确定性代码守住底价、规则、幂等 Outbox 与人工接管；写操作必须过「二次确认 + 写桶低频限流 + 风控熔断 + 回读校验」**。本批涉及平台写接口，开工前必须先核对上游源码并用真实账号低频实测确认端点契约。
@@ -648,7 +775,7 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 第二批 手动行情搜索与选品池 | 已完成 | 第二批：手动行情搜索与选品池 | 见 §6.2 |
 | 第三批 验货门禁、上架草稿与发货单号门禁 | 已完成 | 第三批：验货门禁、上架草稿与发货单号门禁 | 见 §6.3 |
 | 第四批 毛利核算、压货提醒与退货对账 | 已完成 | 第四批：毛利核算、压货提醒与退货对账 | 见 §6.4 |
-| 第五批 断点打通与多方言加固 | 未开始 | — | 见 §3.5（待设计定稿） |
+| 第五批 断点打通与多方言加固 | 已完成 | 第五批：断点打通与多方言加固 | 见 §6.5 |
 | 第六批 受控单品管理、残值区间与护栏增强 | 未开始 | — | 见 §3.6（待核对上游并设计定稿） |
 
 状态只能由「未开始」变为「已完成」，且必须同时写入最终提交与验证证据。不得标记部分完成。
@@ -777,6 +904,97 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 冻结项复核：`internal/browser` 七个冻结滑块文件、`internal/automation/bargain_pending.go` 与 `free_shipping_action.go` 在本批次**零改动**（`git status --porcelain` 对这些路径输出为空）。
 
 `make cover-browser`（使用 `RUN_BROWSER_INTEGRATION=1`）本轮**未重跑**：§6.1 记录的既有环境性失败仍在（冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的 `duration_ms` 超过上限 1300），且本批次 `internal/browser` 零改动。
+
+### 6.5 第五批验证证据（2026-12-25 实测）
+
+以下命令全部在 macOS arm64、`go1.26.4`、`node v24.24.0`、`npm 11.21.3` 上实际执行并通过。
+
+| 命令 | 结果 |
+| --- | --- |
+| `npm --prefix frontend run typecheck` | 通过；`tsc --noEmit` 零报错 |
+| `npm --prefix frontend run comments:check` | 通过；`commentlint: 通过（无缺少中文注释或模板化注释）` |
+| `npm --prefix frontend run test` | 通过；149 文件 / 1169 测试（`app/features/resale` 10 文件 / 321 测试） |
+| `make check` | 全绿：fmt、architecture、api-check、docs-check、vet、golangci-lint 0 issues、`go test ./...` 全部 ok、commentlint（Go + 前端）双通过（`MAKE_CHECK_EXIT=0`） |
+| `make frontend` | 通过；已重建 `internal/webui/static` 嵌入产物 |
+| `npx --prefix frontend vitest run bundleBoundary.test.ts` | 通过；7 个转卖页面分片全部在预算内（见下表） |
+| `make cover` | 通过；Go 语句总覆盖率 90.4%；`internal/application/resale` 99.3%、`internal/server` 96.5%、`internal/xianyu/mtop` 92.7%、`internal/adapter` 92.0%、`internal/db` 91.5%、`internal/composition` 78.9% |
+| `make cover-frontend` | 通过；149 文件 / 1169 测试；语句 93.82%、分支 80.04%、函数 94.22%、行 96.17%；`app/features/resale` 97.91% / 84.7% / 100% / 97.91%，其中 `api.ts` 100% / 97.7% / 100% / 100%、`format.ts` 99.24% / 99.13% / 100% / 100%、`hooks.ts` 96.98% / 77.99% / 100% / 97.11%、`types.ts` 100% |
+| `make smoke` | 通过（`冒烟通过`：真实二进制启动、健康检查、初始化、登录、核心列表、前端首页、优雅退出） |
+| `make test-server-race` | 通过；`ok xianyu-go/internal/server 6.000s` |
+| `go test ./internal/db -run TestMultiDB -v` | 通过；新增 4 个专项测试 `TestMultiDB_ResaleMarketSamples` / `TestMultiDB_ResaleCandidates` / `TestMultiDB_ResaleInspectionAndDraft` / `TestMultiDB_ResalePipelineColumns` **仅 sqlite 子测试运行**（mysql 与 postgres 因未配置 `TEST_MYSQL_URL` / `TEST_POSTGRES_URL` 而未运行；本机无 Docker/OrbStack，**只有 SQLite 证据，不得宣称 mysql/postgres 实测通过**） |
+| `git diff --check` | 无空白错误（exit=0） |
+
+覆盖率声明：Go 语句 90.4%（`make cover`，**未使用** `RUN_BROWSER_INTEGRATION=1`），前端语句 93.82%（`make cover-frontend`）。真实账号/外部平台例外：本批全部能力只读本地事实（`orders`、`resale_*`）与使用者录入，**零新增 MTOP 请求**（§3.5「零新增平台请求」）；闭环两个新端点只读库内已落库样本与候选，不发起任何平台调用；AI 解析复用既有 `CandidateService` 路径，不新增解析通道。因此本批不存在需跳过的外部依赖行为。
+
+**`make frontend` 后的页面分片字节数（`bundleBoundary` 预算实测）**
+
+| 分片 | 实测字节 | 预算 | 结果 |
+| --- | --- | --- | --- |
+| `ResaleLedger` | 21424 | 24 KiB（24576） | 在预算内 |
+| `ResaleMarket` | 7619 | 8 KiB（8192） | 在预算内 |
+| `ResaleCandidates` | 9364 | 10 KiB（10240） | 在预算内 |
+| `ResaleInspections` | 10610 | 11 KiB（11264） | 在预算内 |
+| `ResaleDrafts` | 22425 | 22 KiB（22528） | 在预算内（余量 103 字节） |
+| `ResaleSales` | 18370 | 19 KiB（19456） | 在预算内 |
+| `ResaleProfits` | 10385 | 11 KiB（11264） | 在预算内 |
+
+`ResaleDrafts` 余量仅 103 字节：新增提示与确认组件**没有引入 `lucide-react` 图标**，这是余量得以保住的前提；后续给该页加任何图标或共享依赖都会立即超预算。
+
+**本批实现与 §3.5.1 定稿的对应关系（逐项实测）**
+
+1. **工程卫生**：`ROADMAP.md` 两处「`main` 不触发 `ci.yml`」补注更正（不改写历史记录本身）；`.gitignore` 在 `# Frontend dependencies` 段补 `/node_modules/`。
+2. **迁移 `00070_resale_pipeline_rules.sql`（三方言同步，40/41/42 行）**：`resale_purchases.candidate_id`、`resale_drafts.write_degraded_reason`、`resale_cost_settings` 六个筛选规则列与 `idx_resale_purchases_candidate` 索引全部落地；`resalePurchaseColumns` 21→22、`ResaleCostSettings` 7→13、`resaleDraftColumns` 22→23 四处同步（INSERT 列清单 / VALUES 占位符 / 绑定参数 / `dialectUpsert` EXCLUDED 映射）。
+3. **筛选规则接线**：`market.go` 的硬编码 `ScreeningRules{CostSettings: settings}` 改为组装全部 8 个字段；`screening.go` **保持 728 行且 `git diff` 为空（未新增任何声明）**；`validateCostSettings` 增加非负校验与四张关键词表的长度/条目数上限（`maxScreeningKeywordRunes=64`、`maxScreeningKeywordCount=200`），防止把配置写成「全量命中」而静默关掉护栏。
+4. **闭环两个新端点**：`POST /api/v1/resale/market/samples/{sample_id}/candidates`（`postApiV1ResaleMarketSamplesBysample_idCandidates`）与 `POST /api/v1/resale/candidates/{candidate_id}/purchases`（`postApiV1ResaleCandidatesBycandidate_idPurchases`），新服务 `internal/application/resale/pipeline.go`（178 行），`ServiceSet` / `NewServiceSet` 10→11（`service.go`、`application_ports_resale.go`「九个子接口」、`application_services_resale.go` 与其测试「十一个服务必须全部装配」全部同步）。`writeResaleMarketReadError` 已扩展 404 分支（样本不存在必须与 500 区分，否则前端无法区分「点错了」与「服务坏了」）；`ErrMarketSampleNotFound` **实际定义在 `pipeline.go:11` 而非定稿写的 `errors.go`**（`errors.go` 本批零改动）——定稿只给出规划位置，实现放在唯一产生该错误的闭环服务旁，不影响任何既有 sentinel。
+5. **行情样本主键回填契约（§3.5.1 八）**：`ReplaceKeywordSamples` 端口签名由 `(int, error)` 改为 `([]int64, error)`；应用层落库前清零 `sample.ID`、拿到主键后校验 `len(ids) != len(stored)` 必须报错再逐条回填；适配器**不原地改写入参切片**（跨包隐式副作用）。契约文档三处自相矛盾描述（`api/openapi.yaml`、`generated/schema.ts`、`resale_market_dto.go` 的「尚未落库时为 0」）已更正为「响应里的样本必然已落库，因此恒为正数」。
+6. **`FloorByListedItem` 状态过滤**：`resalePurchaseFloorStatuses = {pending_inspect, inspected, listed}`，排除 `sold` / `returned` / `abandoned`；`resalePurchaseFloorStatusClause` 由切片长度推导占位符个数（不写死）。`ExistsByListedItem` **未改动**（发货门禁依赖）。
+7. **写稿降级原因**：`DraftWriteResult.DegradedReason` + `Draft.WriteDegradedReason`；两种降级（`degradedReasonUnconfiguredAI` 与 `degradedReasonWriteFailedPrefix` + 外部错误）；`redactDraftDegradedReason` 五条规则按下标顺序脱敏（地址内嵌身份 → Cookie 头 → Bearer/Basic → 敏感键值 → `sk-` 裸密钥），**脱敏先于裁剪**（`clipCandidateRunes(..., maxDraftDegradedReasonRunes=200)`），`UpdateDraft` 从 existing 继承。
+8. **原生弹窗收口**：`grep -n "alert(\|confirm(" frontend/app/features/resale/pages/*.tsx` **零命中**。HEAD 版实测为 6 个页面 **50 处 `alert` + 4 处 `confirm` = 54 处**（`ResaleCandidates` 6+1、`ResaleDrafts` 22+2、`ResaleInspections` 7+0、`ResaleLedger` 4+1、`ResaleMarket` 3+0、`ResaleSales` 8+0、`ResaleProfits` 0）。新建 `frontend/shared/ui/StatusNotice.tsx`（54 行）与 `ConfirmDialog.tsx`（52 行），各带 4 条行为测试。
+
+**本批次新增生产代码的聚焦补测（本轮完成）**
+
+- `internal/application/resale/pipeline_test.go`（新增，14 个顶层测试 / 11 个子用例）：覆盖 nil 端口拒绝、样本转候选的解析字段与降级解析保留、样本不存在/跨用户/存储故障三种拒绝、无内容样本拒绝、候选转采购的预填与覆盖（文本覆盖且金额保持预填、显式改价不被卖家要价绑死、非可编辑字段一律丢弃、覆盖值不能伪造归属与来源候选）、候选不存在拒绝、**编辑后 `candidate_id` 不丢**、运费三态（包邮/具体金额/未知）严格区分、空字段跳过、无内容样本拒绝、品牌型号优先标题、`firstNonEmpty` 优先级。
+- `internal/application/resale/drafts_degraded_reason_test.go`（新增，5 个顶层测试 / 13 个子用例）：覆盖三种写稿形态（未配置 AI 记固定原因 / 写稿失败记前缀加失败原因 / AI 正常写稿不记原因）、调用方不能伪造降级原因、**脱敏先于裁剪**（跨越裁剪边界的裸厂商密钥不得因先裁剪而残留）、`UpdateDraft` 不清空、八种凭证形态与非凭证文本保持原样（地址内嵌身份、带端口地址内嵌身份、Cookie 头多个键值、授权方案令牌、带键名密钥、带前后缀的平台内部键、裸厂商密钥、无凭证文本）。断言用「凭证**值**不残留」而不是「字样不出现」——脱敏刻意保留键名与协议前缀，按字样断言会让测试恒真而失去价值。
+- `internal/application/resale/purchases_screening_rules_test.go`（新增）：覆盖筛选规则校验（负值拒绝、关键词表条目数与单项长度上限）。
+- `internal/db/resale_test.go`（新增 `TestResalePurchasesFloorByListedItemSkipsClosedStatuses`、`TestResaleCostSettingsScreeningRuleColumnsRoundTrip`）：前者证明同 `listed_item_id` 下 `sold`/`abandoned` 行**不得覆盖** `listed` 行底价（§3.5.1 五.1 要求的聚焦单测）。
+- `internal/db/resale_market_test.go`、`resale_inspection_drafts_test.go`（新增 5 个测试）：覆盖 `candidate_id` 与 `write_degraded_reason` 往返、`MarketSampleStore.Get` 的存在/跨用户/关库后报错三种路径。
+- `internal/adapter/resale_repository_test.go`、`resale_market_candidate_repository_test.go`、`resale_draft_repository_test.go`（新增 4 个测试）：覆盖空关键词表往返、**损坏 JSON 必须报错不得静默回退成「不限制」**、按主键读取的用户隔离与 `ErrMarketSampleNotFound` 映射、降级原因往返。
+- `internal/server/resale_pipeline_dto_test.go`（11 个顶层测试 / 3 个子用例）、`resale_pipeline_handlers_test.go`（3 个顶层测试 / 1 个子用例）（新增）：覆盖两个新端点的 OpenAPI 契约一致性、201 状态码、404/400/500 错误映射。
+- `internal/db/resale_multidb_test.go`（新增 4 个 `TestMultiDB_*`，+416 行）：覆盖 `00066`（含 PostgreSQL 原生 `BOOLEAN` `free_shipping` 写入+扫描往返）、`00067`、`00068` 与 `00070` 新列。
+- 前端 `StatusNotice.test.tsx` / `ConfirmDialog.test.tsx`（新增，各 4 测试）：覆盖空文案不渲染、色调映射、关闭入口、确认/取消回调、`role` 选择。
+- 前端 7 个页面测试全部重写断言（`api.test.ts` 65 / `format.test.ts` 41 / `hooks.test.ts` 87；页面 `ResaleDrafts` 34、`ResaleSales` 18、`ResaleCandidates` 17、`ResaleLedger` 17、`ResaleInspections` 16、`ResaleProfits` 15、`ResaleMarket` 11）。**`ResaleDrafts.test.tsx` 从 31 增至 34**：新增 3 个降级原因回显用例（卡片提示、编辑器浮窗提示、降级原因为空时不展示）。
+
+**本轮发现并修复的回归：页内提示被模态遮罩盖住**
+
+`StatusNotice` 是内联节点（非 portal），而 `.modal-overlay`（`frontend/index.css:471-482`）是 `position: fixed; inset: 0; z-index: 9999`。首次接线把提示固定渲染在页面顶部，结果**编辑器浮窗打开时提示被遮罩完全盖住**——功能上「有提示」但用户看不到，等于把弹窗收口变成了隐性回归。修法是四个页面统一采用「条件二选一」：
+
+- `ResaleDrafts` / `ResaleInspections` / `ResaleLedger`：`{!editorOpen && noticeNode}` 在页面顶部，`{noticeNode}` 在 `modal-body` 顶部。
+- `ResaleSales`（两个浮窗永不同时打开）：`{!anyEditorOpen && noticeNode}` 在页面顶部，两个浮窗的 `modal-body` 顶部各放一份 `{noticeNode}`。
+- 所有 `closeEditor` / `closeSaleEditor` / `closeReturnEditor` 必须 `setNotice(null)`，否则浮窗关闭后页面顶部会冒出过期的失败提示。
+
+条件二选一是**必须的**：同时渲染两份会让 `getByRole('status')` 命中 2 个节点，测试立刻报 `getMultipleElementsFoundError`——这正是该修法能被测试稳定守住的原因。
+
+**role 选择理由（实测依据）**
+
+`@testing-library/dom@10.4.1` 对显式 `role` 属性只取**首 token 精确比较**：因此 `role="status"` 不会被 `getByRole('alert')` 命中，`role="alertdialog"` 不会被 `getByRole('dialog')` 命中。两个新组件据此选 role：
+
+- `StatusNotice` 用 `role="status"`：各页面已有 `role="alert"` 承载服务端请求失败横幅（`ResaleMarket.tsx`、`ResaleCandidates.tsx`、`ResaleLedger.tsx`），提示与横幅必须能被断言区分。
+- `ConfirmDialog` 用 `role="alertdialog"`：页面编辑器浮窗已用 `role="dialog"`，确认框绝不能复用同一 role，否则 `getByRole('dialog')` 命中 2 个。
+
+**语义变更显式记录（§3.5.1 五.1 要求）**
+
+`FloorByListedItem` 加状态过滤后，`internal/engine/ai.go:385-402` 的 `costFloorPrice` 与 `internal/application/resale/floor_lookup.go:34-44` 的 `FloorForItem` 行为随之收紧：**已售 / 已退回 / 已放弃的商品不再返回底价，AI 议价回落到默认折扣边界**。这是期望行为（旧单不得污染在售底价），但属于运行时语义变更。`internal/engine/ai.go` 本身**零改动**（`git diff --stat -- internal/engine/ai.go` 为空），变更完全来自 db 层查询条件。
+
+**冻结项与门禁复核**
+
+`git status --porcelain -- internal/browser internal/automation internal/xianyu` **输出为空**：七个冻结滑块文件、`bargain_pending.go`、`free_shipping_action.go` 与全部 MTOP 代码在本批次零改动。本批未新增任何白名单、baseline、忽略路径或 warning-only 旁路；新增 Go 生产文件最大为 `internal/application/resale/drafts.go` 701 行、`internal/application/resale/market.go` 463 行、`internal/application/resale/purchases.go` 417 行，均低于 800 行上限。
+
+`make cover-browser`（使用 `RUN_BROWSER_INTEGRATION=1`）本轮**未重跑**：§6.1 记录的既有环境性失败仍在（冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的 `duration_ms` 超过上限 1300），且本批次 `internal/browser` 零改动。
+
+**遗留待 CI 核验项**
+
+1. **MySQL / PostgreSQL 未本机实测**：4 个新增 `TestMultiDB_*` 本机只跑了 sqlite 子测试。本批同时改 `internal/db/**` 与 `.gitignore`，按 `ci.yml` L101-116 的路径过滤器**必然触发 `multidb` job**，真实 MySQL 8.4 / PostgreSQL 17 结果须在 push 后取 CI 证据；在此之前**不得宣称多方言通过**。
+2. **PostgreSQL 原生 `BOOLEAN` 往返**：`internal/db/resale_market.go:88`（`scanResaleMarketSample` 的注释）关于「PG 原生布尔由驱动统一转换」的声明，本机只在 sqlite 上验证过，必须由 CI 的 `TestMultiDB_ResaleMarketSamples` 在真实 PostgreSQL 上确认。
 
 ## 7. 遗留与风险
 

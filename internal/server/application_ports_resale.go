@@ -91,10 +91,22 @@ type ResaleProfitPort interface {
 	ListPressures(context.Context, int64) ([]resaleapp.PurchasePressure, error)
 }
 
+// ResalePipelinePort 定义「行情样本 → 选品池 → 采购单」闭环能力。
+// 两个用例都只读写本地事实，不发起任何平台请求，因此按用户归属校验，不需要任何平台凭证。
+// 端口刻意不暴露「按候选反查采购单」：采购单已带 candidate_id，单条读取即可满足复盘需要。
+type ResalePipelinePort interface {
+	// PromoteSampleToCandidate 把一条已落库行情样本录入选品池并返回新候选；
+	// 样本不存在或不属于该用户时返回 ErrMarketSampleNotFound，样本内容为空时返回校验错误。
+	PromoteSampleToCandidate(context.Context, int64, int64) (resaleapp.Candidate, error)
+	// CreatePurchaseFromCandidate 由一条候选的解析结果预填并创建采购单；
+	// overrides 允许覆盖预填值，候选不存在或不属于该用户时返回 ErrCandidateNotFound。
+	CreatePurchaseFromCandidate(context.Context, int64, int64, resaleapp.Purchase) (resaleapp.Purchase, error)
+}
+
 // ResalePort 定义转卖工作台对外暴露的全部 HTTP 用例能力：采购台账与成本参数、行情搜索与样本统计、选品池、四层筛选、
-// 验货记录与上架草稿、销售单登记、退货对账与毛利看板。
+// 验货记录与上架草稿、销售单登记、退货对账与毛利看板、样本到采购单的闭环。
 // 底价查询只供 engine 议价使用、类目流动性只供四层筛选使用，两者都不通过 HTTP 暴露，因此不在本接口内。
-// 八个子接口的方法名互不冲突，嵌入后组合根只需继续交付单一 resale 端口。
+// 九个子接口的方法名互不冲突，嵌入后组合根只需继续交付单一 resale 端口。
 type ResalePort interface {
 	ResaleMarketPort
 	ResaleCandidatePort
@@ -104,6 +116,7 @@ type ResalePort interface {
 	ResaleSalePort
 	ResaleReturnPort
 	ResaleProfitPort
+	ResalePipelinePort
 
 	ListPurchases(context.Context, int64, string) ([]resaleapp.Purchase, error)
 	GetPurchase(context.Context, int64, int64) (resaleapp.Purchase, error)

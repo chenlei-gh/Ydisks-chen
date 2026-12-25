@@ -7,7 +7,9 @@ import (
 // resaleMarketSampleResponse 是单条行情样本的响应 DTO。
 // 金额一律为元单位的两位小数字符串，前端不做浮点换算；卖家公开标识与详情链接只供人工核对。
 type resaleMarketSampleResponse struct {
-	// ID 是样本主键；平台刚返回且尚未落库时为 0。
+	// ID 是样本主键；响应里的样本必然已落库，因此恒为正数。
+	// 「录入候选池」必须按主键定位使用者点选的那一条：按关键词整批拉取既不能保证顺序对齐，
+	// 也不能保证 item_id 唯一，无法可靠定位。
 	ID int64 `json:"id"`
 	// Keyword 是触发本次搜索的关键词；同一用户同一关键词只保留最近一次搜索结果。
 	Keyword string `json:"keyword"`

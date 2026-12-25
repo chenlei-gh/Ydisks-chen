@@ -22,6 +22,10 @@ const (
 	maxNoteRunes = 2000
 	// maxListedIDRunes 是上架账号与平台商品标识长度上限，与数据库列宽一致。
 	maxListedIDRunes = 128
+	// maxScreeningKeywordRunes 是单条筛选关键词的长度上限，防止单个关键词被当成整段文本写入配置。
+	maxScreeningKeywordRunes = 64
+	// maxScreeningKeywordCount 是单张筛选关键词表允许的条目上限，防止配置体积失控。
+	maxScreeningKeywordCount = 200
 )
 
 // purchaseStatuses 是采购单允许的全部状态；第一批只做记录，第三批才接入验货门禁。
@@ -76,6 +80,10 @@ type Purchase struct {
 	// 压货天数必须从上架算起而不是从创建时间算起，本列是唯一权威起点。
 	// 该列不接受请求传入：只能由上架草稿发布成功时回写，编辑采购单时必须从已存在记录继承。
 	ListedAtUnix int64
+	// CandidateID 是来源候选主键；0 表示无关联（手工建立或迁移前的历史行）。
+	// 该列不接受请求传入：只能由「候选 → 采购」闭环写入，编辑采购单时必须从已存在记录继承，
+	// 否则一次普通编辑就会静默丢掉筛选来源，筛选命中率与周转的复盘口径会失真。
+	CandidateID int64
 	// CreatedAtUnix 是记录创建时间（Unix 秒）。
 	CreatedAtUnix int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
@@ -97,6 +105,18 @@ type CostSettings struct {
 	// PressureDays 是压货天数阈值，超过则给出降价建议；0 表示不提醒。
 	// 该阈值只用于提示，本包没有任何自动改价能力，也不调用任何改价接口。
 	PressureDays int
+	// AllowedCategories 是类目白名单；空表示不限制。匹配语义为精确相等。
+	AllowedCategories []string
+	// BannedBrandKeywords 是品牌黑名单关键词；空表示不限制。匹配语义为子串包含。
+	BannedBrandKeywords []string
+	// RequireQualified 是需资质类目关键词；空表示不限制。命中即不买。
+	RequireQualified []string
+	// VirtualKeywords 是虚拟与服务类关键词；空表示不限制。命中即不买。
+	VirtualKeywords []string
+	// MaxBuyPriceCents 是单件买入金额上限；0 表示不限制。
+	MaxBuyPriceCents int64
+	// MinProfitCents 是最低可接受毛利；0 表示只用默认目标毛利，非 0 时与默认目标毛利取较大者。
+	MinProfitCents int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
 	UpdatedAtUnix int64
 }
@@ -201,6 +221,9 @@ func (s *Service) UpdatePurchase(ctx context.Context, input Purchase) (Purchase,
 	// 上架时间不从请求读取：它是上架草稿发布成功时写入的事实，编辑采购单必须继承，
 	// 否则一次普通编辑就会静默把压货起点清零。
 	normalized.ListedAtUnix = existing.ListedAtUnix
+	// 来源候选同样不从请求读取：它是「候选 → 采购」闭环写入的事实，编辑采购单必须继承，
+	// 否则一次普通编辑就会静默丢掉筛选来源，复盘筛选命中率时会把它误算成手工建单。
+	normalized.CandidateID = existing.CandidateID
 	normalized.UpdatedAtUnix = s.now()
 	// updateErr 保存覆盖写入的失败原因。
 	if updateErr := s.purchases.Update(ctx, normalized); updateErr != nil {
@@ -256,6 +279,8 @@ func (s *Service) normalize(ctx context.Context, input Purchase) (Purchase, erro
 	// 上架时间不属于可编辑输入：清零后由 UpdatePurchase 从已存在记录继承，
 	// 新建时保持为 0（新建的采购单不可能已经上架）。
 	normalized.ListedAtUnix = 0
+	// 来源候选不像上架时间那样清零：闭环建单靠调用方传入 CandidateID 记录筛选来源，
+	// 而 UpdatePurchase 会在 normalize 之后用已存在记录覆盖它，编辑不会丢、也不会被伪造。
 	if normalized.Status == "" {
 		normalized.Status = "pending_inspect"
 	}
@@ -330,6 +355,9 @@ func validatePurchaseFields(purchase Purchase) error {
 	if purchase.BoughtAtUnix < 0 {
 		return invalid("买入时间不能为负数")
 	}
+	if purchase.CandidateID < 0 {
+		return invalid("来源候选标识不能为负数")
+	}
 	return validateStatus(purchase.Status)
 }
 
@@ -343,6 +371,8 @@ func validateStatus(status string) error {
 }
 
 // validateCostSettings 校验费率范围与金额非负；费率之和达到 100% 时底价无解，直接拒绝。
+// 四张筛选关键词表在这里做长度与条目数上限：它们直接参与子串匹配，
+// 单条过长或条目过多会把配置变成「全量命中」，等于把护栏静默关掉。
 func validateCostSettings(settings CostSettings) error {
 	if settings.PlatformFeeBps < 0 || settings.ReturnLossBps < 0 {
 		return invalid("费率不能为负数")
@@ -355,6 +385,33 @@ func validateCostSettings(settings CostSettings) error {
 	}
 	if settings.PressureDays < 0 {
 		return invalid("压货天数不能为负数")
+	}
+	if settings.MaxBuyPriceCents < 0 || settings.MinProfitCents < 0 {
+		return invalid("买入上限与最低毛利不能为负数")
+	}
+	// keywordTables 按展示顺序列出四张需要校验的表，标签用于拼出可定位的失败原因。
+	keywordTables := []struct {
+		// label 是面向用户的表名。
+		label string
+		// values 是该表的原始关键词集合。
+		values []string
+	}{
+		{label: "类目白名单", values: settings.AllowedCategories},
+		{label: "品牌黑名单", values: settings.BannedBrandKeywords},
+		{label: "需资质关键词", values: settings.RequireQualified},
+		{label: "虚拟商品关键词", values: settings.VirtualKeywords},
+	}
+	// table 是当前待校验的关键词表。
+	for _, table := range keywordTables {
+		if len(table.values) > maxScreeningKeywordCount {
+			return invalid(fmt.Sprintf("%s最多 %d 条", table.label, maxScreeningKeywordCount))
+		}
+		// keyword 是当前待校验的单条关键词。
+		for _, keyword := range table.values {
+			if utf8.RuneCountInString(keyword) > maxScreeningKeywordRunes {
+				return invalid(fmt.Sprintf("%s单项不超过 %d 个字符", table.label, maxScreeningKeywordRunes))
+			}
+		}
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ import {
   addResaleCandidate,
   addResaleInspection,
   addResaleReturn,
+  createPurchaseFromCandidate,
   createResaleDraft,
   createResalePurchase,
   deleteResaleCandidate,
@@ -19,6 +20,7 @@ import {
   listResaleReturns,
   listResaleSaleCandidates,
   listResaleSales,
+  promoteSampleToCandidate,
   publishResaleDraft,
   recommendDraftCategory,
   registerResaleSale,
@@ -110,6 +112,8 @@ export type ResaleMarketHookResult = {
   loadingAccounts: boolean;
   /** searching 表示平台搜索请求是否正在等待；同账号连续搜索由后端节流器限制间隔。 */
   searching: boolean;
+  /** promoting 表示样本转候选请求是否正在等待；该动作不发起平台请求，但同一时刻仍只允许一个。 */
+  promoting: boolean;
   /** error 是最近一次真实请求的用户可见错误。 */
   error: string;
   /** changeAccountId 记录用户选择的搜索账号，不发起任何请求。 */
@@ -120,6 +124,8 @@ export type ResaleMarketHookResult = {
   loadAccounts: () => Promise<void>;
   /** search 用当前账号与关键词执行一次手动行情搜索；结果以服务端落库聚合为准。 */
   search: () => Promise<void>;
+  /** promoteSample 把一条已落库样本录入选品池并返回新候选；样本主键恒为正数，不存在时服务端返回 404。 */
+  promoteSample: (sampleId: number) => Promise<ResaleCandidate>;
 };
 
 // ResaleCandidatesHookResult 描述选品池页面需要的候选列表、录入、结论、筛选与删除状态。
@@ -144,6 +150,8 @@ export type ResaleCandidatesHookResult = {
   removeCandidate: (id: number) => Promise<void>;
   /** screenCandidate 对候选执行四层筛选并刷新列表；留痕写入 screeningResults。 */
   screenCandidate: (id: number) => Promise<void>;
+  /** createPurchaseFromCandidate 由候选解析结果预填并创建采购单；全程零平台请求，底价由服务端冻结。 */
+  createPurchaseFromCandidate: (id: number) => Promise<void>;
 };
 
 // useResaleLedger 集中管理采购台账请求的取消、最新代次和变更后唯一刷新。
@@ -391,18 +399,24 @@ export const useResaleMarket = (): ResaleMarketHookResult => {
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   // searching 表示平台搜索请求正在进行，防止用户重复点击造成额外平台请求。
   const [searching, setSearching] = useState(false);
+  // promoting 表示样本转候选请求正在进行；该请求不触碰平台，但重复提交会建出重复候选，因此同样需要禁用入口。
+  const [promoting, setPromoting] = useState(false);
   // error 保存最近一次真实请求失败的用户可见错误。
   const [error, setError] = useState('');
   // accountsControllerRef 保存当前账号读取控制器，重新读取时先取消旧请求。
   const accountsControllerRef = useRef<AbortController | null>(null);
   // searchControllerRef 保存当前搜索请求控制器，卸载时统一取消；同一时刻最多一个在飞搜索。
   const searchControllerRef = useRef<AbortController | null>(null);
+  // promoteControllerRef 保存当前样本转候选请求控制器，卸载时统一取消。
+  const promoteControllerRef = useRef<AbortController | null>(null);
   // accountsGenerationRef 标记账号读取的最新代次；账号读取允许多次并发，旧响应不能覆盖最新选项。
   const accountsGenerationRef = useRef(0);
   // mountedRef 防止卸载后的异步回调修改 React 状态。
   const mountedRef = useRef(true);
   // searchInFlightRef 记录搜索请求是否正在进行；守卫不依赖渲染时机，同一事件循环内的连点也能被拦截。
   const searchInFlightRef = useRef(false);
+  // promoteInFlightRef 记录样本转候选请求是否正在进行；与搜索守卫分开，两类动作互不阻塞。
+  const promoteInFlightRef = useRef(false);
   // accountIdRef 与 keywordRef 保存最新输入，使搜索回调无需依赖输入状态即可读取当前值。
   const accountIdRef = useRef('');
   // keywordRef 保存最新关键词输入，避免搜索回调因输入变化而反复重建。
@@ -471,6 +485,31 @@ export const useResaleMarket = (): ResaleMarketHookResult => {
     }
   }, []);
 
+  // promoteSample 把一条已落库样本录入选品池；样本主键恒为正数，样本不存在或不属于当前用户时服务端返回 404。
+  // 本动作不发起任何平台请求，因此不需要搜索那样的频率守卫；但同一时刻仍只允许一个在飞请求，避免连点建出重复候选。
+  // 结果只作为返回值交给页面，不写入本页状态，因此不存在旧响应覆盖新结果的问题；卸载由取消信号与挂载标记共同拦住。
+  const promoteSample = useCallback(/* promoteSampleCallback 录入一条样本为候选并返回服务端结果。 */ async (sampleId: number): Promise<ResaleCandidate> => {
+    if (promoteInFlightRef.current) throw new Error('正在录入候选池，请稍候');
+    promoteInFlightRef.current = true;
+    if (mountedRef.current) {
+      setPromoting(true);
+      setError('');
+    }
+    // controller 控制本次转候选请求的取消生命周期。
+    const controller = new AbortController();
+    promoteControllerRef.current = controller;
+    try {
+      // candidate 是服务端解析后返回的新候选；解析降级不是失败，降级原因写在候选 notes 里。
+      return await promoteSampleToCandidate(sampleId, { signal: controller.signal });
+    } catch (/* promoteError 是本次样本转候选失败原因。 */ promoteError) {
+      if (!isAbortError(promoteError) && mountedRef.current) setError((promoteError as Error).message);
+      throw promoteError;
+    } finally {
+      promoteInFlightRef.current = false;
+      if (mountedRef.current) setPromoting(false);
+    }
+  }, []);
+
   useEffect(/* 当前副作用管理组件挂载状态，并在卸载时取消请求和推进代次。 */ () => {
     // mountedRef 在 effect 重新建立时恢复为可写状态，兼容 React StrictMode 的开发期模拟重挂载。
     mountedRef.current = true;
@@ -479,10 +518,11 @@ export const useResaleMarket = (): ResaleMarketHookResult => {
       ++accountsGenerationRef.current;
       accountsControllerRef.current?.abort();
       searchControllerRef.current?.abort();
+      promoteControllerRef.current?.abort();
     };
   }, []);
 
-  return { accounts, accountId, keyword, result, loadingAccounts, searching, error, changeAccountId, changeKeyword, loadAccounts, search };
+  return { accounts, accountId, keyword, result, loadingAccounts, searching, promoting, error, changeAccountId, changeKeyword, loadAccounts, search, promoteSample };
 };
 
 // useResaleCandidates 集中管理选品池请求的取消、最新代次与变更后唯一刷新；筛选留痕与列表分开保存。
@@ -612,6 +652,13 @@ export const useResaleCandidates = (): ResaleCandidatesHookResult => {
     }, '筛选已完成');
   }, [runCandidateAction]);
 
+  // createPurchaseFromCandidateAction 由候选解析结果预填并创建采购单；本地回调不与同名 API 函数重名，避免递归调用自身。
+  const createPurchaseFromCandidateAction = useCallback(/* createPurchaseCallback 创建采购单并刷新候选列表。 */ async (id: number): Promise<void> => {
+    await runCandidateAction(/* purchaseAction 按候选主键发起转采购请求且不携带覆盖值，全部采用候选预填值。 */ async signal => {
+      await createPurchaseFromCandidate(id, undefined, { signal });
+    }, '采购单已创建');
+  }, [runCandidateAction]);
+
   useEffect(/* 当前副作用管理组件挂载状态，并在卸载时取消请求和推进代次。 */ () => {
     // mountedRef 在 effect 重新建立时恢复为可写状态，兼容 React StrictMode 的开发期模拟重挂载。
     mountedRef.current = true;
@@ -623,7 +670,7 @@ export const useResaleCandidates = (): ResaleCandidatesHookResult => {
     };
   }, []);
 
-  return { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate };
+  return { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, createPurchaseFromCandidate: createPurchaseFromCandidateAction };
 };
 
 // ResaleInspectionsHookResult 描述验货页面需要的采购单选择、记录列表、追加与竞态状态。

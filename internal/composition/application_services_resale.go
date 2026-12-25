@@ -10,7 +10,7 @@ import (
 )
 
 // buildResaleService 构造转卖工作台全部应用服务集合：采购台账、成本底价、行情搜索与样本、选品池、四层筛选、
-// 验货记录与上架门禁、上架草稿与发布编排、销售单登记、退货对账、毛利看板与压货提醒。
+// 验货记录与上架门禁、上架草稿与发布编排、销售单登记、退货对账、毛利看板与压货提醒、样本到采购单的闭环。
 //
 // 台账、底价、行情样本、选品池、验货记录、草稿、销售单、退货与写入事务共用同一组数据库适配器，
 // 因此一次构造即可同时满足多个消费者端口：采购台账适配器同时满足采购单读取与成本参数读取，
@@ -133,7 +133,13 @@ func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Se
 	if draftsErr != nil {
 		return nil, fmt.Errorf("构造上架草稿服务失败: %w", draftsErr)
 	}
-	return resaleapp.NewServiceSet(ledger, floors, market, candidates, screening, inspections, drafts, sales, returns, profits), nil
+	// pipeline、pipelineErr 是「样本 → 候选 → 采购单」闭环应用服务及其构造错误；
+	// 它复用上面已构造的台账、选品池与行情样本仓储，不引入第二套解析或计价口径。
+	pipeline, pipelineErr := resaleapp.NewPipelineService(ledger, candidates, marketRepository)
+	if pipelineErr != nil {
+		return nil, fmt.Errorf("构造转卖闭环服务失败: %w", pipelineErr)
+	}
+	return resaleapp.NewServiceSet(ledger, floors, market, candidates, screening, inspections, drafts, sales, returns, profits, pipeline), nil
 }
 
 // buildResaleCandidateParser 构造选品解析适配器，任何失败都降级为 nil。

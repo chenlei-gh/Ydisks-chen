@@ -55,14 +55,30 @@ type fakeMarketSampleStore struct {
 	// gotReplaceUserID、gotReplaceKeyword、gotReplaceSamples 记录最近一次整批替换收到的入参。
 	gotReplaceUserID  int64
 	gotReplaceKeyword string
-	// gotReplaceSamples 保存最近一次整批替换收到的样本，用于核对归属与时间补全。
+	// gotReplaceSamples 保存最近一次整批替换收到的样本深拷贝，用于核对归属与时间补全；
+	// 必须深拷贝：应用层会在拿到主键后原地回填入参切片，直接存引用会让「落库前主键恒为 0」无法被断言。
 	gotReplaceSamples []MarketSample
+	// nextSampleID 是下一个待分配的样本主键；按入参顺序递增分配，保证返回的主键恒为正且互不相同。
+	nextSampleID int64
+	// gotReplaceIDs 保存最近一次整批替换实际返回给应用层的主键列表，用于核对回填顺序与数量。
+	gotReplaceIDs []int64
+	// dropReplaceIDs 为真时故意少返回一个主键，模拟端口实现违反「主键数量必须与样本数量一致」契约。
+	dropReplaceIDs bool
 	// gotListLimit 保存最近一次列表请求收到的条数，用于验证 limit 原样透传。
 	gotListLimit int
 	// keywordStatsCalls、categoryStatsCalls 记录两种统计被调用的次数，用于确认无类目时不查库。
 	keywordStatsCalls, categoryStatsCalls int
 	// gotStatsKeyword、gotStatsCategory 记录最近一次统计收到的关键词与类目，用于验证规范化。
 	gotStatsKeyword, gotStatsCategory string
+	// byID 按「用户 + 样本主键」保存单条样本，供 Get 按主键定位；与 samples 分开是因为
+	// 整批替换的内存键按关键词组织，而闭环用例必须按使用者点选的那一条主键读取。
+	byID map[string]MarketSample
+	// getErr 非空时 Get 返回该错误，模拟存储层故障；它不是「不存在」，调用方必须原样上抛。
+	getErr error
+	// getCalls 记录 Get 被调用的次数，用于确认校验失败时不读库。
+	getCalls int
+	// gotGetUserID、gotGetID 记录最近一次 Get 收到的入参，用于验证按用户隔离与主键透传。
+	gotGetUserID, gotGetID int64
 }
 
 // newFakeMarketSampleStore 创建空样本存储。
@@ -72,24 +88,60 @@ func newFakeMarketSampleStore() *fakeMarketSampleStore {
 		keywordStats:  map[string]MarketStats{},
 		categoryStats: map[string]MarketStats{},
 		categories:    map[int64][]string{},
+		byID:          map[string]MarketSample{},
 	}
+}
+
+// marketSampleIDKey 拼出「用户 + 样本主键」的内存键；按用户隔离才能验证跨用户读不到别人的样本。
+// userID 是归属用户；id 是样本主键；返回值是内存键。
+func marketSampleIDKey(userID, id int64) string {
+	return string(rune(userID)) + "\x00#" + string(rune(id))
+}
+
+// putSample 把一条样本登记到按主键索引的内存表，供 Get 读取。
+// userID 是归属用户；sample 是待登记的样本，其 ID 必须已由调用方写入。
+func (f *fakeMarketSampleStore) putSample(userID int64, sample MarketSample) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byID[marketSampleIDKey(userID, sample.ID)] = sample
 }
 
 // marketStoreKey 拼出「用户 + 关键词 / 类目」的内存键。
 // userID 是归属用户；name 是关键词或类目文本；返回值是内存键。
 func marketStoreKey(userID int64, name string) string { return string(rune(userID)) + "\x00" + name }
 
-// ReplaceKeywordSamples 整批替换该用户该关键词的样本并返回写入条数。
-func (f *fakeMarketSampleStore) ReplaceKeywordSamples(_ context.Context, userID int64, keyword string, samples []MarketSample) (int, error) {
+// ReplaceKeywordSamples 整批替换该用户该关键词的样本并返回按入参顺序排列的新主键列表。
+// 本替身模拟真实存储层的契约：必须显式返回主键而不得原地回写入参切片，因此入参样本一律深拷贝后再保存。
+func (f *fakeMarketSampleStore) ReplaceKeywordSamples(_ context.Context, userID int64, keyword string, samples []MarketSample) ([]int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.replaceCalls++
-	f.gotReplaceUserID, f.gotReplaceKeyword, f.gotReplaceSamples = userID, keyword, samples
+	f.gotReplaceUserID, f.gotReplaceKeyword = userID, keyword
+	// recorded 是入参样本的深拷贝，用于核对归属与时间补全；应用层事后回填主键不得污染这份记录。
+	recorded := make([]MarketSample, len(samples))
+	copy(recorded, samples)
+	f.gotReplaceSamples = recorded
 	if f.replaceErr != nil {
-		return 0, f.replaceErr
+		return nil, f.replaceErr
 	}
-	f.samples[marketStoreKey(userID, keyword)] = samples
-	return len(samples), nil
+	// stored 是保存进内存表的另一份深拷贝，隔离应用层对入参切片的原地回填。
+	stored := make([]MarketSample, len(samples))
+	copy(stored, samples)
+	f.samples[marketStoreKey(userID, keyword)] = stored
+	// ids 按入参顺序累积分配到的新主键；nextSampleID 从 1 开始递增，保证主键恒为正且互不相同。
+	ids := make([]int64, 0, len(samples))
+	// _ 逐条遍历样本只为分配主键，分配顺序必须与入参顺序一致，否则回填会张冠李戴。
+	for range samples {
+		f.nextSampleID++
+		ids = append(ids, f.nextSampleID)
+	}
+	// returned 是最终交给应用层的主键列表；dropReplaceIDs 为真时故意少返回一个，模拟端口实现违反一一对应契约。
+	returned := ids
+	if f.dropReplaceIDs && len(ids) > 0 {
+		returned = ids[:len(ids)-1]
+	}
+	f.gotReplaceIDs = returned
+	return returned, nil
 }
 
 // ListByKeyword 返回该用户该关键词已保存的样本，并记录收到的条数上限。
@@ -132,6 +184,24 @@ func (f *fakeMarketSampleStore) StatsByCategory(_ context.Context, userID int64,
 		return MarketStats{}, f.statsErr
 	}
 	return f.categoryStats[marketStoreKey(userID, category)], nil
+}
+
+// Get 按用户隔离读取单条样本；不存在或不属于该用户时返回 ErrMarketSampleNotFound。
+// 这是闭环用例唯一的样本定位方式：按关键词整批拉取无法定位到使用者点选的那一条。
+func (f *fakeMarketSampleStore) Get(_ context.Context, userID, id int64) (MarketSample, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getCalls++
+	f.gotGetUserID, f.gotGetID = userID, id
+	if f.getErr != nil {
+		return MarketSample{}, f.getErr
+	}
+	// sample、ok 保存按主键查到的样本与是否命中。
+	sample, ok := f.byID[marketSampleIDKey(userID, id)]
+	if !ok {
+		return MarketSample{}, ErrMarketSampleNotFound
+	}
+	return sample, nil
 }
 
 // marketFixture 聚合行情服务测试所需的内存依赖。
@@ -304,13 +374,16 @@ func TestSearchMarketStoresSamplesAndReturnsStats(t *testing.T) {
 	if f.samples.replaceCalls != 1 || len(f.samples.gotReplaceSamples) != 2 {
 		t.Fatalf("必须整批落库 2 条: calls=%d samples=%+v", f.samples.replaceCalls, f.samples.gotReplaceSamples)
 	}
-	// sample 是落库收到的样本；归属用户、关键词与两个时间戳必须由应用层补全。
+	// sample 是落库收到的样本；归属用户、关键词与两个时间戳必须由应用层补全，主键必须在落库前清零。
 	for _, sample := range f.samples.gotReplaceSamples {
 		if sample.UserID != 1 || sample.Keyword != "耳机" {
 			t.Fatalf("样本归属与关键词必须补全: %+v", sample)
 		}
 		if sample.SampledAtUnix != fixedNowUnix || sample.CreatedAtUnix != fixedNowUnix {
 			t.Fatalf("样本采样时间与入库时间必须补全为当前时刻: %+v", sample)
+		}
+		if sample.ID != 0 {
+			t.Fatalf("落库前样本不得自带主键: %+v", sample)
 		}
 	}
 	if f.samples.gotReplaceUserID != 1 || f.samples.gotReplaceKeyword != "耳机" {
@@ -320,11 +393,46 @@ func TestSearchMarketStoresSamplesAndReturnsStats(t *testing.T) {
 	if result.Keyword != "耳机" || len(result.Samples) != 2 || result.TotalCount != 137 || !result.HasMore {
 		t.Fatalf("搜索结果异常: %+v", result)
 	}
+	// 返回样本必须带上落库主键：前端「录入候选池」按主键定位使用者点选的那一条，
+	// 缺主键就必然打 sample_id=0 被服务端拒绝。index、sample 是当前核对的下标与返回样本。
+	for index, sample := range result.Samples {
+		if sample.ID <= 0 || sample.ID != f.samples.gotReplaceIDs[index] {
+			t.Fatalf("第 %d 条返回样本必须回填落库主键: got=%d want=%v", index, sample.ID, f.samples.gotReplaceIDs)
+		}
+	}
 	if result.Stats != marketStatsSample() {
 		t.Fatalf("统计必须来自落库后的重新聚合: %+v", result.Stats)
 	}
 	if f.samples.keywordStatsCalls != 1 || f.samples.gotStatsKeyword != "耳机" {
 		t.Fatalf("统计调用异常: calls=%d keyword=%q", f.samples.keywordStatsCalls, f.samples.gotStatsKeyword)
+	}
+}
+
+// TestSearchMarketRejectsMismatchedSampleIDs 验证端口返回的主键数量与样本数量不一致时必须报错：
+// 宁可失败也不能返回缺主键的样本——缺主键的响应会让前端「录入候选池」必然打 sample_id=0 被服务端拒绝。
+func TestSearchMarketRejectsMismatchedSampleIDs(t *testing.T) {
+	// f 是行情服务夹具。
+	f := newMarketFixture(t)
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// page 是平台返回的两条样本。
+	f.searcher.page = MarketSearchPage{
+		Samples: []MarketSample{marketSampleSample("item-1", 10000), marketSampleSample("item-2", 12000)},
+		Page:    1,
+	}
+	// 端口替身故意只返回一个主键，违反「主键与样本一一对应」契约。
+	f.samples.dropReplaceIDs = true
+
+	// result、err 保存搜索结果与失败原因；必须报错且不得返回任何样本。
+	result, err := f.service.SearchMarket(ctx, 1, "acc-1", "耳机")
+	if err == nil {
+		t.Fatalf("主键数量不一致必须报错: result=%+v", result)
+	}
+	if len(result.Samples) != 0 {
+		t.Fatalf("报错时不得返回部分样本: %+v", result.Samples)
+	}
+	if f.samples.keywordStatsCalls != 0 {
+		t.Fatalf("主键不一致时不得继续聚合统计: calls=%d", f.samples.keywordStatsCalls)
 	}
 }
 
@@ -1081,3 +1189,212 @@ var (
 	// _ 确认样本替身实现行情样本持久化端口。
 	_ MarketSampleStore = (*fakeMarketSampleStore)(nil)
 )
+
+// TestScreenCandidateWiresHardFilterRulesFromCostSettings 验证用户保存的五条硬过滤规则
+// （类目白名单、单件买入上限、品牌黑名单、需资质关键词、虚拟商品关键词）确实被组装进四层筛选并逐条生效，
+// 且空集合与零值保持「不限制」的旧行为。
+func TestScreenCandidateWiresHardFilterRulesFromCostSettings(t *testing.T) {
+	// cases 是「规则名、只开启该规则的成本参数、期望硬过滤是否拒绝、期望理由片段」组合。
+	cases := []struct {
+		// name 是子测试名称。
+		name string
+		// settings 是只开启本次待验证规则的成本参数；其余规则保持零值表示不限制。
+		settings CostSettings
+		// wantRejected 是期望硬过滤是否拒绝该候选。
+		wantRejected bool
+		// wantReasonFragment 是期望出现在硬过滤理由里的片段。
+		wantReasonFragment string
+	}{
+		{
+			name:               "类目不在白名单内",
+			settings:           CostSettings{UserID: 1, AllowedCategories: []string{"服饰"}},
+			wantRejected:       true,
+			wantReasonFragment: "类目「数码」不在白名单内",
+		},
+		{
+			name:               "类目命中白名单",
+			settings:           CostSettings{UserID: 1, AllowedCategories: []string{"数码"}},
+			wantRejected:       false,
+			wantReasonFragment: "硬过滤全部通过",
+		},
+		{
+			name:               "要价超过买入上限",
+			settings:           CostSettings{UserID: 1, MaxBuyPriceCents: 4000},
+			wantRejected:       true,
+			wantReasonFragment: "超过单件买入上限",
+		},
+		{
+			name:               "要价等于买入上限不拒绝",
+			settings:           CostSettings{UserID: 1, MaxBuyPriceCents: 5000},
+			wantRejected:       false,
+			wantReasonFragment: "硬过滤全部通过",
+		},
+		{
+			name:               "命中品牌黑名单",
+			settings:           CostSettings{UserID: 1, BannedBrandKeywords: []string{"索尼"}},
+			wantRejected:       true,
+			wantReasonFragment: "命中品牌黑名单词「索尼」",
+		},
+		{
+			name:               "命中需资质关键词",
+			settings:           CostSettings{UserID: 1, RequireQualified: []string{"数码"}},
+			wantRejected:       true,
+			wantReasonFragment: "命中需资质类目词「数码」",
+		},
+		{
+			name:               "命中虚拟商品关键词",
+			settings:           CostSettings{UserID: 1, VirtualKeywords: []string{"自用闲置"}},
+			wantRejected:       true,
+			wantReasonFragment: "命中虚拟或服务类词「自用闲置」",
+		},
+		{
+			name:               "空规则保持不限制",
+			settings:           CostSettings{UserID: 1},
+			wantRejected:       false,
+			wantReasonFragment: "硬过滤全部通过",
+		},
+	}
+	// testCase 是当前遍历的规则用例。
+	for _, testCase := range cases {
+		// testCase 保存当前子测试独占的用例副本。
+		testCase := testCase
+		t.Run(testCase.name, func(t *testing.T) {
+			// costs 是只预置本次规则的成本参数仓储。
+			costs := newFakeCostSettingsRepository()
+			costs.settings[1] = testCase.settings
+			// f 是筛选服务夹具。
+			f := newScreeningFixture(t, costs)
+			// ctx 是测试上下文。
+			ctx := context.Background()
+			// candidateID 是本次待筛选的候选主键；原文含「自用闲置」供虚拟关键词匹配。
+			candidateID := seedScreeningCandidate(t, f.candidates, 1, "自用闲置", parsedForScreening())
+			// 预置关键词行情，让未拒绝的用例能走到硬过滤之后的各层。
+			f.samples.keywordStats[marketStoreKey(1, "索尼 WH-1000XM4")] = marketStatsSample()
+
+			// result、err 保存筛选结论与失败原因。
+			result, err := f.service.ScreenCandidate(ctx, 1, candidateID)
+			if err != nil {
+				t.Fatalf("ScreenCandidate: %v", err)
+			}
+			// hardLayer、found 保存硬过滤层留痕与是否找到该层。
+			hardLayer, found := findMarketLayer(result.Layers, layerHardFilter)
+			if !found {
+				t.Fatalf("必须产出硬过滤留痕: %+v", result.Layers)
+			}
+			if hardLayer.Passed == testCase.wantRejected {
+				t.Fatalf("硬过滤结论异常: passed=%v wantRejected=%v reason=%q", hardLayer.Passed, testCase.wantRejected, hardLayer.Reason)
+			}
+			if !strings.Contains(hardLayer.Reason, testCase.wantReasonFragment) {
+				t.Fatalf("硬过滤理由必须包含 %q: %q", testCase.wantReasonFragment, hardLayer.Reason)
+			}
+			// 拒绝时最终结论必须是不买；未拒绝时不得因为硬过滤而变成不买。
+			if testCase.wantRejected && result.Decision != DecisionPass {
+				t.Fatalf("硬过滤拒绝时结论必须是不买: %+v", result)
+			}
+			if !testCase.wantRejected && result.Decision == DecisionPass {
+				t.Fatalf("硬过滤通过时不得判为不买: %+v", result)
+			}
+		})
+	}
+}
+
+// TestScreenCandidateWiresPressureAndProfitRulesFromCostSettings 验证压货天数阈值与最低可接受毛利
+// 两个规则确实从成本参数进入第四层与第三层，且零值保持「不限制」与「只用默认目标毛利」的旧行为。
+func TestScreenCandidateWiresPressureAndProfitRulesFromCostSettings(t *testing.T) {
+	// cases 是「规则名、成本参数、期望最高可出价、期望流动性层是否通过、期望结论、期望警示片段」组合。
+	cases := []struct {
+		// name 是子测试名称。
+		name string
+		// settings 是本次生效的成本参数。
+		settings CostSettings
+		// wantMaxBidCents 是期望的最高可出价，单位为分。
+		wantMaxBidCents int64
+		// wantLiquidityPassed 是期望流动性层是否通过。
+		wantLiquidityPassed bool
+		// wantDecision 是期望的最终结论。
+		wantDecision string
+		// wantWarning 是期望出现在警示里的片段；空串表示不检查。
+		wantWarning string
+	}{
+		{
+			name:                "压货天数超过阈值降级为观察",
+			settings:            CostSettings{UserID: 1, PressureDays: 3},
+			wantMaxBidCents:     20000,
+			wantLiquidityPassed: false,
+			wantDecision:        DecisionWatch,
+			wantWarning:         "预估压货 10 天，超过阈值 3 天",
+		},
+		{
+			name:                "压货天数未超阈值通过",
+			settings:            CostSettings{UserID: 1, PressureDays: 30},
+			wantMaxBidCents:     20000,
+			wantLiquidityPassed: true,
+			wantDecision:        DecisionBuy,
+		},
+		{
+			name:                "压货阈值为零表示不限制",
+			settings:            CostSettings{UserID: 1},
+			wantMaxBidCents:     20000,
+			wantLiquidityPassed: true,
+			wantDecision:        DecisionBuy,
+		},
+		{
+			name:                "最低毛利抬高目标毛利",
+			settings:            CostSettings{UserID: 1, MinProfitCents: 5000},
+			wantMaxBidCents:     15000,
+			wantLiquidityPassed: true,
+			wantDecision:        DecisionBuy,
+		},
+		{
+			name:                "最低毛利低于默认毛利时取默认",
+			settings:            CostSettings{UserID: 1, DefaultTargetProfitCents: 8000, MinProfitCents: 5000},
+			wantMaxBidCents:     12000,
+			wantLiquidityPassed: true,
+			wantDecision:        DecisionBuy,
+		},
+	}
+	// testCase 是当前遍历的规则用例。
+	for _, testCase := range cases {
+		// testCase 保存当前子测试独占的用例副本。
+		testCase := testCase
+		t.Run(testCase.name, func(t *testing.T) {
+			// costs 是预置本次成本参数的仓储。
+			costs := newFakeCostSettingsRepository()
+			costs.settings[1] = testCase.settings
+			// f 是筛选服务夹具。
+			f := newScreeningFixture(t, costs)
+			// ctx 是测试上下文。
+			ctx := context.Background()
+			// candidateID 是本次待筛选的候选主键。
+			candidateID := seedScreeningCandidate(t, f.candidates, 1, "自用闲置", parsedForScreening())
+			// 预置关键词行情与同类历史成交：没有行情就无法反解最高可出价，没有历史成交就无法评估压货。
+			f.samples.keywordStats[marketStoreKey(1, "索尼 WH-1000XM4")] = marketStatsSample()
+			f.liquidity.stats[liquidityStatsKey(1, "数码")] = LiquidityStats{SoldCount: 5, MedianDaysToSell: 10}
+
+			// result、err 保存筛选结论与失败原因。
+			result, err := f.service.ScreenCandidate(ctx, 1, candidateID)
+			if err != nil {
+				t.Fatalf("ScreenCandidate: %v", err)
+			}
+			if result.MaxBidCents != testCase.wantMaxBidCents {
+				t.Fatalf("最高可出价异常: got=%d want=%d", result.MaxBidCents, testCase.wantMaxBidCents)
+			}
+			// liquidityLayer、found 保存流动性层留痕与是否找到该层。
+			liquidityLayer, found := findMarketLayer(result.Layers, layerLiquidity)
+			if !found || liquidityLayer.Passed != testCase.wantLiquidityPassed {
+				t.Fatalf("流动性结论异常: %+v", liquidityLayer)
+			}
+			if result.Decision != testCase.wantDecision {
+				t.Fatalf("最终结论异常: got=%q want=%q", result.Decision, testCase.wantDecision)
+			}
+			// 压货天数与日均毛利必须真的被算出来：证明第四层不是走「未知」短路。
+			// 五个用例的费率与运费都是零值，预估毛利恒为预期售价 20000 减要价 5000，即 15000 分。
+			if result.PressureDays != 10 || result.ProfitPerDayCents != 1500 {
+				t.Fatalf("压货天数与日均毛利异常: %+v", result)
+			}
+			if testCase.wantWarning != "" && !containsWarning(result.Warnings, testCase.wantWarning) {
+				t.Fatalf("必须给出警示 %q: %v", testCase.wantWarning, result.Warnings)
+			}
+		})
+	}
+}

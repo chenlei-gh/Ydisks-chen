@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"io"
 	"net/http"
 
 	resaleapp "xianyu-go/internal/application/resale"
@@ -160,4 +161,44 @@ func (s *Server) screenResaleCandidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, newResaleScreeningResultResponse(result))
+}
+
+// createResalePurchaseFromCandidate 由一条候选的解析结果预填并创建采购单，成功返回 201 与新采购单。
+//
+// 请求体全部可选：前端可以直接发空体拿预填值，也可以只覆盖实际谈成的买入价。
+// 空体必须被当成「无覆盖」而不是格式错误——预填是本端点的默认行为，
+// 要求前端必须发一个 JSON 体会让最常见的「直接转采购」变成一个可避免的 400。
+// 本端点不发起任何平台请求，也不做账号归属校验；底价仍由台账服务按当前成本参数冻结。
+func (s *Server) createResalePurchaseFromCandidate(w http.ResponseWriter, r *http.Request) {
+	// userID、ok 保存认证会话中的当前用户。
+	userID, ok := defaultReplyUserID(w, r)
+	if !ok {
+		return
+	}
+	// id、ok 保存路径中的候选主键。
+	id, ok := resaleCandidateID(w, r)
+	if !ok {
+		return
+	}
+	// req 是请求体 DTO；未发请求体时保持零值，表示全部采用候选预填。
+	var req resalePurchaseFromCandidateRequest
+	// decodeErr 保存 decodeJSON 调用的失败原因；io.EOF 表示请求体为空，属于合法输入。
+	decodeErr := decodeJSON(r, &req)
+	if decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
+		writeErrRequest(w, r, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	// overrides、convertErr 保存转换后的覆盖值与转换失败原因。
+	overrides, convertErr := req.toPurchaseOverrides()
+	if convertErr != nil {
+		writeErrRequest(w, r, http.StatusBadRequest, convertErr.Error())
+		return
+	}
+	// purchase、err 保存写入后的采购单与失败原因。
+	purchase, err := s.resaleApplication().CreatePurchaseFromCandidate(r.Context(), userID, id, overrides)
+	if err != nil {
+		writeResaleCandidateError(w, r, err, "由候选创建采购单失败")
+		return
+	}
+	writeJSON(w, http.StatusCreated, newResalePurchaseResponse(purchase))
 }

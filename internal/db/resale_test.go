@@ -265,6 +265,70 @@ func TestResalePurchasesFloorByListedItem(t *testing.T) {
 	}
 }
 
+// TestResalePurchasesFloorByListedItemSkipsClosedStatuses 验证底价反查只认仍可能成交的状态。
+// 同一件货可能先放弃再重新上架：已售、已退回与已放弃的旧单不再是当前挂牌商品的成本约束，
+// 若不排除，主键更大的旧单会静默覆盖在售底价，让 AI 议价按过期成本让步。
+// 存在性判定（ExistsByListedItem）刻意不受影响：发货单号门禁只关心「是否关联过实物采购单」。
+func TestResalePurchasesFloorByListedItemSkipsClosedStatuses(t *testing.T) {
+	// s、cleanup 是临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// userID 是采购单归属用户。
+	userID := seedResaleUser(t, s, "resale-floor-status")
+
+	// inspected 是最早写入的已验货记录，底价较低；它参与反查但主键最小。
+	inspected := sampleResalePurchase(userID)
+	inspected.Status = "inspected"
+	inspected.FloorPriceCents = 12000
+	// listed 是当前在售记录，底价是本次反查必须命中的取值。
+	listed := sampleResalePurchase(userID)
+	listed.Status = "listed"
+	listed.FloorPriceCents = 14457
+	// sold 是主键更大的已售记录，底价故意抬高以暴露「取最新一条」的越权覆盖。
+	sold := sampleResalePurchase(userID)
+	sold.Status = "sold"
+	sold.FloorPriceCents = 99999
+	// returned 是主键更大的已退回记录。
+	returned := sampleResalePurchase(userID)
+	returned.Status = "returned"
+	returned.FloorPriceCents = 88888
+	// abandoned 是主键最大的已放弃记录。
+	abandoned := sampleResalePurchase(userID)
+	abandoned.Status = "abandoned"
+	abandoned.FloorPriceCents = 77777
+	// closedOnly 是另一件商品下只有已关闭状态的记录；该商品必须查不到底价。
+	closedOnly := sampleResalePurchase(userID)
+	closedOnly.Status = "sold"
+	closedOnly.ListedItemID = "item-2"
+	closedOnly.FloorPriceCents = 66666
+	// rows 按写入顺序排列，保证已关闭记录的主键都大于在售记录。
+	rows := []ResalePurchase{inspected, listed, sold, returned, abandoned, closedOnly}
+	// row 是当前遍历的待写入记录。
+	for _, row := range rows {
+		// id、err 保存写入结果与失败原因。
+		if id, err := s.ResalePurchases.Create(ctx, row); err != nil || id <= 0 {
+			t.Fatalf("写入 %s 失败: id=%d err=%v", row.Status, id, err)
+		}
+	}
+
+	// floorCents、floorErr 保存在售商品的反查结果与失败原因；必须命中在售那条而不是主键最大的已放弃记录。
+	floorCents, floorErr := s.ResalePurchases.FloorByListedItem(ctx, "acc1", "item-1")
+	if floorErr != nil || floorCents != listed.FloorPriceCents {
+		t.Fatalf("已关闭状态不得覆盖在售底价: floor=%d want=%d err=%v", floorCents, listed.FloorPriceCents, floorErr)
+	}
+	// closedFloor、closedErr 保存只有已关闭状态的商品的反查结果与失败原因；必须未命中。
+	if closedFloor, closedErr := s.ResalePurchases.FloorByListedItem(ctx, "acc1", "item-2"); !errors.Is(closedErr, ErrNotFound) || closedFloor != 0 {
+		t.Fatalf("只有已关闭状态时必须返回 ErrNotFound: floor=%d err=%v", closedFloor, closedErr)
+	}
+	// exists、existsErr 保存存在性判定结果与失败原因；底价过滤不得连带改变发货单号门禁。
+	exists, existsErr := s.ResalePurchases.ExistsByListedItem(ctx, "acc1", "item-2")
+	if existsErr != nil || !exists {
+		t.Fatalf("存在性判定不受底价状态过滤影响: exists=%v err=%v", exists, existsErr)
+	}
+}
+
 // TestResaleCostSettingsUpsertAndGet 验证成本参数读取、首次写入与覆盖写入。
 func TestResaleCostSettingsUpsertAndGet(t *testing.T) {
 	// s、cleanup 是临时库与清理函数。
@@ -314,6 +378,53 @@ func TestResaleCostSettingsUpsertAndGet(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("覆盖写入后应只有一行，got %d", count)
+	}
+}
+
+// TestResaleCostSettingsScreeningRuleColumnsRoundTrip 验证四层筛选规则与两个金额护栏在读写两个方向逐字段往返。
+// 四张关键词表以 JSON 数组文本保存，空串表示不限制；买入价上限与最低毛利以「分」为单位，0 表示不限制。
+// 本层只原样读写文本，JSON 编解码与损坏报错都在 adapter 层完成。
+func TestResaleCostSettingsScreeningRuleColumnsRoundTrip(t *testing.T) {
+	// s、cleanup 是临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// userID 是参数归属用户。
+	userID := seedResaleUser(t, s, "resale-cost-rules")
+
+	// full 是四张关键词表与两个金额护栏全部非零的参数。
+	full := ResaleCostSettings{
+		UserID: userID, PlatformFeeBps: 500, ReturnLossBps: 300,
+		DefaultSellShippingCents: 800, DefaultTargetProfitCents: 2000, PressureDays: 30,
+		AllowedCategoriesJSON:   `["数码","耳机"]`,
+		BannedBrandKeywordsJSON: `["高仿","翻新"]`,
+		RequireQualifiedJSON:    `["国行","在保"]`,
+		VirtualKeywordsJSON:     `["卡密","点卡"]`,
+		MaxBuyPriceCents:        50000,
+		MinProfitCents:          3000,
+		UpdatedAtUnix:           1700000000,
+	}
+	// upsertErr 保存首次写入的失败原因。
+	if upsertErr := s.ResaleCosts.Upsert(ctx, full); upsertErr != nil {
+		t.Fatalf("首次 Upsert: %v", upsertErr)
+	}
+	// got、getErr 保存读回结果与失败原因。
+	got, getErr := s.ResaleCosts.Get(ctx, userID)
+	if getErr != nil || *got != full {
+		t.Fatalf("筛选规则读回不符:\n got=%+v\nwant=%+v err=%v", got, full, getErr)
+	}
+
+	// empty 是把四张表与两个金额护栏全部清零的参数；空串与 0 必须真正落库而不是被忽略。
+	empty := ResaleCostSettings{UserID: userID, UpdatedAtUnix: 1700000900}
+	// upsertErr 保存覆盖写入的失败原因。
+	if upsertErr := s.ResaleCosts.Upsert(ctx, empty); upsertErr != nil {
+		t.Fatalf("覆盖 Upsert: %v", upsertErr)
+	}
+	// afterEmpty、afterEmptyErr 保存清零后读回结果与失败原因。
+	afterEmpty, afterEmptyErr := s.ResaleCosts.Get(ctx, userID)
+	if afterEmptyErr != nil || *afterEmpty != empty {
+		t.Fatalf("清零后读回不符:\n got=%+v\nwant=%+v err=%v", afterEmpty, empty, afterEmptyErr)
 	}
 }
 

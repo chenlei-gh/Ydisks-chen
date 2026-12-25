@@ -102,7 +102,7 @@ func TestFloorForItemKeepsDiscountBehaviourWhenUnlinked(t *testing.T) {
 	}
 }
 
-// TestNewServiceSetCombinesEveryService 验证组合入口同时暴露十个服务的方法，且方法名互不遮蔽。
+// TestNewServiceSetCombinesEveryService 验证组合入口同时暴露十一个服务的方法，且方法名互不遮蔽。
 func TestNewServiceSetCombinesEveryService(t *testing.T) {
 	// ledger 保存台账夹具；market、screening 分别保存行情与筛选夹具。
 	ledger, market, screening := newLedgerFixture(t), newMarketFixture(t), newScreeningFixture(t, nil)
@@ -145,8 +145,13 @@ func TestNewServiceSetCombinesEveryService(t *testing.T) {
 	if profitErr != nil {
 		t.Fatalf("NewProfitService: %v", profitErr)
 	}
+	// pipeline、pipelineErr 保存闭环服务与构造失败原因；它复用台账、选品池与行情样本三个既有依赖。
+	pipeline, pipelineErr := NewPipelineService(ledger.service, candidates, market.samples)
+	if pipelineErr != nil {
+		t.Fatalf("NewPipelineService: %v", pipelineErr)
+	}
 	// set 是组合后的单一入口。
-	set := NewServiceSet(ledger.service, floors, market.service, candidates, screening.service, inspections, drafts, sales, returns, profits)
+	set := NewServiceSet(ledger.service, floors, market.service, candidates, screening.service, inspections, drafts, sales, returns, profits, pipeline)
 	// ctx 是测试上下文。
 	ctx := context.Background()
 	// saleList、saleListErr 保存通过组合入口读取销售单的结果与失败原因；尚无成交时必须是空切片而不是 nil。
@@ -193,6 +198,11 @@ func TestNewServiceSetCombinesEveryService(t *testing.T) {
 	if searchErr == nil || market.searcher.calls != 0 {
 		t.Fatalf("组合入口行情搜索方法异常: err=%v calls=%d", searchErr, market.searcher.calls)
 	}
+	// _, promoteErr 保存通过组合入口把样本录入选品池的失败原因；样本不存在必须是确定性的「不存在」，
+	// 用于证明闭环服务的方法没有被其他嵌入服务遮蔽。
+	if _, promoteErr := set.PromoteSampleToCandidate(ctx, 1, 404); !errors.Is(promoteErr, ErrMarketSampleNotFound) {
+		t.Fatalf("组合入口闭环方法异常: %v", promoteErr)
+	}
 }
 
 // TestNewServiceSetKeepsNilServicesUnset 验证任一服务为 nil 时对应字段保持未装配，
@@ -201,13 +211,14 @@ func TestNewServiceSetKeepsNilServicesUnset(t *testing.T) {
 	// ledger 保存台账夹具；market 保存行情夹具。
 	ledger, market := newLedgerFixture(t), newMarketFixture(t)
 	// set 是只装配了台账与行情两个服务的组合入口。
-	set := NewServiceSet(ledger.service, nil, market.service, nil, nil, nil, nil, nil, nil, nil)
+	set := NewServiceSet(ledger.service, nil, market.service, nil, nil, nil, nil, nil, nil, nil, nil)
 	if set.Service != ledger.service || set.MarketService != market.service {
 		t.Fatalf("已传入的服务必须原样装配: %+v", set)
 	}
 	if set.FloorLookupService != nil || set.CandidateService != nil || set.ScreeningService != nil ||
 		set.InspectionService != nil || set.DraftService != nil ||
-		set.SaleService != nil || set.ReturnService != nil || set.ProfitService != nil {
+		set.SaleService != nil || set.ReturnService != nil || set.ProfitService != nil ||
+		set.PipelineService != nil {
 		t.Fatalf("未传入的服务必须保持未装配: %+v", set)
 	}
 }

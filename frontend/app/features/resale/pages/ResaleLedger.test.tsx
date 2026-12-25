@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   createResalePurchase,
@@ -34,30 +34,36 @@ const getSettingsMock = vi.mocked(getResaleCostSettings);
 // saveSettingsMock 是成本参数保存请求的可控替身。
 const saveSettingsMock = vi.mocked(saveResaleCostSettings);
 
-// listedPurchase 是已上架且已校准预期售价的采购单，用于验证列表展示与编辑回填。
+// listedPurchase 是已上架且已校准预期售价的采购单，用于验证列表展示与编辑回填；candidateId 为 0 表示手工建立。
 const listedPurchase: ResalePurchase = {
-  id: 7, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 寸 256G', category: '平板电脑',
+  id: 7, candidateId: 0, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 寸 256G', category: '平板电脑',
   conditionNote: '屏幕无划痕', accessories: '原装充电器',
   buyPrice: '100.00', buyShipping: '10.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '169.00',
   floorPrice: '144.33', status: 'listed', listedCookieId: 'cookie-1', listedItemId: 'item-9', boughtAt: 1_700_000_000, listedAt: 1_700_000_100, createdAt: 1, updatedAt: 2,
 };
 
-// pendingPurchase 是沿用默认运费与毛利、尚未校准预期售价的采购单，用于验证沿用默认展示。
+// pendingPurchase 是沿用默认运费与毛利、尚未校准预期售价的采购单，用于验证沿用默认展示；candidateId 为 0 表示手工建立。
 const pendingPurchase: ResalePurchase = {
-  id: 8, sourceItemId: '', sourceUrl: '', title: 'Kindle Paperwhite', category: '',
+  id: 8, candidateId: 0, sourceItemId: '', sourceUrl: '', title: 'Kindle Paperwhite', category: '',
   conditionNote: '', accessories: '',
   buyPrice: '200.00', buyShipping: '0.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '0.00',
   floorPrice: '240.00', status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
 };
 
-// savedSettings 是成本参数读取返回的服务端值，费率单位为万分比。
-const savedSettings: ResaleCostSettings = { platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7, updatedAt: 1_700_000_000 };
+// savedSettings 是成本参数读取返回的服务端值，费率单位为万分比；四张筛选表与金额护栏均已设置。
+const savedSettings: ResaleCostSettings = {
+  platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7,
+  allowedCategories: ['平板电脑'], bannedBrandKeywords: ['苹果'], requireQualified: ['医疗器械'], virtualKeywords: ['充值卡'],
+  maxBuyPrice: '500.00', minProfit: '20.00', updatedAt: 1_700_000_000,
+};
 
 // emptyPurchases 是空台账请求返回的稳定数据。
 const emptyPurchases: ResalePurchase[] = [];
 
-// alertSpy 记录页面通过 alert 提示的用户可见校验与失败信息。
+// alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。
 let alertSpy: ReturnType<typeof vi.spyOn>;
+// confirmSpy 在页面仍调用原生确认框时直接抛错，让回归立刻失败；删除确认已改为 role="alertdialog"。
+let confirmSpy: ReturnType<typeof vi.spyOn>;
 
 describe('ResaleLedger 页面组合行为', /* 当前测试组验证台账首屏、成本参数、筛选与编辑器流程。 */ () => {
   beforeEach(/* 当前回调重置接口替身与浏览器提示拦截。 */ () => {
@@ -67,8 +73,8 @@ describe('ResaleLedger 页面组合行为', /* 当前测试组验证台账首屏
     createMock.mockResolvedValue(listedPurchase);
     updateMock.mockResolvedValue(listedPurchase);
     deleteMock.mockResolvedValue();
-    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 拦截页面提示，避免 jsdom 未实现弹窗报错。 */ () => undefined);
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
+    confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(/* confirmStub 禁止页面使用原生确认框，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生确认框'); });
   });
 
   afterEach(/* 当前回调清理页面 DOM、替身与提示拦截。 */ () => {
@@ -113,14 +119,58 @@ describe('ResaleLedger 页面组合行为', /* 当前测试组验证台账首屏
     expect((screen.getByLabelText('默认卖出运费（元）') as HTMLInputElement).value).toBe('12.00');
     expect((screen.getByLabelText('默认目标毛利（元）') as HTMLInputElement).value).toBe('30.00');
     expect((screen.getByLabelText('压货提醒阈值（天）') as HTMLInputElement).value).toBe('7');
+    expect((screen.getByLabelText('单件买入上限（元）') as HTMLInputElement).value).toBe('500.00');
+    expect((screen.getByLabelText('最低可接受毛利（元）') as HTMLInputElement).value).toBe('20.00');
+    expect((screen.getByLabelText('类目白名单（每行或逗号分隔）') as HTMLTextAreaElement).value).toBe('平板电脑');
+    expect((screen.getByLabelText('品牌黑名单关键词（每行或逗号分隔）') as HTMLTextAreaElement).value).toBe('苹果');
+    expect((screen.getByLabelText('需资质类目关键词（每行或逗号分隔）') as HTMLTextAreaElement).value).toBe('医疗器械');
+    expect((screen.getByLabelText('虚拟与服务关键词（每行或逗号分隔）') as HTMLTextAreaElement).value).toBe('充值卡');
 
     fireEvent.change(screen.getByLabelText('平台服务费率（万分比）'), { target: { value: '150' } });
     fireEvent.change(screen.getByLabelText('压货提醒阈值（天）'), { target: { value: '14' } });
     fireEvent.click(screen.getByRole('button', { name: '保存成本参数' }));
 
     await waitFor(/* saveAssertion 等待成本参数保存请求完成。 */ () => expect(saveSettingsMock).toHaveBeenCalledTimes(1));
-    expect(saveSettingsMock.mock.calls[0][0]).toEqual({ platformFeeBps: 150, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 14 });
+    expect(saveSettingsMock.mock.calls[0][0]).toEqual({
+      platformFeeBps: 150, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 14,
+      allowedCategories: ['平板电脑'], bannedBrandKeywords: ['苹果'], requireQualified: ['医疗器械'], virtualKeywords: ['充值卡'],
+      maxBuyPrice: '500.00', minProfit: '20.00',
+    });
     await waitFor(/* closeAssertion 等待保存成功后收起面板。 */ () => expect(screen.queryByText('保存成本参数')).toBeNull());
+  });
+
+  test('未保存过成本参数时金额护栏展示空串而不是 0.00', /* 当前回调验证不限制的护栏不会被渲染成无法再清空的零元。 */ async () => {
+    getSettingsMock.mockResolvedValue({ ...savedSettings, maxBuyPrice: '0.00', minProfit: '0.00', allowedCategories: [], bannedBrandKeywords: [], requireQualified: [], virtualKeywords: [] });
+    render(<ResaleLedger />);
+    await waitFor(/* loadAssertion 等待成本参数读取完成。 */ () => expect(getSettingsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '成本参数' }));
+    expect((screen.getByLabelText('单件买入上限（元）') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('最低可接受毛利（元）') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('类目白名单（每行或逗号分隔）') as HTMLTextAreaElement).value).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: '保存成本参数' }));
+    await waitFor(/* saveAssertion 等待成本参数保存请求完成。 */ () => expect(saveSettingsMock).toHaveBeenCalledTimes(1));
+    expect(saveSettingsMock.mock.calls[0][0]).toMatchObject({ maxBuyPrice: '', minProfit: '', allowedCategories: [], bannedBrandKeywords: [], requireQualified: [], virtualKeywords: [] });
+  });
+
+  test('关键词表输入原文在提交时才解析且输入换行不会被归一化', /* 当前回调验证用户可以逐行输入而不被解析回写打断。 */ async () => {
+    render(<ResaleLedger />);
+    await waitFor(/* loadAssertion 等待成本参数读取完成。 */ () => expect(getSettingsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '成本参数' }));
+    // categoryInput 是类目白名单输入框；输入过程中保留原文（包括换行与尾随逗号），不在按键时解析。
+    const categoryInput = screen.getByLabelText('类目白名单（每行或逗号分隔）') as HTMLTextAreaElement;
+    fireEvent.change(categoryInput, { target: { value: '平板电脑\n' } });
+    expect(categoryInput.value).toBe('平板电脑\n');
+    fireEvent.change(categoryInput, { target: { value: '平板电脑\n手机' } });
+    expect(categoryInput.value).toBe('平板电脑\n手机');
+
+    fireEvent.change(screen.getByLabelText('品牌黑名单关键词（每行或逗号分隔）'), { target: { value: '苹果, 华为， 苹果' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存成本参数' }));
+
+    await waitFor(/* saveAssertion 等待成本参数保存请求完成。 */ () => expect(saveSettingsMock).toHaveBeenCalledTimes(1));
+    expect(saveSettingsMock.mock.calls[0][0]).toMatchObject({ allowedCategories: ['平板电脑', '手机'], bannedBrandKeywords: ['苹果', '华为'] });
   });
 
   test('压货提醒阈值为 0 时展示关闭说明', /* 当前回调验证零阈值不会被误读为当天就提醒。 */ async () => {
@@ -141,7 +191,7 @@ describe('ResaleLedger 页面组合行为', /* 当前测试组验证台账首屏
     fireEvent.click(screen.getByRole('button', { name: '成本参数' }));
     fireEvent.click(screen.getByRole('button', { name: '保存成本参数' }));
 
-    await waitFor(/* alertAssertion 等待保存失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('保存成本参数失败：平台服务费率与退货损耗率之和必须小于 100%'));
+    await waitFor(/* noticeAssertion 等待保存失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('保存成本参数失败：平台服务费率与退货损耗率之和必须小于 100%'));
     expect(screen.getByText('保存成本参数')).toBeTruthy();
   });
 
@@ -190,31 +240,68 @@ describe('ResaleLedger 页面组合行为', /* 当前测试组验证台账首屏
     await waitFor(/* closeAssertion 等待保存成功后关闭编辑器。 */ () => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  test('标题为空时拦截保存并提示用户', /* 当前回调验证必填校验在发起请求前完成。 */ async () => {
+  test('标题为空时拦截保存并在编辑器浮窗内提示用户', /* 当前回调验证必填校验在发起请求前完成，且浮窗内触发的提示不会被遮罩盖住。 */ async () => {
     render(<ResaleLedger />);
     await waitFor(/* loadAssertion 等待首屏列表请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '新建采购单' }));
     fireEvent.click(screen.getByRole('button', { name: '保存采购单' }));
 
-    expect(alertSpy).toHaveBeenCalledWith('请填写商品标题');
+    expect(screen.getByRole('status').textContent).toContain('请填写商品标题');
+    // noticeInDialog 是提示节点所在的浮窗；提示必须渲染在浮窗内部，否则会被 fixed 遮罩盖住。
+    const noticeInDialog = within(screen.getByRole('dialog')).getByRole('status');
+    expect(noticeInDialog.textContent).toContain('请填写商品标题');
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(createMock).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
-  test('删除采购单需要确认后才发起删除请求', /* 当前回调验证取消确认不会删除任何记录。 */ async () => {
-    // confirmSpy 拦截删除确认框，用于断言取消时不会发起删除请求。
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+  test('保存采购单失败时保留编辑器并提示原因', /* 当前回调验证服务端校验错误不会静默关闭编辑器。 */ async () => {
+    createMock.mockRejectedValueOnce(new Error('买入价不能为空'));
+    render(<ResaleLedger />);
+    await waitFor(/* loadAssertion 等待首屏列表请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新建采购单' }));
+    fireEvent.change(screen.getByLabelText('商品标题'), { target: { value: 'Kindle Paperwhite' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存采购单' }));
+
+    await waitFor(/* noticeAssertion 等待保存失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('保存采购单失败：买入价不能为空'));
+    // noticeInDialog 是提示节点所在的浮窗；服务端拒绝时提示必须仍在浮窗内可见。
+    expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toContain('保存采购单失败：买入价不能为空');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  test('删除采购单需要确认框确认后才发起删除请求', /* 当前回调验证取消确认不会删除任何记录。 */ async () => {
     render(<ResaleLedger />);
     await waitFor(/* loadAssertion 等待首屏列表请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
-    expect(confirmSpy).toHaveBeenCalledWith('确定删除这条采购单吗？删除后无法恢复。');
+    // confirmDialog 是删除二次确认框；确认前不得发起任何删除请求。
+    const confirmDialog = screen.getByRole('alertdialog');
+    expect(confirmDialog.textContent).toContain('确定删除这条采购单吗？删除后无法恢复。');
     expect(deleteMock).not.toHaveBeenCalled();
 
-    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(deleteMock).not.toHaveBeenCalled();
+
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '确认删除采购单' }));
     await waitFor(/* deleteAssertion 等待确认后的删除请求完成。 */ () => expect(deleteMock).toHaveBeenCalledWith(7, expect.anything()));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  test('删除采购单失败时关闭确认框并提示原因', /* 当前回调验证确认框不会在请求失败后卡住页面。 */ async () => {
+    deleteMock.mockRejectedValueOnce(new Error('采购单不存在'));
+    render(<ResaleLedger />);
+    await waitFor(/* loadAssertion 等待首屏列表请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '确认删除采购单' }));
+
+    await waitFor(/* noticeAssertion 等待删除失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('删除采购单失败：采购单不存在'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   test('台账为空时展示空态占位而不是空白页面', /* 当前回调验证空列表不会被当成加载失败。 */ async () => {

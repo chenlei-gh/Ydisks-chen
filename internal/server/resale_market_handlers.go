@@ -26,15 +26,45 @@ func writeResaleMarketSearchError(w http.ResponseWriter, r *http.Request, err er
 }
 
 // writeResaleMarketReadError 把行情只读端点的应用错误映射为统一错误信封。
-// 这些端点只读本地样本，不发起平台请求，因此除输入校验失败外的失败都是本地故障，返回 500。
+// 这些端点只读本地样本，不发起平台请求，因此除输入校验失败与样本不存在外的失败都是本地故障，返回 500。
+// 样本不存在必须单独映射为 404：「样本 → 候选池」闭环按主键定位使用者点选的那一条，
+// 混进 500 会让前端无法区分「点错了」与「服务坏了」。
 func writeResaleMarketReadError(w http.ResponseWriter, r *http.Request, err error, fallback string) {
 	// validation 保存可直接展示给用户的校验失败原因。
 	var validation *resaleapp.ValidationError
-	if errors.As(err, &validation) {
+	switch {
+	case errors.As(err, &validation):
 		writeErrRequest(w, r, http.StatusBadRequest, validation.Message)
+	case errors.Is(err, resaleapp.ErrMarketSampleNotFound):
+		writeErrRequest(w, r, http.StatusNotFound, "行情样本不存在")
+	default:
+		writeErrRequest(w, r, http.StatusInternalServerError, fallback)
+	}
+}
+
+// promoteResaleMarketSampleToCandidate 把一条已落库行情样本录入选品池，成功返回 201 与新候选。
+//
+// 本端点刻意不读请求体：全部输入只有路径主键，读体只会把格式错误变成一个与业务无关的 400。
+// 它不发起任何平台请求，因此也不做账号归属校验——样本按用户隔离，跨用户读不到就会落到 404。
+// 解析降级不是错误：候选仍然入库，原文保留，结构化字段留待人工补齐。
+func (s *Server) promoteResaleMarketSampleToCandidate(w http.ResponseWriter, r *http.Request) {
+	// userID、ok 保存认证会话中的当前用户。
+	userID, ok := defaultReplyUserID(w, r)
+	if !ok {
 		return
 	}
-	writeErrRequest(w, r, http.StatusInternalServerError, fallback)
+	// id、ok 保存路径中的样本主键。
+	id, ok := libraryPathID(w, r, "sample_id", "行情样本标识无效")
+	if !ok {
+		return
+	}
+	// candidate、err 保存录入后的候选与失败原因。
+	candidate, err := s.resaleApplication().PromoteSampleToCandidate(r.Context(), userID, id)
+	if err != nil {
+		writeResaleMarketReadError(w, r, err, "行情样本录入候选池失败")
+		return
+	}
+	writeJSON(w, http.StatusCreated, newResaleCandidateResponse(candidate))
 }
 
 // searchResaleMarket 用指定账号执行一次手动行情搜索并落库，返回最新样本与统计。

@@ -2,6 +2,7 @@ import { ClipboardCheck, ImagePlus, Plus, Save, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
+import StatusNotice, { type StatusNoticeState, type StatusNoticeTone } from '../../../../shared/ui/StatusNotice';
 import {
   formatImageCount,
   formatInspectionResult,
@@ -78,6 +79,17 @@ const ResaleInspections: React.FC<ResaleInspectionsProps> = ({ libraryImageIDPic
   const [editorOpen, setEditorOpen] = useState(false);
   // pickerOpen 表示实拍图选择器是否打开；未注入选择器时该状态永远保持关闭。
   const [pickerOpen, setPickerOpen] = useState(false);
+  // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与验货记录混存。
+  const [notice, setNotice] = useState<StatusNoticeState | null>(null);
+
+  // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡记录列表。
+  const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
+    setNotice({ message, tone });
+  };
+
+  // noticeNode 是页内提示节点；编辑器关闭时展示在页面顶部，打开时展示在编辑器浮窗内。
+  // 浮窗遮罩是 fixed 且层级很高，页内提示会被完全盖住，因此必须按编辑器开关条件二选一，同一时刻只存在一个 role="status"。
+  const noticeNode = <StatusNotice message={notice?.message ?? ''} tone={notice?.tone} onDismiss={/* dismissNotice 用户关闭当前提示。 */ () => setNotice(null)} />;
 
   // 首屏只读取本地采购台账；验货记录读取由切换采购单触发，不在挂载时发起。
   useEffect(/* 首屏副作用在页面挂载时加载采购台账，卸载后由 Hook 取消请求。 */ () => {
@@ -87,16 +99,17 @@ const ResaleInspections: React.FC<ResaleInspectionsProps> = ({ libraryImageIDPic
   // openEditor 打开空白验货编辑器；未选择采购单时不允许凭空写一条验货记录。
   const openEditor = (): void => {
     if (purchaseId === null) {
-      alert('请先选择要验货的采购单');
+      showNotice('请先选择要验货的采购单', 'warning');
       return;
     }
     setDraft(emptyResaleInspectionDraft());
     setEditorOpen(true);
   };
 
-  // closeEditor 关闭验货浮窗并丢弃尚未提交的表单修改。
+  // closeEditor 关闭验货浮窗并丢弃尚未提交的表单修改；编辑器内产生的提示随编辑器一起作废，避免关闭后仍在页面顶部显示过期的失败原因。
   const closeEditor = (): void => {
     setDraft(emptyResaleInspectionDraft());
+    setNotice(null);
     setEditorOpen(false);
     setPickerOpen(false);
   };
@@ -137,36 +150,38 @@ const ResaleInspections: React.FC<ResaleInspectionsProps> = ({ libraryImageIDPic
   // saveInspection 校验草稿后追加一条验货记录；全部校验在发起请求前完成，避免产生必然被拒绝的请求。
   const saveInspection = async (): Promise<void> => {
     if (draft.result === '') {
-      alert('请先选择验货结论');
+      showNotice('请先选择验货结论', 'warning');
       return;
     }
     if (draft.accessories.length > RESALE_NOTE_MAX_CHARS) {
-      alert(`配件清单超过 ${RESALE_NOTE_MAX_CHARS} 字符上限，请删减后再提交`);
+      showNotice(`配件清单超过 ${RESALE_NOTE_MAX_CHARS} 字符上限，请删减后再提交`, 'warning');
       return;
     }
     if (draft.serialNo.length > RESALE_SERIAL_NO_MAX_CHARS) {
-      alert(`序列号超过 ${RESALE_SERIAL_NO_MAX_CHARS} 字符上限，请删减后再提交`);
+      showNotice(`序列号超过 ${RESALE_SERIAL_NO_MAX_CHARS} 字符上限，请删减后再提交`, 'warning');
       return;
     }
     if (draft.flawNote.length > RESALE_NOTE_MAX_CHARS) {
-      alert(`瑕疵说明超过 ${RESALE_NOTE_MAX_CHARS} 字符上限，请删减后再提交`);
+      showNotice(`瑕疵说明超过 ${RESALE_NOTE_MAX_CHARS} 字符上限，请删减后再提交`, 'warning');
       return;
     }
     if (draft.imageIds.length > RESALE_INSPECTION_IMAGE_MAX) {
-      alert(`实拍图超过 ${RESALE_INSPECTION_IMAGE_MAX} 张上限，请删减后再提交`);
+      showNotice(`实拍图超过 ${RESALE_INSPECTION_IMAGE_MAX} 张上限，请删减后再提交`, 'warning');
       return;
     }
     try {
       await addInspection(draft);
       closeEditor();
+      showNotice('已追加验货记录', 'success');
     } catch (/* saveError 是验货记录追加失败原因，Hook 已保存用户可见错误。 */ saveError) {
-      alert(`追加验货记录失败：${(saveError as Error).message}`);
+      showNotice(`追加验货记录失败：${(saveError as Error).message}`, 'warning');
     }
   };
 
   return (
     <div className="min-w-0 space-y-8 animate-fade-in">
       {error && <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {!editorOpen && noticeNode}
       <PageHeader title="验货记录" description="记录到货实况；只有最新一条结论为通过，采购单才允许生成与发布上架草稿。">
         <div className="flex items-center gap-2 text-xs text-slate-500"><ClipboardCheck className="h-4 w-4 text-sky-500" />验货结论是上架门禁的唯一依据</div>
       </PageHeader>
@@ -207,6 +222,7 @@ const ResaleInspections: React.FC<ResaleInspectionsProps> = ({ libraryImageIDPic
             </div>
 
             <div className="modal-body space-y-5">
+              {noticeNode}
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-2">
                   <label htmlFor="resale-inspection-result" className="block text-sm font-bold text-gray-800">验货结论</label>

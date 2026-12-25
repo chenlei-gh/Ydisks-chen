@@ -9,6 +9,8 @@ export type ResalePurchaseRequestTransport = components['schemas']['ResalePurcha
 export type ResaleCostSettingsTransport = components['schemas']['ResaleCostSettings'];
 /** ResaleCostSettingsRequestTransport 表示生成的成本参数请求。 */
 export type ResaleCostSettingsRequestTransport = components['schemas']['ResaleCostSettingsRequest'];
+/** ResalePurchaseFromCandidateRequestTransport 表示生成的候选转采购覆盖值请求；全部字段可选，留空时采用候选预填值。 */
+export type ResalePurchaseFromCandidateRequestTransport = components['schemas']['ResalePurchaseFromCandidateRequest'];
 /** ResaleMarketSampleTransport 表示生成的行情样本响应；金额为元字符串，卖家标识与详情链接只供人工核对。 */
 export type ResaleMarketSampleTransport = components['schemas']['ResaleMarketSample'];
 /** ResaleMarketStatsTransport 表示生成的行情统计响应；包邮占比单位为万分比。 */

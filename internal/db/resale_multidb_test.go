@@ -655,3 +655,419 @@ func TestMultiDB_ResaleSaleCandidateOwnership(t *testing.T) {
 		})
 	}
 }
+
+// TestMultiDB_ResaleMarketSamples 在可用方言上验证行情样本（迁移 00066）的整批替换、
+// 按主键读取、包邮布尔列往返与统计口径。
+// 重点验证 PostgreSQL 的 free_shipping 原生 BOOLEAN 列：SQLite 与 MySQL 用整数 0/1，
+// 仓储层按 bool 绑定与扫描，只有真机跑过 PostgreSQL 才能确认驱动转换没有分叉。
+// MySQL/PostgreSQL 目标由环境变量提供；未提供时只跑 SQLite，不能据此宣称外部方言实测通过。
+func TestMultiDB_ResaleMarketSamples(t *testing.T) {
+	// target 是当前方言的隔离测试目标。
+	for _, target := range allTestTargets(t) {
+		// target 保存当前子测试闭包独占的目标副本。
+		target := target
+		t.Run(target.name, func(t *testing.T) {
+			defer target.cleanup()
+			// ctx 是测试上下文。
+			ctx := context.Background()
+			// ownerID、otherID 是两条互不相干的归属用户。
+			ownerID, otherID := seedTargetUser(t, target.store, "market-owner"), seedTargetUser(t, target.store, "market-other")
+
+			// freeShipped 是包邮样本：包邮标记为真、运费为 0。
+			freeShipped := sampleResaleMarketSample("显卡", 200, 20000)
+			freeShipped.FreeShipping = true
+			freeShipped.ShippingCents = 0
+			freeShipped.ItemID = "item-free"
+			// paid 是运费已知且不包邮的样本。
+			paid := sampleResaleMarketSample("显卡", 100, 10000)
+			paid.FreeShipping = false
+			paid.ShippingCents = 1200
+			paid.ItemID = "item-paid"
+			// first 是第一次搜索写入的两条样本。
+			first := []ResaleMarketSample{paid, freeShipped}
+			// writtenFirst、firstErr 保存首次写入返回的新样本主键与失败原因。
+			writtenFirst, firstErr := target.store.ResaleMarket.ReplaceKeywordSamples(ctx, ownerID, "显卡", first)
+			if firstErr != nil || len(writtenFirst) != 2 {
+				t.Fatalf("首次写入: ids=%v err=%v", writtenFirst, firstErr)
+			}
+			// 主键必须按入参顺序与样本一一对应且互不相同：调用方靠返回顺序把搜索响应里的样本对齐到库内行。
+			if writtenFirst[0] <= 0 || writtenFirst[1] <= 0 || writtenFirst[0] == writtenFirst[1] {
+				t.Fatalf("自增主键必须返回互不相同的正值: ids=%v", writtenFirst)
+			}
+			// returnedIDErr 保存按返回主键读取单条样本的错误；三种方言的 RETURNING 与 LastInsertId 都必须给出可用主键。
+			if _, returnedIDErr := target.store.ResaleMarket.Get(ctx, ownerID, writtenFirst[0]); returnedIDErr != nil {
+				t.Fatalf("按返回主键读取第 1 条: %v", returnedIDErr)
+			}
+
+			// listed、listErr 保存按采样时间倒序的样本列表与失败原因。
+			listed, listErr := target.store.ResaleMarket.ListByKeyword(ctx, ownerID, "显卡", 0)
+			if listErr != nil || len(listed) != 2 || listed[0].ItemID != "item-free" || listed[1].ItemID != "item-paid" {
+				t.Fatalf("样本列表次序异常: %+v err=%v", listed, listErr)
+			}
+			// index、want 是当前按倒序核对的下标与期望样本。
+			for index, want := range []ResaleMarketSample{freeShipped, paid} {
+				// got、getErr 保存按主键读回的样本与失败原因；主键只能从库里取。
+				got, getErr := target.store.ResaleMarket.Get(ctx, ownerID, listed[index].ID)
+				if getErr != nil {
+					t.Fatalf("Get 第 %d 条: %v", index, getErr)
+				}
+				// expected 是写入值补上主键与归属后的期望结果。
+				expected := want
+				expected.ID = listed[index].ID
+				expected.UserID = ownerID
+				expected.Keyword = "显卡"
+				if *got != expected {
+					t.Fatalf("第 %d 条样本读回不符（包邮布尔列必须逐值往返）:\n got=%+v\nwant=%+v", index, *got, expected)
+				}
+				if got.FreeShipping != want.FreeShipping {
+					t.Fatalf("第 %d 条包邮标记往返错误: got=%v want=%v", index, got.FreeShipping, want.FreeShipping)
+				}
+			}
+			// missing、missingErr 保存不存在主键的读取结果与失败原因。
+			if missing, missingErr := target.store.ResaleMarket.Get(ctx, ownerID, 404); !errors.Is(missingErr, ErrNotFound) || missing != nil {
+				t.Fatalf("不存在主键必须返回 ErrNotFound: got=%+v err=%v", missing, missingErr)
+			}
+			// foreign、foreignErr 保存跨用户读取结果与失败原因；必须与不存在完全同形。
+			if foreign, foreignErr := target.store.ResaleMarket.Get(ctx, otherID, listed[0].ID); !errors.Is(foreignErr, ErrNotFound) || foreign != nil {
+				t.Fatalf("跨用户读取必须返回 ErrNotFound: got=%+v err=%v", foreign, foreignErr)
+			}
+
+			// stats、statsErr 保存按关键词聚合的行情统计与失败原因；包邮占比必须与样本一致。
+			stats, statsErr := target.store.ResaleMarket.StatsByKeyword(ctx, ownerID, "显卡")
+			if statsErr != nil || stats.SampleCount != 2 || stats.MedianPriceCents != 15000 ||
+				stats.MinPriceCents != 10000 || stats.MaxPriceCents != 20000 || stats.FreeShippingRateBps != 5000 {
+				t.Fatalf("行情统计异常（包邮占比依赖布尔列聚合）: %+v err=%v", stats, statsErr)
+			}
+			// categories、categoriesErr 保存去重类目列表与失败原因。
+			categories, categoriesErr := target.store.ResaleMarket.ListCategories(ctx, ownerID)
+			if categoriesErr != nil || len(categories) != 1 || categories[0] != "数码" {
+				t.Fatalf("类目列表异常: %v err=%v", categories, categoriesErr)
+			}
+
+			// cleared、clearedErr 保存清空该关键词后返回的主键列表与失败原因。
+			cleared, clearedErr := target.store.ResaleMarket.ReplaceKeywordSamples(ctx, ownerID, "显卡", nil)
+			if clearedErr != nil || len(cleared) != 0 {
+				t.Fatalf("清空该关键词样本: ids=%v err=%v", cleared, clearedErr)
+			}
+			// afterClear、afterClearErr 保存清空后的列表与失败原因。
+			afterClear, afterClearErr := target.store.ResaleMarket.ListByKeyword(ctx, ownerID, "显卡", 0)
+			if afterClearErr != nil || len(afterClear) != 0 {
+				t.Fatalf("清空后列表必须为空: %+v err=%v", afterClear, afterClearErr)
+			}
+		})
+	}
+}
+
+// TestMultiDB_ResaleCandidates 在可用方言上验证选品池候选（迁移 00067）的自增主键、
+// 长文本原样往返、筛选结论更新与跨用户隔离。
+// 候选原文可能包含中文、标点与卖家公开标识，三方言的字符集与排序规则不同，必须逐字段核对。
+// MySQL/PostgreSQL 目标由环境变量提供；未提供时只跑 SQLite，不能据此宣称外部方言实测通过。
+func TestMultiDB_ResaleCandidates(t *testing.T) {
+	// target 是当前方言的隔离测试目标。
+	for _, target := range allTestTargets(t) {
+		// target 保存当前子测试闭包独占的目标副本。
+		target := target
+		t.Run(target.name, func(t *testing.T) {
+			defer target.cleanup()
+			// ctx 是测试上下文。
+			ctx := context.Background()
+			// ownerID、otherID 是两条互不相干的归属用户。
+			ownerID, otherID := seedTargetUser(t, target.store, "candidate-owner"), seedTargetUser(t, target.store, "candidate-other")
+
+			// older 是创建时间较早、尚未筛选的候选。
+			older := sampleResaleCandidate(ownerID, 100, `{"category":"耳机","brand":"索尼"}`)
+			// newer 是创建时间较晚、已给出筛选结论的候选。
+			newer := sampleResaleCandidate(ownerID, 200, `{"category":"耳机","brand":"索尼","ask_price":"300"}`)
+			newer.Decision = "buy"
+			// ids 按写入顺序保存两条候选主键。
+			ids := make([]int64, 0, 2)
+			// record 是当前遍历的待写入候选。
+			for _, record := range []ResaleCandidate{older, newer} {
+				// id、createErr 保存当前候选主键与写入失败原因。
+				id, createErr := target.store.ResaleCandidates.Create(ctx, record)
+				if createErr != nil || id <= 0 {
+					t.Fatalf("写入候选: id=%d err=%v", id, createErr)
+				}
+				ids = append(ids, id)
+			}
+			if ids[0] >= ids[1] {
+				t.Fatalf("自增主键必须随写入顺序递增: %v", ids)
+			}
+
+			// index、record 是当前按写入顺序核对的下标与原始值。
+			for index, record := range []ResaleCandidate{older, newer} {
+				// want 是补上主键后的写入值。
+				want := record
+				want.ID = ids[index]
+				// got、getErr 保存按主键读回的候选与失败原因；原文与解析 JSON 必须逐字往返。
+				got, getErr := target.store.ResaleCandidates.Get(ctx, ownerID, ids[index])
+				if getErr != nil || *got != want {
+					t.Fatalf("读回候选不符:\n got=%+v\nwant=%+v err=%v", got, want, getErr)
+				}
+			}
+			// list、listErr 保存按创建时间倒序的候选列表与失败原因。
+			list, listErr := target.store.ResaleCandidates.List(ctx, ownerID)
+			if listErr != nil || len(list) != 2 || list[0].ID != ids[1] || list[1].ID != ids[0] {
+				t.Fatalf("候选列表次序异常: %+v err=%v", list, listErr)
+			}
+
+			// decided 是把较早候选改判为放弃的更新内容。
+			decided := older
+			decided.ID = ids[0]
+			decided.Decision = "pass"
+			decided.UpdatedAtUnix = 300
+			// updateErr 保存更新筛选结论的失败原因。
+			if updateErr := target.store.ResaleCandidates.Update(ctx, decided); updateErr != nil {
+				t.Fatalf("更新筛选结论: %v", updateErr)
+			}
+			// afterUpdate、afterUpdateErr 保存更新后读回结果与失败原因；创建时间必须保持不变。
+			afterUpdate, afterUpdateErr := target.store.ResaleCandidates.Get(ctx, ownerID, ids[0])
+			if afterUpdateErr != nil || afterUpdate.Decision != "pass" || afterUpdate.CreatedAtUnix != older.CreatedAtUnix {
+				t.Fatalf("更新后读回异常: got=%+v err=%v", afterUpdate, afterUpdateErr)
+			}
+			// foreign、foreignErr 保存跨用户读取结果与失败原因。
+			if foreign, foreignErr := target.store.ResaleCandidates.Get(ctx, otherID, ids[0]); !errors.Is(foreignErr, ErrNotFound) || foreign != nil {
+				t.Fatalf("跨用户读取必须返回 ErrNotFound: got=%+v err=%v", foreign, foreignErr)
+			}
+			// foreignList、foreignListErr 保存另一用户的候选列表与失败原因。
+			if foreignList, foreignListErr := target.store.ResaleCandidates.List(ctx, otherID); foreignListErr != nil || len(foreignList) != 0 {
+				t.Fatalf("另一用户候选列表必须为空: %+v err=%v", foreignList, foreignListErr)
+			}
+
+			// deleteErr 保存删除候选的失败原因。
+			if deleteErr := target.store.ResaleCandidates.Delete(ctx, ownerID, ids[1]); deleteErr != nil {
+				t.Fatalf("删除候选: %v", deleteErr)
+			}
+			// _, goneErr 保存删除后的读取失败原因；必须命中 ErrNotFound。
+			if _, goneErr := target.store.ResaleCandidates.Get(ctx, ownerID, ids[1]); !errors.Is(goneErr, ErrNotFound) {
+				t.Fatalf("删除后必须不可读: %v", goneErr)
+			}
+		})
+	}
+}
+
+// TestMultiDB_ResaleInspectionAndDraft 在可用方言上验证验货记录与上架草稿（迁移 00068）的
+// 追加式写入、拆封布尔列往返、写稿降级原因往返与跨用户隔离。
+// 拆封列三方言都是整数 0/1（boolToInt），与 00066 的原生 BOOLEAN 口径刻意不同，
+// 这里必须确认两种布尔写法在同一批测试里都不出错。
+// MySQL/PostgreSQL 目标由环境变量提供；未提供时只跑 SQLite，不能据此宣称外部方言实测通过。
+func TestMultiDB_ResaleInspectionAndDraft(t *testing.T) {
+	// target 是当前方言的隔离测试目标。
+	for _, target := range allTestTargets(t) {
+		// target 保存当前子测试闭包独占的目标副本。
+		target := target
+		t.Run(target.name, func(t *testing.T) {
+			defer target.cleanup()
+			// ctx 是测试上下文。
+			ctx := context.Background()
+			// ownerID、otherID 是两条互不相干的归属用户。
+			ownerID, otherID := seedTargetUser(t, target.store, "inspect-owner"), seedTargetUser(t, target.store, "inspect-other")
+			// purchaseID、purchaseErr 保存归属用户采购单的主键与写入失败原因；验货与草稿都以外键指向它。
+			purchaseID, purchaseErr := target.store.ResalePurchases.Create(ctx, sampleResalePurchase(ownerID))
+			if purchaseErr != nil || purchaseID <= 0 {
+				t.Fatalf("写入采购单: id=%d err=%v", purchaseID, purchaseErr)
+			}
+
+			// unboxed 是已拆封的第一次验货；sealed 是原封未拆的第二次验货，用于验证追加式写入与最新一条读取。
+			unboxed := sampleResaleInspection(ownerID, purchaseID, "fail", 100)
+			unboxed.Unboxed = true
+			// sealed 是第二次验货，结论为通过且未拆封。
+			sealed := sampleResaleInspection(ownerID, purchaseID, "pass", 200)
+			sealed.Unboxed = false
+			// inspectionIDs 按写入顺序保存两条验货记录主键。
+			inspectionIDs := make([]int64, 0, 2)
+			// record 是当前遍历的待写入验货记录。
+			for _, record := range []ResaleInspection{unboxed, sealed} {
+				// id、createErr 保存当前验货记录主键与写入失败原因。
+				id, createErr := target.store.ResaleInspections.Create(ctx, record)
+				if createErr != nil || id <= 0 {
+					t.Fatalf("写入验货记录: id=%d err=%v", id, createErr)
+				}
+				inspectionIDs = append(inspectionIDs, id)
+			}
+			// inspections、inspectionsErr 保存按主键升序的验货记录与失败原因。
+			inspections, inspectionsErr := target.store.ResaleInspections.List(ctx, ownerID, purchaseID)
+			if inspectionsErr != nil || len(inspections) != 2 {
+				t.Fatalf("验货记录列表异常: %+v err=%v", inspections, inspectionsErr)
+			}
+			// index、record 是当前按写入顺序核对的下标与原始值。
+			for index, record := range []ResaleInspection{unboxed, sealed} {
+				// want 是补上主键后的写入值。
+				want := record
+				want.ID = inspectionIDs[index]
+				if inspections[index] != want {
+					t.Fatalf("第 %d 条验货记录读回不符（拆封布尔列必须逐值往返）:\n got=%+v\nwant=%+v", index, inspections[index], want)
+				}
+			}
+			// latest、latestErr 保存最新一条验货记录与失败原因；必须是第二次写入的那条。
+			latest, latestErr := target.store.ResaleInspections.Latest(ctx, ownerID, purchaseID)
+			if latestErr != nil || latest.ID != inspectionIDs[1] || latest.Result != "pass" || latest.Unboxed {
+				t.Fatalf("最新验货记录异常: got=%+v err=%v", latest, latestErr)
+			}
+
+			// degraded 是带写稿降级原因的草稿；原因含中文与标点，必须逐字往返。
+			degraded := sampleResaleDraft(ownerID, purchaseID, 300)
+			degraded.WriteDegradedReason = "AI 未配置：标题与描述来自调用方兜底，不是 AI 生成。"
+			// draftID、draftErr 保存草稿主键与写入失败原因。
+			draftID, draftErr := target.store.ResaleDrafts.Create(ctx, degraded)
+			if draftErr != nil || draftID <= 0 {
+				t.Fatalf("写入草稿: id=%d err=%v", draftID, draftErr)
+			}
+			// gotDraft、gotDraftErr 保存读回的草稿与失败原因。
+			gotDraft, gotDraftErr := target.store.ResaleDrafts.Get(ctx, ownerID, draftID)
+			if gotDraftErr != nil {
+				t.Fatalf("Get 草稿: %v", gotDraftErr)
+			}
+			// wantDraft 是补上主键后的写入值。
+			wantDraft := degraded
+			wantDraft.ID = draftID
+			if *gotDraft != wantDraft {
+				t.Fatalf("草稿读回不符（降级原因必须逐字往返）:\n got=%+v\nwant=%+v", *gotDraft, wantDraft)
+			}
+
+			// published 是把草稿标记为已上架并清空降级原因的更新内容。
+			published := *gotDraft
+			published.Status = "published"
+			published.PublishedItemID = "item-9"
+			published.PublishedItemURL = "https://example.test/item/9"
+			published.WriteDegradedReason = ""
+			published.UpdatedAtUnix = 400
+			// updateErr 保存更新草稿的失败原因。
+			if updateErr := target.store.ResaleDrafts.Update(ctx, published); updateErr != nil {
+				t.Fatalf("更新草稿: %v", updateErr)
+			}
+			// afterUpdate、afterUpdateErr 保存更新后读回结果与失败原因。
+			afterUpdate, afterUpdateErr := target.store.ResaleDrafts.Get(ctx, ownerID, draftID)
+			if afterUpdateErr != nil || *afterUpdate != published {
+				t.Fatalf("更新后草稿读回不符:\n got=%+v\nwant=%+v err=%v", afterUpdate, published, afterUpdateErr)
+			}
+			// foreignDraft、foreignDraftErr 保存跨用户读取草稿的结果与失败原因。
+			if foreignDraft, foreignDraftErr := target.store.ResaleDrafts.Get(ctx, otherID, draftID); !errors.Is(foreignDraftErr, ErrNotFound) || foreignDraft != nil {
+				t.Fatalf("跨用户读取草稿必须返回 ErrNotFound: got=%+v err=%v", foreignDraft, foreignDraftErr)
+			}
+			// foreignInspections、foreignInspectionsErr 保存跨用户读取验货记录的结果与失败原因。
+			if foreignInspections, foreignErr := target.store.ResaleInspections.List(ctx, otherID, purchaseID); foreignErr != nil || len(foreignInspections) != 0 {
+				t.Fatalf("跨用户读取验货记录必须为空: %+v err=%v", foreignInspections, foreignErr)
+			}
+		})
+	}
+}
+
+// TestMultiDB_ResalePipelineColumns 在可用方言上验证第五批迁移（00070）新增的六列：
+// 采购单来源候选主键、草稿写稿降级原因、四张筛选关键词表与两个金额护栏。
+// 四张关键词表在 MySQL 上是 TEXT NULL（MySQL 不允许 TEXT 带默认值），读路径必须靠 COALESCE 归一化为空串，
+// 否则整结构体相等比较会失败；只有真机跑过三方言才能确认这条归一化在每个驱动上都成立。
+// MySQL/PostgreSQL 目标由环境变量提供；未提供时只跑 SQLite，不能据此宣称外部方言实测通过。
+func TestMultiDB_ResalePipelineColumns(t *testing.T) {
+	// target 是当前方言的隔离测试目标。
+	for _, target := range allTestTargets(t) {
+		// target 保存当前子测试闭包独占的目标副本。
+		target := target
+		t.Run(target.name, func(t *testing.T) {
+			defer target.cleanup()
+			// ctx 是测试上下文。
+			ctx := context.Background()
+			// ownerID 是本次验证的归属用户。
+			ownerID := seedTargetUser(t, target.store, "pipeline-owner")
+
+			// fromCandidate 是带来源候选主键的采购单；主键故意指向不存在的候选，验证不建外键。
+			fromCandidate := sampleResalePurchase(ownerID)
+			fromCandidate.CandidateID = 4242
+			// purchaseID、purchaseErr 保存采购单主键与写入失败原因。
+			purchaseID, purchaseErr := target.store.ResalePurchases.Create(ctx, fromCandidate)
+			if purchaseErr != nil || purchaseID <= 0 {
+				t.Fatalf("写入采购单: id=%d err=%v", purchaseID, purchaseErr)
+			}
+			// gotPurchase、gotPurchaseErr 保存读回的采购单与失败原因。
+			gotPurchase, gotPurchaseErr := target.store.ResalePurchases.Get(ctx, ownerID, purchaseID)
+			if gotPurchaseErr != nil {
+				t.Fatalf("Get 采购单: %v", gotPurchaseErr)
+			}
+			// wantPurchase 是补上主键后的写入值。
+			wantPurchase := fromCandidate
+			wantPurchase.ID = purchaseID
+			if *gotPurchase != wantPurchase || gotPurchase.CandidateID != 4242 {
+				t.Fatalf("来源候选主键读回不符:\n got=%+v\nwant=%+v", *gotPurchase, wantPurchase)
+			}
+			// manual 是手工采购单；来源候选为 0 且必须能落库（该列刻意不加外键）。
+			manual := sampleResalePurchase(ownerID)
+			manual.Title = "手工采购单"
+			// manualID、manualErr 保存手工采购单主键与写入失败原因。
+			manualID, manualErr := target.store.ResalePurchases.Create(ctx, manual)
+			if manualErr != nil || manualID <= 0 {
+				t.Fatalf("手工采购单必须能落库: id=%d err=%v", manualID, manualErr)
+			}
+			// gotManual、gotManualErr 保存手工采购单读回结果与失败原因。
+			gotManual, gotManualErr := target.store.ResalePurchases.Get(ctx, ownerID, manualID)
+			if gotManualErr != nil || gotManual.CandidateID != 0 {
+				t.Fatalf("手工采购单来源候选必须为 0: got=%+v err=%v", gotManual, gotManualErr)
+			}
+
+			// full 是四张关键词表与两个金额护栏全部非零的成本参数。
+			full := ResaleCostSettings{
+				UserID: ownerID, PlatformFeeBps: 500, ReturnLossBps: 300,
+				DefaultSellShippingCents: 800, DefaultTargetProfitCents: 2000, PressureDays: 30,
+				AllowedCategoriesJSON:   `["数码","耳机"]`,
+				BannedBrandKeywordsJSON: `["高仿","翻新"]`,
+				RequireQualifiedJSON:    `["国行","在保"]`,
+				VirtualKeywordsJSON:     `["卡密","点卡"]`,
+				MaxBuyPriceCents:        50000,
+				MinProfitCents:          3000,
+				UpdatedAtUnix:           1700000000,
+			}
+			// upsertErr 保存首次写入成本参数的失败原因。
+			if upsertErr := target.store.ResaleCosts.Upsert(ctx, full); upsertErr != nil {
+				t.Fatalf("首次 Upsert: %v", upsertErr)
+			}
+			// gotCost、gotCostErr 保存读回结果与失败原因。
+			gotCost, gotCostErr := target.store.ResaleCosts.Get(ctx, ownerID)
+			if gotCostErr != nil || *gotCost != full {
+				t.Fatalf("筛选规则读回不符（MySQL TEXT NULL 必须归一化为空串）:\n got=%+v\nwant=%+v err=%v", gotCost, full, gotCostErr)
+			}
+			// empty 是把四张表与两个金额护栏全部清零的参数。
+			empty := ResaleCostSettings{UserID: ownerID, UpdatedAtUnix: 1700000900}
+			// upsertErr 保存覆盖写入的失败原因。
+			if upsertErr := target.store.ResaleCosts.Upsert(ctx, empty); upsertErr != nil {
+				t.Fatalf("覆盖 Upsert: %v", upsertErr)
+			}
+			// afterEmpty、afterEmptyErr 保存清零后读回结果与失败原因。
+			afterEmpty, afterEmptyErr := target.store.ResaleCosts.Get(ctx, ownerID)
+			if afterEmptyErr != nil || *afterEmpty != empty {
+				t.Fatalf("清零后读回不符:\n got=%+v\nwant=%+v err=%v", afterEmpty, empty, afterEmptyErr)
+			}
+
+			// degraded 是带写稿降级原因的草稿。
+			degraded := sampleResaleDraft(ownerID, purchaseID, 300)
+			degraded.WriteDegradedReason = "AI 写稿失败：上游返回超时"
+			// draftID、draftErr 保存草稿主键与写入失败原因。
+			draftID, draftErr := target.store.ResaleDrafts.Create(ctx, degraded)
+			if draftErr != nil || draftID <= 0 {
+				t.Fatalf("写入草稿: id=%d err=%v", draftID, draftErr)
+			}
+			// gotDraft、gotDraftErr 保存读回的草稿与失败原因。
+			gotDraft, gotDraftErr := target.store.ResaleDrafts.Get(ctx, ownerID, draftID)
+			if gotDraftErr != nil {
+				t.Fatalf("Get 草稿: %v", gotDraftErr)
+			}
+			// wantDraft 是补上主键后的写入值。
+			wantDraft := degraded
+			wantDraft.ID = draftID
+			if *gotDraft != wantDraft {
+				t.Fatalf("降级原因读回不符:\n got=%+v\nwant=%+v", *gotDraft, wantDraft)
+			}
+
+			// plainDraft 是不带降级原因的草稿；MySQL 的 VARCHAR(1024) 默认值必须让未写入时读回空串。
+			plainDraft := sampleResaleDraft(ownerID, purchaseID, 400)
+			// plainID、plainErr 保存无降级原因草稿主键与写入失败原因。
+			plainID, plainErr := target.store.ResaleDrafts.Create(ctx, plainDraft)
+			if plainErr != nil || plainID <= 0 {
+				t.Fatalf("写入无降级原因草稿: id=%d err=%v", plainID, plainErr)
+			}
+			// gotPlain、gotPlainErr 保存无降级原因草稿读回结果与失败原因。
+			gotPlain, gotPlainErr := target.store.ResaleDrafts.Get(ctx, ownerID, plainID)
+			if gotPlainErr != nil || gotPlain.WriteDegradedReason != "" {
+				t.Fatalf("未降级草稿必须读回空串: got=%+v err=%v", gotPlain, gotPlainErr)
+			}
+		})
+	}
+}

@@ -88,7 +88,37 @@ export const settingsToDraft = (settings: ResaleCostSettings | null): ResaleCost
   defaultSellShipping: settings.defaultSellShipping,
   defaultTargetProfit: settings.defaultTargetProfit,
   pressureDays: settings.pressureDays,
+  // 四张关键词表必须复制成新数组：草稿在页面里会被就地编辑，不能让编辑污染服务端快照或被后续渲染共享引用。
+  allowedCategories: [...settings.allowedCategories],
+  bannedBrandKeywords: [...settings.bannedBrandKeywords],
+  requireQualified: [...settings.requireQualified],
+  virtualKeywords: [...settings.virtualKeywords],
+  // 服务端把「不限制」持久化为 0 分并回传 "0.00"；草稿侧统一回落到空串，与零值草稿和「沿用默认」展示口径一致，避免用户看到无法再清空的 0.00。
+  maxBuyPrice: settings.maxBuyPrice.trim() === '0.00' ? '' : settings.maxBuyPrice,
+  minProfit: settings.minProfit.trim() === '0.00' ? '' : settings.minProfit,
 });
+
+/**
+ * parseCostKeywordList 把用户输入的分隔文本拆成关键词数组；逗号（含中文逗号）与换行都是分隔符，空项剔除且保序去重。
+ * 去重必须保序：四张表会被服务端按顺序逐条比对，重复项只会让同一条规则被重复命中而没有额外作用。
+ */
+export const parseCostKeywordList = (text: string): string[] => {
+  // seen 保存已经出现过的关键词，用于保序去重。
+  const seen = new Set<string>();
+  // keywords 保存最终保留的关键词顺序。
+  const keywords: string[] = [];
+  for (const part /* part 是按分隔符拆出的单个候选关键词。 */ of text.split(/[\n,，]/)) {
+    // keyword 是去除首尾空白后的候选关键词；纯空白项直接跳过。
+    const keyword = part.trim();
+    if (!keyword || seen.has(keyword)) continue;
+    seen.add(keyword);
+    keywords.push(keyword);
+  }
+  return keywords;
+};
+
+/** formatCostKeywordList 把关键词数组还原为输入框文本；逐行一条便于用户核对与增删。 */
+export const formatCostKeywordList = (keywords: readonly string[]): string => keywords.join('\n');
 
 /** formatMarketPrice 把行情样本在售价转换为展示文本；"0.00" 表示平台未给价，不得展示成免费。 */
 export const formatMarketPrice = (price: string): string => (price.trim() === '' || price.trim() === '0.00' ? '平台未给价' : formatYuan(price));

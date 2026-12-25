@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"testing"
 
@@ -110,7 +111,7 @@ func TestResaleMarketMigrationUpDown(t *testing.T) {
 }
 
 // TestResaleMarketReplaceKeywordSamplesReplacesWholeBatch 验证同一关键词的整批替换语义：
-// 旧样本被本次搜索结果整体取代，并按采样时间倒序返回新样本。
+// 旧样本被本次搜索结果整体取代，替换返回按入参顺序排列的新样本主键，并按采样时间倒序读回新样本。
 func TestResaleMarketReplaceKeywordSamplesReplacesWholeBatch(t *testing.T) {
 	// s、cleanup 是临时库与清理函数。
 	s, cleanup := newTestDB(t)
@@ -126,10 +127,10 @@ func TestResaleMarketReplaceKeywordSamplesReplacesWholeBatch(t *testing.T) {
 		sampleResaleMarketSample("显示器", 200, 12000),
 		sampleResaleMarketSample("显示器", 300, 14000),
 	}
-	// writtenFirst、firstErr 保存首次写入条数与失败原因。
+	// writtenFirst、firstErr 保存首次写入返回的新样本主键与失败原因。
 	writtenFirst, firstErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "显示器", first)
-	if firstErr != nil || writtenFirst != 3 {
-		t.Fatalf("首次写入: written=%d err=%v", writtenFirst, firstErr)
+	if firstErr != nil || len(writtenFirst) != 3 {
+		t.Fatalf("首次写入: ids=%v err=%v", writtenFirst, firstErr)
 	}
 
 	// second 是第二次搜索的两条样本，采样时间比首次更晚；写入顺序故意与采样时间相反。
@@ -137,10 +138,10 @@ func TestResaleMarketReplaceKeywordSamplesReplacesWholeBatch(t *testing.T) {
 		sampleResaleMarketSample("显示器", 500, 20000),
 		sampleResaleMarketSample("显示器", 400, 18000),
 	}
-	// writtenSecond、secondErr 保存替换写入条数与失败原因。
+	// writtenSecond、secondErr 保存替换写入返回的新样本主键与失败原因。
 	writtenSecond, secondErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "显示器", second)
-	if secondErr != nil || writtenSecond != 2 {
-		t.Fatalf("替换写入: written=%d err=%v", writtenSecond, secondErr)
+	if secondErr != nil || len(writtenSecond) != 2 {
+		t.Fatalf("替换写入: ids=%v err=%v", writtenSecond, secondErr)
 	}
 
 	// list、listErr 保存替换后按采样时间倒序的样本列表与失败原因。
@@ -171,7 +172,109 @@ func TestResaleMarketReplaceKeywordSamplesReplacesWholeBatch(t *testing.T) {
 	}
 }
 
-// TestResaleMarketReplaceKeywordSamplesClearsOnEmptyResult 验证本次搜索没有结果时清空该关键词的历史样本并返回 0。
+// TestResaleMarketGetReadsSingleSample 验证按主键读取单条样本的逐字段往返。
+// 「样本 → 选品池」闭环必须按主键定位用户在前端点选的那一条：搜索响应里的样本还没有主键，
+// ListByKeyword 又只能按关键词整批拉取，两者都无法替代本方法。
+func TestResaleMarketGetReadsSingleSample(t *testing.T) {
+	// s、cleanup 是临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// userID 是样本归属用户。
+	userID := seedResaleUser(t, s, "market-get")
+
+	// want 是本次写入的样本；包邮标记故意为真以覆盖布尔列往返。
+	want := sampleResaleMarketSample("耳机", 300, 19900)
+	want.FreeShipping = true
+	want.ShippingCents = 0
+	// written、writeErr 保存写入返回的新样本主键与失败原因。
+	written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "耳机", []ResaleMarketSample{want})
+	if writeErr != nil || len(written) != 1 {
+		t.Fatalf("写入样本: ids=%v err=%v", written, writeErr)
+	}
+	// listed、listErr 保存按关键词读回的样本列表与失败原因；主键只能从库里取。
+	listed, listErr := s.ResaleMarket.ListByKeyword(ctx, userID, "耳机", 0)
+	if listErr != nil || len(listed) != 1 || listed[0].ID <= 0 {
+		t.Fatalf("落库样本必须带主键: %+v err=%v", listed, listErr)
+	}
+
+	// got、getErr 保存按主键读回的样本与失败原因。
+	got, getErr := s.ResaleMarket.Get(ctx, userID, listed[0].ID)
+	if getErr != nil {
+		t.Fatalf("Get: %v", getErr)
+	}
+	// expected 是写入值补上主键后的期望结果。
+	expected := want
+	expected.ID = listed[0].ID
+	expected.UserID = userID
+	expected.Keyword = "耳机"
+	if *got != expected {
+		t.Fatalf("读回值与写入值不一致:\n got=%+v\nwant=%+v", *got, expected)
+	}
+}
+
+// TestResaleMarketGetRejectsMissingAndForeignSample 验证按主键读取的隔离性：不存在与跨用户都返回 ErrNotFound。
+// 样本原文含卖家公开标识与详情链接，跨用户读取必须与不存在完全同形，不能泄露「该主键存在」这一事实。
+func TestResaleMarketGetRejectsMissingAndForeignSample(t *testing.T) {
+	// s、cleanup 是临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// ownerID、otherID 是两条互不相干的归属用户。
+	ownerID, otherID := seedResaleUser(t, s, "market-get-owner"), seedResaleUser(t, s, "market-get-other")
+	// written、writeErr 保存归属用户写入返回的新样本主键与失败原因。
+	written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, ownerID, "隔离关键词",
+		[]ResaleMarketSample{sampleResaleMarketSample("隔离关键词", 100, 10000)})
+	if writeErr != nil || len(written) != 1 {
+		t.Fatalf("写入样本: ids=%v err=%v", written, writeErr)
+	}
+	// listed、listErr 保存归属用户的样本列表与失败原因。
+	listed, listErr := s.ResaleMarket.ListByKeyword(ctx, ownerID, "隔离关键词", 0)
+	if listErr != nil || len(listed) != 1 {
+		t.Fatalf("读取样本列表: %+v err=%v", listed, listErr)
+	}
+
+	// missing、missingErr 保存不存在主键的读取结果与失败原因。
+	if missing, missingErr := s.ResaleMarket.Get(ctx, ownerID, 404); !errors.Is(missingErr, ErrNotFound) || missing != nil {
+		t.Fatalf("不存在主键必须返回 ErrNotFound: got=%+v err=%v", missing, missingErr)
+	}
+	// foreign、foreignErr 保存跨用户读取结果与失败原因；必须与不存在完全同形。
+	if foreign, foreignErr := s.ResaleMarket.Get(ctx, otherID, listed[0].ID); !errors.Is(foreignErr, ErrNotFound) || foreign != nil {
+		t.Fatalf("跨用户读取必须返回 ErrNotFound: got=%+v err=%v", foreign, foreignErr)
+	}
+}
+
+// TestResaleMarketGetPropagatesErrorAfterClose 验证数据库关闭后按主键读取原样返回错误，不静默成功。
+func TestResaleMarketGetPropagatesErrorAfterClose(t *testing.T) {
+	// s、cleanup 是临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// userID 是样本归属用户。
+	userID := seedResaleUser(t, s, "market-get-closed")
+	// written、writeErr 保存关闭前写入返回的新样本主键与失败原因。
+	written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "关闭关键词",
+		[]ResaleMarketSample{sampleResaleMarketSample("关闭关键词", 100, 10000)})
+	if writeErr != nil || len(written) != 1 {
+		t.Fatalf("写入样本: ids=%v err=%v", written, writeErr)
+	}
+	// listed、listErr 保存关闭前的样本列表与失败原因。
+	listed, listErr := s.ResaleMarket.ListByKeyword(ctx, userID, "关闭关键词", 0)
+	if listErr != nil || len(listed) != 1 {
+		t.Fatalf("读取样本列表: %+v err=%v", listed, listErr)
+	}
+	// 提前关闭数据库，使后续调用全部命中连接错误。
+	cleanup()
+
+	// got、getErr 保存关闭后的读取结果与失败原因；错误不能被误判成 ErrNotFound。
+	if got, getErr := s.ResaleMarket.Get(ctx, userID, listed[0].ID); getErr == nil || got != nil || errors.Is(getErr, ErrNotFound) {
+		t.Fatalf("关闭后 Get 应报错且不得伪装成未命中: got=%+v err=%v", got, getErr)
+	}
+}
+
+// TestResaleMarketReplaceKeywordSamplesClearsOnEmptyResult 验证本次搜索没有结果时清空该关键词的历史样本并返回空主键列表。
 func TestResaleMarketReplaceKeywordSamplesClearsOnEmptyResult(t *testing.T) {
 	// s、cleanup 是临时库与清理函数。
 	s, cleanup := newTestDB(t)
@@ -180,19 +283,19 @@ func TestResaleMarketReplaceKeywordSamplesClearsOnEmptyResult(t *testing.T) {
 	ctx := context.Background()
 	// userID 是样本归属用户。
 	userID := seedResaleUser(t, s, "market-empty")
-	// written、writeErr 保存首次写入条数与失败原因。
+	// written、writeErr 保存首次写入返回的新样本主键与失败原因。
 	written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "耳机", []ResaleMarketSample{
 		sampleResaleMarketSample("耳机", 100, 5000),
 		sampleResaleMarketSample("耳机", 200, 6000),
 	})
-	if writeErr != nil || written != 2 {
-		t.Fatalf("首次写入: written=%d err=%v", written, writeErr)
+	if writeErr != nil || len(written) != 2 {
+		t.Fatalf("首次写入: ids=%v err=%v", written, writeErr)
 	}
 
-	// cleared、clearErr 保存空结果替换的返回条数与失败原因。
+	// cleared、clearErr 保存空结果替换返回的主键列表与失败原因；清空不写入任何样本。
 	cleared, clearErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "耳机", nil)
-	if clearErr != nil || cleared != 0 {
-		t.Fatalf("空结果替换: written=%d err=%v", cleared, clearErr)
+	if clearErr != nil || len(cleared) != 0 {
+		t.Fatalf("空结果替换: ids=%v err=%v", cleared, clearErr)
 	}
 	// list、listErr 保存替换后的样本列表与失败原因。
 	list, listErr := s.ResaleMarket.ListByKeyword(ctx, userID, "耳机", 0)
@@ -211,24 +314,24 @@ func TestResaleMarketReplaceKeywordSamplesIsAtomic(t *testing.T) {
 	ctx := context.Background()
 	// userID 是样本归属用户。
 	userID := seedResaleUser(t, s, "market-atomic")
-	// seeded、seedErr 保存替换前旧样本的写入条数与失败原因。
+	// seeded、seedErr 保存替换前旧样本写入返回的主键与失败原因。
 	seeded, seedErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "显示器", []ResaleMarketSample{
 		sampleResaleMarketSample("显示器", 100, 10000),
 		sampleResaleMarketSample("显示器", 200, 12000),
 		sampleResaleMarketSample("显示器", 300, 14000),
 	})
-	if seedErr != nil || seeded != 3 {
-		t.Fatalf("写入旧样本: written=%d err=%v", seeded, seedErr)
+	if seedErr != nil || len(seeded) != 3 {
+		t.Fatalf("写入旧样本: ids=%v err=%v", seeded, seedErr)
 	}
 
 	// invalid 是在售价为负数的非法样本，写入时会触发金额 CHECK 约束。
 	invalid := sampleResaleMarketSample("显示器", 400, -1)
 	// batch 是「一条合法 + 一条非法」的替换批次，非法样本位于中途，用于证明失败前已写入的行会被回滚。
 	batch := []ResaleMarketSample{sampleResaleMarketSample("显示器", 500, 20000), invalid}
-	// written、replaceErr 保存替换写入条数与失败原因；失败时不得返回任何成功条数。
+	// written、replaceErr 保存替换返回的主键列表与失败原因；整体回滚时不得返回任何主键。
 	written, replaceErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "显示器", batch)
-	if replaceErr == nil || written != 0 {
-		t.Fatalf("含非法样本的替换应失败: written=%d err=%v", written, replaceErr)
+	if replaceErr == nil || written != nil {
+		t.Fatalf("含非法样本的替换应失败: ids=%v err=%v", written, replaceErr)
 	}
 
 	// list、listErr 保存失败后按关键词读取的样本与失败原因。
@@ -312,10 +415,10 @@ func TestResaleMarketStatsByKeyword(t *testing.T) {
 				sample.FreeShipping = slices.Contains(testCase.freeIndexes, index)
 				samples = append(samples, sample)
 			}
-			// written、writeErr 保存写入条数与失败原因。
+			// written、writeErr 保存写入返回的新样本主键与失败原因。
 			written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, testCase.keyword, samples)
-			if writeErr != nil || written != len(testCase.prices) {
-				t.Fatalf("写入样本: written=%d err=%v", written, writeErr)
+			if writeErr != nil || len(written) != len(testCase.prices) {
+				t.Fatalf("写入样本: ids=%v err=%v", written, writeErr)
 			}
 			// got、statsErr 保存统计结果与失败原因。
 			got, statsErr := s.ResaleMarket.StatsByKeyword(ctx, userID, testCase.keyword)
@@ -343,18 +446,18 @@ func TestResaleMarketStatsByCategory(t *testing.T) {
 	phones := []ResaleMarketSample{sampleResaleMarketSample("手机", 100, 10000), sampleResaleMarketSample("手机", 200, 30000)}
 	// phones[0] 标记为包邮，用于核对包邮占比。
 	phones[0].FreeShipping = true
-	// writtenPhones、phonesErr 保存手机类目样本的写入条数与失败原因。
+	// writtenPhones、phonesErr 保存手机类目样本写入返回的主键与失败原因。
 	writtenPhones, phonesErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "手机关键词", phones)
-	if phonesErr != nil || writtenPhones != 2 {
-		t.Fatalf("写入手机样本: written=%d err=%v", writtenPhones, phonesErr)
+	if phonesErr != nil || len(writtenPhones) != 2 {
+		t.Fatalf("写入手机样本: ids=%v err=%v", writtenPhones, phonesErr)
 	}
 	// tablets 是类目为「平板」的一条样本。
 	tablets := []ResaleMarketSample{sampleResaleMarketSample("平板关键词", 300, 90000)}
 	tablets[0].Category = "平板"
-	// writtenTablets、tabletsErr 保存平板类目样本的写入条数与失败原因。
+	// writtenTablets、tabletsErr 保存平板类目样本写入返回的主键与失败原因。
 	writtenTablets, tabletsErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "平板关键词", tablets)
-	if tabletsErr != nil || writtenTablets != 1 {
-		t.Fatalf("写入平板样本: written=%d err=%v", writtenTablets, tabletsErr)
+	if tabletsErr != nil || len(writtenTablets) != 1 {
+		t.Fatalf("写入平板样本: ids=%v err=%v", writtenTablets, tabletsErr)
 	}
 
 	// want 是手机类目的期望统计：两条样本的中位数为 20000，包邮占比 5000。
@@ -383,10 +486,10 @@ func TestResaleMarketStatsWithoutSamplesReturnZero(t *testing.T) {
 	ctx := context.Background()
 	// userID 是样本归属用户。
 	userID := seedResaleUser(t, s, "market-nostats")
-	// written、writeErr 保存一条样本的写入条数与失败原因，用于确认库中确实有数据。
+	// written、writeErr 保存一条样本写入返回的主键与失败原因，用于确认库中确实有数据。
 	written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "有样本", []ResaleMarketSample{sampleResaleMarketSample("有样本", 100, 10000)})
-	if writeErr != nil || written != 1 {
-		t.Fatalf("写入样本: written=%d err=%v", written, writeErr)
+	if writeErr != nil || len(written) != 1 {
+		t.Fatalf("写入样本: ids=%v err=%v", written, writeErr)
 	}
 
 	// keywordStats、keywordErr 保存未知关键词的统计结果与错误；应为零值且无错误。
@@ -413,18 +516,18 @@ func TestResaleMarketIsolatesUsers(t *testing.T) {
 
 	// ownerSamples 是归属用户写入的两条样本。
 	ownerSamples := []ResaleMarketSample{sampleResaleMarketSample("显卡", 100, 10000), sampleResaleMarketSample("显卡", 200, 20000)}
-	// ownerWritten、ownerErr 保存归属用户写入条数与失败原因。
+	// ownerWritten、ownerErr 保存归属用户写入返回的主键与失败原因。
 	ownerWritten, ownerErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, ownerID, "显卡", ownerSamples)
-	if ownerErr != nil || ownerWritten != 2 {
-		t.Fatalf("归属用户写入: written=%d err=%v", ownerWritten, ownerErr)
+	if ownerErr != nil || len(ownerWritten) != 2 {
+		t.Fatalf("归属用户写入: ids=%v err=%v", ownerWritten, ownerErr)
 	}
 	// foreign 是归属字段故意写成他人值的样本，仓储必须以入参的用户与关键词为准。
 	foreign := sampleResaleMarketSample("别人的关键词", 300, 99999)
 	foreign.UserID = ownerID
-	// otherWritten、otherErr 保存另一用户写入条数与失败原因。
+	// otherWritten、otherErr 保存另一用户写入返回的主键与失败原因。
 	otherWritten, otherErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, otherID, "显卡", []ResaleMarketSample{foreign})
-	if otherErr != nil || otherWritten != 1 {
-		t.Fatalf("另一用户写入: written=%d err=%v", otherWritten, otherErr)
+	if otherErr != nil || len(otherWritten) != 1 {
+		t.Fatalf("另一用户写入: ids=%v err=%v", otherWritten, otherErr)
 	}
 
 	// ownerList、ownerListErr 保存归属用户的样本列表与失败原因；另一用户的替换不得删掉它。
@@ -487,10 +590,10 @@ func TestResaleMarketListCategoriesDedupesAndSorts(t *testing.T) {
 	for index := range samples {
 		samples[index].Category = categories[index]
 	}
-	// written、writeErr 保存写入条数与失败原因。
+	// written、writeErr 保存写入返回的新样本主键与失败原因。
 	written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "混合关键词", samples)
-	if writeErr != nil || written != len(samples) {
-		t.Fatalf("写入样本: written=%d err=%v", written, writeErr)
+	if writeErr != nil || len(written) != len(samples) {
+		t.Fatalf("写入样本: ids=%v err=%v", written, writeErr)
 	}
 
 	// got、gotErr 保存类目列表与失败原因；期望按字节序升序且不含空类目。
@@ -523,10 +626,10 @@ func TestResaleMarketListByKeywordAppliesLimitBounds(t *testing.T) {
 	for index := 0; index < total; index++ {
 		samples = append(samples, sampleResaleMarketSample("批量关键词", int64(index+1), int64(1000+index)))
 	}
-	// written、writeErr 保存写入条数与失败原因。
+	// written、writeErr 保存写入返回的新样本主键与失败原因。
 	written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "批量关键词", samples)
-	if writeErr != nil || written != total {
-		t.Fatalf("写入批量样本: written=%d err=%v", written, writeErr)
+	if writeErr != nil || len(written) != total {
+		t.Fatalf("写入批量样本: ids=%v err=%v", written, writeErr)
 	}
 
 	// cases 是「名称、请求条数、期望返回条数」组合。
@@ -572,15 +675,15 @@ func TestResaleMarketForeignKeyAndCascade(t *testing.T) {
 	ctx := context.Background()
 	// userID 是样本归属用户。
 	userID := seedResaleUser(t, s, "market-fk")
-	// written、writeErr 保存指向不存在用户的写入条数与失败原因；外键必须拒绝。
+	// written、writeErr 保存指向不存在用户时返回的主键列表与失败原因；外键必须拒绝且不得返回任何主键。
 	written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, 999999, "外键关键词", []ResaleMarketSample{sampleResaleMarketSample("外键关键词", 100, 10000)})
-	if writeErr == nil || written != 0 {
-		t.Fatalf("外键应拒绝不存在的用户: written=%d err=%v", written, writeErr)
+	if writeErr == nil || written != nil {
+		t.Fatalf("外键应拒绝不存在的用户: ids=%v err=%v", written, writeErr)
 	}
-	// seeded、seedErr 保存合法用户的写入条数与失败原因。
+	// seeded、seedErr 保存合法用户写入返回的主键与失败原因。
 	seeded, seedErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "外键关键词", []ResaleMarketSample{sampleResaleMarketSample("外键关键词", 100, 10000)})
-	if seedErr != nil || seeded != 1 {
-		t.Fatalf("写入合法样本: written=%d err=%v", seeded, seedErr)
+	if seedErr != nil || len(seeded) != 1 {
+		t.Fatalf("写入合法样本: ids=%v err=%v", seeded, seedErr)
 	}
 
 	// deleteErr 保存直接删除用户行的数据库错误，用于触发外键级联。
@@ -606,17 +709,17 @@ func TestResaleMarketPropagatesErrorsAfterClose(t *testing.T) {
 	ctx := context.Background()
 	// userID 是样本归属用户。
 	userID := seedResaleUser(t, s, "market-closed")
-	// written、writeErr 保存关闭前写入条数与失败原因。
+	// written、writeErr 保存关闭前写入返回的新样本主键与失败原因。
 	written, writeErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "关闭关键词", []ResaleMarketSample{sampleResaleMarketSample("关闭关键词", 100, 10000)})
-	if writeErr != nil || written != 1 {
-		t.Fatalf("写入样本: written=%d err=%v", written, writeErr)
+	if writeErr != nil || len(written) != 1 {
+		t.Fatalf("写入样本: ids=%v err=%v", written, writeErr)
 	}
 	// 提前关闭数据库，使后续调用全部命中连接错误。
 	cleanup()
 
-	// replaced、replaceErr 保存关闭后替换写入的条数与错误。
-	if replaced, replaceErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "关闭关键词", []ResaleMarketSample{sampleResaleMarketSample("关闭关键词", 200, 20000)}); replaceErr == nil || replaced != 0 {
-		t.Fatalf("关闭后替换应报错: written=%d err=%v", replaced, replaceErr)
+	// replaced、replaceErr 保存关闭后替换返回的主键列表与错误；连接失败时不得返回任何主键。
+	if replaced, replaceErr := s.ResaleMarket.ReplaceKeywordSamples(ctx, userID, "关闭关键词", []ResaleMarketSample{sampleResaleMarketSample("关闭关键词", 200, 20000)}); replaceErr == nil || replaced != nil {
+		t.Fatalf("关闭后替换应报错: ids=%v err=%v", replaced, replaceErr)
 	}
 	// list、listErr 保存关闭后的列表结果与失败原因。
 	if list, listErr := s.ResaleMarket.ListByKeyword(ctx, userID, "关闭关键词", 0); listErr == nil || list != nil {

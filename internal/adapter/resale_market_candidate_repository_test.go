@@ -59,9 +59,9 @@ func TestResaleMarketRepositoryRejectsUninitializedStore(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			// repository 是当前待测仓储。
 			repository := testCase.repository
-			// written、replaceErr 保存整批替换结果与失败原因。
-			if written, replaceErr := repository.ReplaceKeywordSamples(ctx, 1, "显示器", nil); replaceErr == nil || written != 0 {
-				t.Fatalf("ReplaceKeywordSamples 应拒绝，got %d err=%v", written, replaceErr)
+			// written、replaceErr 保存整批替换返回的主键列表与失败原因；未装配时必须拒绝且不得返回任何主键。
+			if written, replaceErr := repository.ReplaceKeywordSamples(ctx, 1, "显示器", nil); replaceErr == nil || written != nil {
+				t.Fatalf("ReplaceKeywordSamples 应拒绝，got %v err=%v", written, replaceErr)
 			}
 			// samples、listErr 保存列表结果与失败原因。
 			if samples, listErr := repository.ListByKeyword(ctx, 1, "显示器", 0); listErr == nil || samples != nil {
@@ -78,6 +78,10 @@ func TestResaleMarketRepositoryRejectsUninitializedStore(t *testing.T) {
 			// categoryStats、categoryStatsErr 保存类目统计与失败原因。
 			if categoryStats, categoryStatsErr := repository.StatsByCategory(ctx, 1, "数码"); categoryStatsErr == nil || categoryStats.SampleCount != 0 {
 				t.Fatalf("StatsByCategory 应拒绝，got %+v err=%v", categoryStats, categoryStatsErr)
+			}
+			// sample、getErr 保存单条读取结果与失败原因；未装配时必须拒绝且不得返回半构造样本。
+			if sample, getErr := repository.Get(ctx, 1, 1); getErr == nil || sample.ID != 0 {
+				t.Fatalf("Get 应拒绝，got %+v err=%v", sample, getErr)
 			}
 		})
 	}
@@ -108,10 +112,14 @@ func TestResaleMarketRepositoryRoundTripAndReplace(t *testing.T) {
 			return second
 		}(),
 	}
-	// written、replaceErr 保存首批写入条数与失败原因。
+	// written、replaceErr 保存首批写入返回的新样本主键与失败原因。
 	written, replaceErr := repository.ReplaceKeywordSamples(ctx, userID, "显示器", input)
-	if replaceErr != nil || written != 2 {
-		t.Fatalf("首批替换异常: written=%d err=%v", written, replaceErr)
+	if replaceErr != nil || len(written) != 2 {
+		t.Fatalf("首批替换异常: ids=%v err=%v", written, replaceErr)
+	}
+	// 主键必须按入参顺序与样本一一对应：本层不把主键写回入参切片，调用方只能靠返回顺序对齐。
+	if written[0] <= 0 || written[1] <= 0 || written[0] == written[1] {
+		t.Fatalf("首批替换必须返回互不相同的正主键: ids=%v", written)
 	}
 
 	// samples、listErr 保存读回的样本列表与失败原因。
@@ -157,10 +165,10 @@ func TestResaleMarketRepositoryRoundTripAndReplace(t *testing.T) {
 
 	// replaced 是第二次搜索的单条结果；替换语义要求旧样本被整体清空而不是追加。
 	replaced := []resaleapp.MarketSample{adapterSampleMarketSample(userID, "显示器")}
-	// replacedWritten、replacedErr 保存二次写入条数与失败原因。
+	// replacedWritten、replacedErr 保存二次写入返回的新样本主键与失败原因。
 	replacedWritten, replacedErr := repository.ReplaceKeywordSamples(ctx, userID, "显示器", replaced)
-	if replacedErr != nil || replacedWritten != 1 {
-		t.Fatalf("二次替换异常: written=%d err=%v", replacedWritten, replacedErr)
+	if replacedErr != nil || len(replacedWritten) != 1 || replacedWritten[0] <= 0 {
+		t.Fatalf("二次替换异常: ids=%v err=%v", replacedWritten, replacedErr)
 	}
 	// after、afterErr 保存替换后的样本列表与失败原因。
 	after, afterErr := repository.ListByKeyword(ctx, userID, "显示器", 0)
@@ -168,10 +176,10 @@ func TestResaleMarketRepositoryRoundTripAndReplace(t *testing.T) {
 		t.Fatalf("替换后应只剩一条样本: %+v err=%v", after, afterErr)
 	}
 
-	// cleared、clearedErr 保存空结果替换的条数与失败原因：空搜索必须清空历史样本。
+	// cleared、clearedErr 保存空结果替换返回的主键列表与失败原因：空搜索必须清空历史样本且不返回主键。
 	cleared, clearedErr := repository.ReplaceKeywordSamples(ctx, userID, "显示器", nil)
-	if clearedErr != nil || cleared != 0 {
-		t.Fatalf("空结果替换异常: written=%d err=%v", cleared, clearedErr)
+	if clearedErr != nil || len(cleared) != 0 {
+		t.Fatalf("空结果替换异常: ids=%v err=%v", cleared, clearedErr)
 	}
 	// emptied、emptiedErr 保存清空后的样本列表与失败原因。
 	emptied, emptiedErr := repository.ListByKeyword(ctx, userID, "显示器", 0)
@@ -195,10 +203,10 @@ func TestResaleMarketRepositoryPropagatesDatabaseErrors(t *testing.T) {
 	repository := NewResaleMarketRepository(store)
 	// userID 是样本归属用户。
 	userID := seedResaleAdapterUser(t, store, "resale-market-closed")
-	// written、replaceErr 保存写入结果与失败原因。
+	// written、replaceErr 保存写入返回的新样本主键与失败原因。
 	if written, replaceErr := repository.ReplaceKeywordSamples(ctx, userID, "显示器",
-		[]resaleapp.MarketSample{adapterSampleMarketSample(userID, "显示器")}); replaceErr != nil || written != 1 {
-		t.Fatalf("ReplaceKeywordSamples: written=%d err=%v", written, replaceErr)
+		[]resaleapp.MarketSample{adapterSampleMarketSample(userID, "显示器")}); replaceErr != nil || len(written) != 1 {
+		t.Fatalf("ReplaceKeywordSamples: ids=%v err=%v", written, replaceErr)
 	}
 	// 提前关闭数据库，使后续调用全部命中连接错误。
 	cleanup()
@@ -219,10 +227,65 @@ func TestResaleMarketRepositoryPropagatesDatabaseErrors(t *testing.T) {
 	if categoryStats, categoryStatsErr := repository.StatsByCategory(ctx, userID, "手机数码"); categoryStatsErr == nil || categoryStats.SampleCount != 0 {
 		t.Fatalf("关闭后 StatsByCategory 应报错，got %+v err=%v", categoryStats, categoryStatsErr)
 	}
-	// closedWritten、closedErr 保存关闭后的写入结果与失败原因。
+	// closedWritten、closedErr 保存关闭后的写入结果与失败原因；连接失败时不得返回任何主键。
 	if closedWritten, closedErr := repository.ReplaceKeywordSamples(ctx, userID, "显示器",
-		[]resaleapp.MarketSample{adapterSampleMarketSample(userID, "显示器")}); closedErr == nil || closedWritten != 0 {
-		t.Fatalf("关闭后 ReplaceKeywordSamples 应报错，got %d err=%v", closedWritten, closedErr)
+		[]resaleapp.MarketSample{adapterSampleMarketSample(userID, "显示器")}); closedErr == nil || closedWritten != nil {
+		t.Fatalf("关闭后 ReplaceKeywordSamples 应报错，got %v err=%v", closedWritten, closedErr)
+	}
+	// closedSample、closedGetErr 保存关闭后单条读取的结果与失败原因；
+	// 连接错误必须原样传播，不得被误映射成「样本不存在」——那会让调用方按不存在去重新录入。
+	if closedSample, closedGetErr := repository.Get(ctx, userID, 1); closedGetErr == nil || closedSample.ID != 0 ||
+		errors.Is(closedGetErr, resaleapp.ErrMarketSampleNotFound) {
+		t.Fatalf("关闭后 Get 应报连接错误而不是样本不存在，got %+v err=%v", closedSample, closedGetErr)
+	}
+}
+
+// TestResaleMarketRepositoryGetIsolatesUsersAndMapsNotFound 验证按主键读取单条样本的完整契约：
+// 归属用户逐字段读回写入值，不存在的主键与他人的样本都映射为应用层「样本不存在」，
+// 既不泄漏别人的行情样本，也不把基础设施错误伪装成不存在。
+func TestResaleMarketRepositoryGetIsolatesUsersAndMapsNotFound(t *testing.T) {
+	// store、cleanup 是临时库与清理函数。
+	store, cleanup := newAdapterTestStore(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// repository 是待测适配器。
+	repository := NewResaleMarketRepository(store)
+	// ownerID 是样本归属用户。
+	ownerID := seedResaleAdapterUser(t, store, "resale-market-get-owner")
+	// otherID 是另一个用户的主键，用于验证跨用户隔离。
+	otherID := seedResaleAdapterUser(t, store, "resale-market-get-other")
+
+	// want 是写入的样本；主键由存储层回填，读回比对前必须从列表里取真实值补上。
+	want := adapterSampleMarketSample(ownerID, "显示器")
+	// written、replaceErr 保存写入返回的新样本主键与失败原因。
+	written, replaceErr := repository.ReplaceKeywordSamples(ctx, ownerID, "显示器", []resaleapp.MarketSample{want})
+	if replaceErr != nil || len(written) != 1 {
+		t.Fatalf("写入样本失败: ids=%v err=%v", written, replaceErr)
+	}
+	// stored、listErr 保存按关键词列出的样本与失败原因；主键只能从这里取。
+	stored, listErr := repository.ListByKeyword(ctx, ownerID, "显示器", 0)
+	if listErr != nil || len(stored) != 1 {
+		t.Fatalf("列出样本失败: %+v err=%v", stored, listErr)
+	}
+	want.ID = stored[0].ID
+
+	// got、getErr 保存按主键读回的样本与失败原因。
+	got, getErr := repository.Get(ctx, ownerID, want.ID)
+	if getErr != nil {
+		t.Fatalf("读取样本失败: err=%v", getErr)
+	}
+	if got != want {
+		t.Fatalf("单条读取丢失字段:\n got=%+v\nwant=%+v", got, want)
+	}
+
+	// _, missingErr 保存读取不存在主键的失败原因。
+	if _, missingErr := repository.Get(ctx, ownerID, want.ID+9999); !errors.Is(missingErr, resaleapp.ErrMarketSampleNotFound) {
+		t.Fatalf("读取不存在样本必须是 ErrMarketSampleNotFound，got err=%v", missingErr)
+	}
+	// _, foreignErr 保存他人读取本用户样本的失败原因；必须是不存在而不是成功。
+	if _, foreignErr := repository.Get(ctx, otherID, want.ID); !errors.Is(foreignErr, resaleapp.ErrMarketSampleNotFound) {
+		t.Fatalf("他人读取必须是 ErrMarketSampleNotFound，got err=%v", foreignErr)
 	}
 }
 

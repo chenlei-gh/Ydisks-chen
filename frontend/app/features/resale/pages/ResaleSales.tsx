@@ -2,6 +2,7 @@ import { ClipboardList, Plus, Save, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
+import StatusNotice, { type StatusNoticeState, type StatusNoticeTone } from '../../../../shared/ui/StatusNotice';
 import {
   formatOptionalNote,
   formatOrderQuantity,
@@ -139,6 +140,19 @@ const ResaleSales: React.FC = () => {
   const [returnDraft, setReturnDraft] = useState<ResaleReturnDraft>(emptyResaleReturnDraft);
   // returnEditorOpen 表示退货登记浮窗是否由使用者明确打开。
   const [returnEditorOpen, setReturnEditorOpen] = useState(false);
+  // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与销售单或退货记录混存。
+  const [notice, setNotice] = useState<StatusNoticeState | null>(null);
+
+  // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡列表。
+  const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
+    setNotice({ message, tone });
+  };
+
+  // noticeNode 是页内提示节点；两个浮窗永不同时打开，因此只要任一浮窗打开就展示在浮窗内，否则展示在页面顶部。
+  // 浮窗遮罩是 fixed 且层级很高，页内提示会被完全盖住，因此必须条件二选一，同一时刻只存在一个 role="status"。
+  const noticeNode = <StatusNotice message={notice?.message ?? ''} tone={notice?.tone} onDismiss={/* dismissNotice 用户关闭当前提示。 */ () => setNotice(null)} />;
+  // anyEditorOpen 表示当前是否有任一浮窗打开；用于决定提示节点的落点。
+  const anyEditorOpen = saleEditorOpen || returnEditorOpen;
 
   // purchaseSales 是选定采购单名下的全部销售单；卖出退货只能指向其中尚未退货的一条。
   const purchaseSales = sales.filter(/* sale 是销售单列表中的单条记录。 */ sale => sale.purchaseId === purchaseId);
@@ -163,9 +177,10 @@ const ResaleSales: React.FC = () => {
     setSaleEditorOpen(true);
   };
 
-  // closeSaleEditor 关闭成交登记浮窗并丢弃尚未提交的成交时间。
+  // closeSaleEditor 关闭成交登记浮窗并丢弃尚未提交的成交时间；浮窗内产生的提示随浮窗一起作废。
   const closeSaleEditor = (): void => {
     setSaleDraft(emptyResaleSaleDraft());
+    setNotice(null);
     setSaleEditorOpen(false);
   };
 
@@ -177,30 +192,32 @@ const ResaleSales: React.FC = () => {
   // saveSale 提交成交登记；订单标识为空时在发起请求前拦截，避免产生必然被拒绝的请求。
   const saveSale = async (): Promise<void> => {
     if (saleDraft.orderId.trim() === '') {
-      alert('请先选择要登记的成交订单');
+      showNotice('请先选择要登记的成交订单', 'warning');
       return;
     }
     try {
       await registerSale(saleDraft);
       closeSaleEditor();
+      showNotice('已登记销售单', 'success');
     } catch (/* saleError 是销售单登记失败原因，Hook 已保存用户可见错误。 */ saleError) {
-      alert(`登记销售单失败：${(saleError as Error).message}`);
+      showNotice(`登记销售单失败：${(saleError as Error).message}`, 'warning');
     }
   };
 
   // openReturnEditor 打开退货登记浮窗；未选择采购单时不允许凭空写一条退货记录。
   const openReturnEditor = (): void => {
     if (purchaseId === null) {
-      alert('请先选择要登记退货的采购单');
+      showNotice('请先选择要登记退货的采购单', 'warning');
       return;
     }
     setReturnDraft(emptyResaleReturnDraft());
     setReturnEditorOpen(true);
   };
 
-  // closeReturnEditor 关闭退货浮窗并丢弃尚未提交的表单修改。
+  // closeReturnEditor 关闭退货浮窗并丢弃尚未提交的表单修改；浮窗内产生的提示随浮窗一起作废。
   const closeReturnEditor = (): void => {
     setReturnDraft(emptyResaleReturnDraft());
+    setNotice(null);
     setReturnEditorOpen(false);
   };
 
@@ -236,32 +253,34 @@ const ResaleSales: React.FC = () => {
   // saveReturn 校验草稿后追加一条退货对账记录；全部校验在发起请求前完成。
   const saveReturn = async (): Promise<void> => {
     if (returnDraft.kind === '') {
-      alert('请先选择退货类型');
+      showNotice('请先选择退货类型', 'warning');
       return;
     }
     if (returnDraft.responsibility === '') {
-      alert('请先选择责任方');
+      showNotice('请先选择责任方', 'warning');
       return;
     }
     if (returnDraft.kind === 'sell_return' && returnDraft.saleId <= 0) {
-      alert('卖出退货必须指定销售单');
+      showNotice('卖出退货必须指定销售单', 'warning');
       return;
     }
     if (returnDraft.note.length > RESALE_NOTE_MAX_CHARS) {
-      alert(`退货说明超过 ${RESALE_NOTE_MAX_CHARS} 字符上限，请删减后再提交`);
+      showNotice(`退货说明超过 ${RESALE_NOTE_MAX_CHARS} 字符上限，请删减后再提交`, 'warning');
       return;
     }
     try {
       await addReturn(returnDraft);
       closeReturnEditor();
+      showNotice('已登记退货记录', 'success');
     } catch (/* returnError 是退货登记失败原因，Hook 已保存用户可见错误。 */ returnError) {
-      alert(`登记退货失败：${(returnError as Error).message}`);
+      showNotice(`登记退货失败：${(returnError as Error).message}`, 'warning');
     }
   };
 
   return (
     <div className="min-w-0 space-y-8 animate-fade-in">
       {error && <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {!anyEditorOpen && noticeNode}
       <PageHeader title="成交与退货" description="把已上架采购单的本地订单登记为成交，并登记退货对账；金额与订单状态由服务端从本地订单事实读取，页面无法指定。">
         <div className="flex items-center gap-2 text-xs text-slate-500"><ClipboardList className="h-4 w-4 text-sky-500" />全部操作只读写本地数据，不发起平台请求</div>
       </PageHeader>
@@ -322,6 +341,7 @@ const ResaleSales: React.FC = () => {
             </div>
 
             <div className="modal-body space-y-5">
+              {noticeNode}
               <div className="space-y-2">
                 <p className="text-sm font-bold text-gray-800">订单标识</p>
                 <p className="rounded-xl bg-slate-50 px-4 py-3 text-sm font-bold text-slate-700">{saleDraft.orderId}</p>
@@ -354,6 +374,7 @@ const ResaleSales: React.FC = () => {
             </div>
 
             <div className="modal-body space-y-5">
+              {noticeNode}
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-2">
                   <label htmlFor="resale-return-kind" className="block text-sm font-bold text-gray-800">退货类型</label>

@@ -7,6 +7,7 @@ import {
   addResaleCandidate,
   addResaleInspection,
   addResaleReturn,
+  createPurchaseFromCandidate,
   createResaleDraft,
   createResalePurchase,
   deleteResaleCandidate,
@@ -23,6 +24,7 @@ import {
   listResaleReturns,
   listResaleSaleCandidates,
   listResaleSales,
+  promoteSampleToCandidate,
   publishResaleDraft,
   recommendDraftCategory,
   registerResaleSale,
@@ -62,6 +64,7 @@ vi.mock('./api', () => ({
   addResaleCandidate: vi.fn(),
   addResaleInspection: vi.fn(),
   addResaleReturn: vi.fn(),
+  createPurchaseFromCandidate: vi.fn(),
   createResaleDraft: vi.fn(),
   createResalePurchase: vi.fn(),
   deleteResaleCandidate: vi.fn(),
@@ -78,6 +81,7 @@ vi.mock('./api', () => ({
   listResaleReturns: vi.fn(),
   listResaleSaleCandidates: vi.fn(),
   listResaleSales: vi.fn(),
+  promoteSampleToCandidate: vi.fn(),
   publishResaleDraft: vi.fn(),
   recommendDraftCategory: vi.fn(),
   registerResaleSale: vi.fn(),
@@ -116,6 +120,10 @@ const decisionMock = vi.mocked(updateResaleCandidateDecision);
 const removeCandidateMock = vi.mocked(deleteResaleCandidate);
 // screenMock 是四层筛选请求的可控测试替身。
 const screenMock = vi.mocked(screenResaleCandidate);
+// promoteMock 是样本转候选请求的可控测试替身。
+const promoteMock = vi.mocked(promoteSampleToCandidate);
+// createFromCandidateMock 是候选转采购请求的可控测试替身。
+const createFromCandidateMock = vi.mocked(createPurchaseFromCandidate);
 // inspectionListMock 是验货记录列表请求的可控测试替身。
 const inspectionListMock = vi.mocked(listResaleInspections);
 // latestInspectionMock 是最新验货记录读取请求的可控测试替身。
@@ -149,9 +157,9 @@ const profitsSummaryMock = vi.mocked(summarizeResaleProfits);
 // pressureListMock 是压货提醒读取的可控测试替身。
 const pressureListMock = vi.mocked(listResalePressures);
 
-// purchase 是列表测试使用的最小采购单 UI 模型。
+// purchase 是列表测试使用的最小采购单 UI 模型；candidateId 为 0 表示手工建立。
 const purchase: ResalePurchase = {
-  id: 1, sourceItemId: '', sourceUrl: '', title: 'iPad Pro', category: '', conditionNote: '', accessories: '',
+  id: 1, candidateId: 0, sourceItemId: '', sourceUrl: '', title: 'iPad Pro', category: '', conditionNote: '', accessories: '',
   buyPrice: '100.00', buyShipping: '10.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '0.00',
   floorPrice: '144.33', status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
 };
@@ -163,11 +171,18 @@ const draft: ResalePurchaseDraft = {
   status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0,
 };
 
-// settings 是成本参数测试使用的服务端返回值。
-const settings: ResaleCostSettings = { platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7, updatedAt: 9 };
+// settings 是成本参数测试使用的服务端返回值；四张筛选表与金额护栏均已设置。
+const settings: ResaleCostSettings = {
+  platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7,
+  allowedCategories: ['平板电脑'], bannedBrandKeywords: ['苹果'], requireQualified: ['医疗器械'], virtualKeywords: ['充值卡'],
+  maxBuyPrice: '500.00', minProfit: '20.00', updatedAt: 9,
+};
 
-// costDraft 是成本参数保存测试使用的最小合法草稿。
-const costDraft: ResaleCostSettingsDraft = { platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7 };
+// costDraft 是成本参数保存测试使用的最小合法草稿；四张表为空表示不限制。
+const costDraft: ResaleCostSettingsDraft = {
+  platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7,
+  allowedCategories: [], bannedBrandKeywords: [], requireQualified: [], virtualKeywords: [], maxBuyPrice: '', minProfit: '',
+};
 
 // StrictModeWrapperProps 描述 StrictMode 测试包装器接收的 React 子节点。
 interface StrictModeWrapperProps {
@@ -430,11 +445,12 @@ const screening: ResaleScreeningResult = {
   profitPerDay: '0.00', pressureDays: 0, warnings: [],
 };
 
-describe('useResaleMarket', /* 当前测试组验证手动行情搜索的账号读取、单次搜索与竞态保护。 */ () => {
+describe('useResaleMarket', /* 当前测试组验证手动行情搜索的账号读取、单次搜索、样本转候选与竞态保护。 */ () => {
   beforeEach(/* 当前回调彻底重置行情搜索 API 替身，避免 once 队列跨用例残留。 */ () => {
     vi.resetAllMocks();
     accountOptionsMock.mockResolvedValue([accountOption]);
     searchMarketMock.mockResolvedValue(marketResult);
+    promoteMock.mockResolvedValue(candidate);
   });
 
   test('输入账号与关键词本身不发起任何平台请求', /* 当前回调验证搜索只在用户明确触发时发起。 */ async () => {
@@ -575,9 +591,85 @@ describe('useResaleMarket', /* 当前测试组验证手动行情搜索的账号�
     expect(hook.result.current.accounts).toEqual([accountOption]);
     hook.unmount();
   });
+
+  test('样本转候选按样本主键提交并返回服务端候选', /* 当前回调验证该动作全程零平台请求且不触碰搜索状态。 */ async () => {
+    // hook 保存行情搜索 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建行情搜索 Hook 测试实例。 */ () => useResaleMarket());
+    // promoted 是转候选成功后返回的候选。
+    let promoted: ResaleCandidate | null = null;
+    await act(/* promoteAction 执行一次样本转候选。 */ async () => {
+      promoted = await hook.result.current.promoteSample(4);
+    });
+    expect(promoteMock).toHaveBeenCalledWith(4, expect.anything());
+    expect(promoted).toEqual(candidate);
+    expect(searchMarketMock).not.toHaveBeenCalled();
+    expect(hook.result.current.promoting).toBe(false);
+    expect(hook.result.current.result).toBeNull();
+    hook.unmount();
+  });
+
+  test('样本转候选进行中时重复触发被拒绝且不产生第二个请求', /* 当前回调验证连点不会建出重复候选。 */ async () => {
+    // resolvePromote 控制转候选请求的完成时机。
+    let resolvePromote: (value: ResaleCandidate) => void = () => undefined;
+    // promotePromise 是挂起中的转候选请求。
+    const promotePromise = new Promise<ResaleCandidate>(/* promiseExecutor 把完成回调交给测试控制，用于制造并发窗口。 */ resolve => { resolvePromote = resolve; });
+    promoteMock.mockReturnValueOnce(promotePromise);
+    // hook 保存行情搜索 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建行情搜索 Hook 测试实例。 */ () => useResaleMarket());
+    // firstPromote 是第一次转候选，尚未完成。
+    const firstPromote = hook.result.current.promoteSample(4);
+    await act(/* secondPromoteAction 在第一次未完成时发起第二次转候选。 */ async () => {
+      await expect(hook.result.current.promoteSample(5)).rejects.toThrow('正在录入候选池');
+    });
+    expect(promoteMock).toHaveBeenCalledTimes(1);
+    await act(/* settlePromoteAction 让第一次转候选落地。 */ async () => {
+      resolvePromote(candidate);
+      await firstPromote;
+    });
+    expect(hook.result.current.promoting).toBe(false);
+    // 第一次落地后守卫必须释放，否则后续录入会被永久拒绝。
+    await act(/* thirdPromoteAction 再次发起转候选以验证守卫已释放。 */ async () => {
+      await hook.result.current.promoteSample(6);
+    });
+    expect(promoteMock).toHaveBeenCalledTimes(2);
+    hook.unmount();
+  });
+
+  test('样本转候选失败时保留错误并继续抛出', /* 当前回调验证 404 不会被静默吞成空候选。 */ async () => {
+    promoteMock.mockRejectedValueOnce(new ApiError(404, { code: 'not_found', message: '行情样本不存在' }));
+    // hook 保存行情搜索 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建行情搜索 Hook 测试实例。 */ () => useResaleMarket());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* promoteAction 执行一次失败的转候选并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.promoteSample(404)).rejects.toThrow('行情样本不存在');
+    });
+    expect(hook.result.current.error).toBe('行情样本不存在');
+    expect(hook.result.current.promoting).toBe(false);
+    hook.unmount();
+  });
+
+  test('卸载后取消在飞转候选且迟到响应不再写入状态', /* 当前回调验证卸载清理会释放转候选控制器且不再写错误。 */ async () => {
+    // resolvePromote 控制转候选请求的完成时机。
+    let resolvePromote: (value: ResaleCandidate) => void = () => undefined;
+    // promotePromise 是挂起中的转候选请求。
+    const promotePromise = new Promise<ResaleCandidate>(/* promiseExecutor 把完成回调交给测试控制，用于制造卸载窗口。 */ resolve => { resolvePromote = resolve; });
+    promoteMock.mockReturnValueOnce(promotePromise);
+    // hook 保存行情搜索 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建行情搜索 Hook 测试实例。 */ () => useResaleMarket());
+    // pendingPromote 是尚未完成的转候选请求。
+    const pendingPromote = hook.result.current.promoteSample(4);
+    hook.unmount();
+    expect(promoteMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(/* settlePromoteAction 在卸载后让迟到响应落地。 */ async () => {
+      resolvePromote(candidate);
+      await pendingPromote.catch(/* pendingPromoteError 是卸载后被丢弃的转候选错误。 */ () => undefined);
+    });
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.result).toBeNull();
+  });
 });
 
-describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入、结论、筛选、删除与竞态保护。 */ () => {
+describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入、结论、筛选、删除、转采购与竞态保护。 */ () => {
   beforeEach(/* 当前回调彻底重置选品池 API 替身，避免 once 队列跨用例残留。 */ () => {
     vi.resetAllMocks();
     candidateListMock.mockResolvedValue([candidate]);
@@ -585,6 +677,7 @@ describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入
     decisionMock.mockResolvedValue();
     removeCandidateMock.mockResolvedValue();
     screenMock.mockResolvedValue(screening);
+    createFromCandidateMock.mockResolvedValue(purchase);
   });
 
   test('首屏列表加载成功后写入候选', /* 当前回调验证列表只读本地数据。 */ async () => {
@@ -722,6 +815,65 @@ describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入
     });
     expect(hook.result.current.candidates).toEqual([candidate]);
     expect(candidateListMock).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+
+  test('转采购按候选主键提交且不携带覆盖值并刷新列表', /* 当前回调验证预填值全部由服务端给出，页面不代为指定买入价。 */ async () => {
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    await act(/* purchaseAction 执行一次候选转采购。 */ async () => {
+      await hook.result.current.createPurchaseFromCandidate(8);
+    });
+    expect(createFromCandidateMock).toHaveBeenCalledWith(8, undefined, expect.anything());
+    expect(candidateListMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('转采购失败时不刷新列表并继续抛出错误', /* 当前回调验证候选不存在不会被当成创建成功。 */ async () => {
+    createFromCandidateMock.mockRejectedValueOnce(new ApiError(404, { code: 'not_found', message: '候选不存在' }));
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* purchaseAction 执行一次失败的转采购并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.createPurchaseFromCandidate(404)).rejects.toThrow('候选不存在');
+    });
+    expect(candidateListMock).not.toHaveBeenCalled();
+    expect(hook.result.current.error).toBe('候选不存在');
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('转采购成功但刷新失败时保持创建成功语义', /* 当前回调验证刷新失败不会被当成转采购失败。 */ async () => {
+    candidateListMock.mockRejectedValueOnce(new Error('刷新失败'));
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    await act(/* purchaseAction 执行一次转采购并等待列表刷新失败。 */ async () => {
+      await hook.result.current.createPurchaseFromCandidate(8);
+    });
+    expect(createFromCandidateMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.error).toContain('采购单已创建');
+    hook.unmount();
+  });
+
+  test('转采购进行中时重复提交被忽略', /* 当前回调验证变更期间不会发出第二个请求而建出两张采购单。 */ async () => {
+    // resolvePurchase 控制转采购请求的完成时机。
+    let resolvePurchase: (value: ResalePurchase) => void = () => undefined;
+    // purchasePromise 是挂起中的转采购请求。
+    const purchasePromise = new Promise<ResalePurchase>(/* promiseExecutor 把完成回调交给测试控制，用于制造并发窗口。 */ resolve => { resolvePurchase = resolve; });
+    createFromCandidateMock.mockReturnValueOnce(purchasePromise);
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    // firstPurchase 是第一次转采购，尚未完成。
+    const firstPurchase = hook.result.current.createPurchaseFromCandidate(8);
+    await act(/* secondPurchaseAction 在第一次未完成时发起第二次转采购。 */ async () => {
+      await hook.result.current.createPurchaseFromCandidate(8);
+    });
+    expect(createFromCandidateMock).toHaveBeenCalledTimes(1);
+    await act(/* settlePurchaseAction 让第一次转采购落地并等待刷新。 */ async () => {
+      resolvePurchase(purchase);
+      await firstPurchase;
+    });
     hook.unmount();
   });
 });
@@ -912,12 +1064,12 @@ describe('useResaleInspections', /* 当前测试组验证验货记录的选择�
   });
 });
 
-// listing 是上架草稿测试使用的最小草稿 UI 模型；发货地为 null 表示使用者尚未选择。
+// listing 是上架草稿测试使用的最小草稿 UI 模型；发货地为 null 表示使用者尚未选择，writeDegradedReason 为空串表示文案由 AI 生成。
 const listing: ResaleDraft = {
   id: 31, purchaseId: 1, listedCookieId: 'cookie-1', title: 'iPad Pro 11 几乎全新', description: '自用闲置',
   price: '199.00', originalPrice: '0.00', quantity: 1, postageMode: 'free', postage: '0.00', location: null,
   catId: 'cat-1', catName: '平板电脑', channelCatId: 'channel-1', tbCatId: '', imageIds: [7],
-  status: 'draft', publishedItemId: '', publishedItemUrl: '', createdAt: 1, updatedAt: 2,
+  status: 'draft', publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1, updatedAt: 2,
 };
 
 // listingDraft 是上架草稿编辑测试使用的最小合法草稿；标题非空，因为编辑端口没有写稿兜底。

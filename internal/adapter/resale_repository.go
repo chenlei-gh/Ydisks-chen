@@ -2,7 +2,9 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	resaleapp "xianyu-go/internal/application/resale"
 	"xianyu-go/internal/db"
@@ -37,7 +39,7 @@ func resalePurchaseModel(row db.ResalePurchase) resaleapp.Purchase {
 		SellShippingCents: row.SellShippingCents, TargetProfitCents: row.TargetProfitCents,
 		ExpectedPriceCents: row.ExpectedPriceCents, FloorPriceCents: row.FloorPriceCents,
 		Status: row.Status, ListedCookieID: row.ListedCookieID, ListedItemID: row.ListedItemID,
-		BoughtAtUnix: row.BoughtAtUnix, ListedAtUnix: row.ListedAtUnix,
+		BoughtAtUnix: row.BoughtAtUnix, ListedAtUnix: row.ListedAtUnix, CandidateID: row.CandidateID,
 		CreatedAtUnix: row.CreatedAtUnix, UpdatedAtUnix: row.UpdatedAtUnix,
 	}
 }
@@ -51,7 +53,7 @@ func resalePurchaseRow(purchase resaleapp.Purchase) db.ResalePurchase {
 		SellShippingCents: purchase.SellShippingCents, TargetProfitCents: purchase.TargetProfitCents,
 		ExpectedPriceCents: purchase.ExpectedPriceCents, FloorPriceCents: purchase.FloorPriceCents,
 		Status: purchase.Status, ListedCookieID: purchase.ListedCookieID, ListedItemID: purchase.ListedItemID,
-		BoughtAtUnix: purchase.BoughtAtUnix, ListedAtUnix: purchase.ListedAtUnix,
+		BoughtAtUnix: purchase.BoughtAtUnix, ListedAtUnix: purchase.ListedAtUnix, CandidateID: purchase.CandidateID,
 		CreatedAtUnix: purchase.CreatedAtUnix, UpdatedAtUnix: purchase.UpdatedAtUnix,
 	}
 }
@@ -62,6 +64,43 @@ func mapResalePurchaseError(err error) error {
 		return resaleapp.ErrPurchaseNotFound
 	}
 	return err
+}
+
+// encodeResaleKeywordTable 把一张筛选关键词表编码为持久化 JSON 文本。
+// 空集合编码为空串而不是 "[]"：应用层空集合就是「不限制」，写空串让历史行与新行形状保持最小。
+// label 是面向用户的表名，只用于拼装编码失败原因。
+// keywords 是待编码的关键词集合；返回值是可入库的 JSON 文本与编码失败原因。
+func encodeResaleKeywordTable(label string, keywords []string) (string, error) {
+	if len(keywords) == 0 {
+		return "", nil
+	}
+	// encoded、marshalErr 保存编码结果与编码失败原因。
+	encoded, marshalErr := json.Marshal(keywords)
+	if marshalErr != nil {
+		return "", fmt.Errorf("编码%s失败: %w", label, marshalErr)
+	}
+	return string(encoded), nil
+}
+
+// decodeResaleKeywordTable 把持久化 JSON 文本还原为筛选关键词表。
+// 空串表示不限制，直接返回空集合。
+// 文本损坏时必须返回错误而不是回退空集合：空集合等于「不限制」，
+// 回退会把使用者设好的护栏静默关掉，而使用者不会收到任何提示。错误信息不包含 JSON 正文。
+// label 是面向用户的表名；raw 是库里的 JSON 文本；返回值是还原后的关键词集合与解码失败原因。
+func decodeResaleKeywordTable(label, raw string) ([]string, error) {
+	if raw == "" {
+		return []string{}, nil
+	}
+	// keywords 保存解码出的关键词集合。
+	var keywords []string
+	// unmarshalErr 保存解码失败原因。
+	if unmarshalErr := json.Unmarshal([]byte(raw), &keywords); unmarshalErr != nil {
+		return nil, fmt.Errorf("%s已损坏，需重新保存筛选规则: %w", label, unmarshalErr)
+	}
+	if keywords == nil {
+		return []string{}, nil
+	}
+	return keywords, nil
 }
 
 // List 返回用户名下的采购单。
@@ -143,6 +182,8 @@ func (r *ResaleRepository) FloorByListedItem(ctx context.Context, cookieID, item
 }
 
 // Get 读取用户成本参数；从未保存过时转换为应用层 ErrCostSettingsNotFound。
+// 四张筛选关键词表在本方法解码：任一张损坏都必须报错，
+// 否则四层筛选会静默退化成「不限制」，使用者设好的护栏等于被关掉。
 func (r *ResaleRepository) GetCostSettings(ctx context.Context, userID int64) (resaleapp.CostSettings, error) {
 	// err 保存 validate 调用的失败原因。
 	if err := r.validate(); err != nil {
@@ -156,23 +197,71 @@ func (r *ResaleRepository) GetCostSettings(ctx context.Context, userID int64) (r
 	if err != nil {
 		return resaleapp.CostSettings{}, err
 	}
+	// allowedCategories、allowedErr 保存解码后的类目白名单与解码失败原因。
+	allowedCategories, allowedErr := decodeResaleKeywordTable("类目白名单", row.AllowedCategoriesJSON)
+	if allowedErr != nil {
+		return resaleapp.CostSettings{}, allowedErr
+	}
+	// bannedBrands、bannedErr 保存解码后的品牌黑名单与解码失败原因。
+	bannedBrands, bannedErr := decodeResaleKeywordTable("品牌黑名单", row.BannedBrandKeywordsJSON)
+	if bannedErr != nil {
+		return resaleapp.CostSettings{}, bannedErr
+	}
+	// requireQualified、qualifiedErr 保存解码后的需资质关键词与解码失败原因。
+	requireQualified, qualifiedErr := decodeResaleKeywordTable("需资质关键词", row.RequireQualifiedJSON)
+	if qualifiedErr != nil {
+		return resaleapp.CostSettings{}, qualifiedErr
+	}
+	// virtualKeywords、virtualErr 保存解码后的虚拟商品关键词与解码失败原因。
+	virtualKeywords, virtualErr := decodeResaleKeywordTable("虚拟商品关键词", row.VirtualKeywordsJSON)
+	if virtualErr != nil {
+		return resaleapp.CostSettings{}, virtualErr
+	}
 	return resaleapp.CostSettings{
 		UserID: row.UserID, PlatformFeeBps: row.PlatformFeeBps, ReturnLossBps: row.ReturnLossBps,
 		DefaultSellShippingCents: row.DefaultSellShippingCents, DefaultTargetProfitCents: row.DefaultTargetProfitCents,
-		PressureDays: row.PressureDays, UpdatedAtUnix: row.UpdatedAtUnix,
+		PressureDays:      row.PressureDays,
+		AllowedCategories: allowedCategories, BannedBrandKeywords: bannedBrands,
+		RequireQualified: requireQualified, VirtualKeywords: virtualKeywords,
+		MaxBuyPriceCents: row.MaxBuyPriceCents, MinProfitCents: row.MinProfitCents,
+		UpdatedAtUnix: row.UpdatedAtUnix,
 	}, nil
 }
 
-// UpsertCostSettings 按用户写入或覆盖成本参数。
+// UpsertCostSettings 按用户写入或覆盖成本参数；四张筛选关键词表在本方法编码。
 func (r *ResaleRepository) UpsertCostSettings(ctx context.Context, settings resaleapp.CostSettings) error {
 	// err 保存 validate 调用的失败原因。
 	if err := r.validate(); err != nil {
 		return err
 	}
+	// allowedJSON、allowedErr 保存编码后的类目白名单与编码失败原因。
+	allowedJSON, allowedErr := encodeResaleKeywordTable("类目白名单", settings.AllowedCategories)
+	if allowedErr != nil {
+		return allowedErr
+	}
+	// bannedJSON、bannedErr 保存编码后的品牌黑名单与编码失败原因。
+	bannedJSON, bannedErr := encodeResaleKeywordTable("品牌黑名单", settings.BannedBrandKeywords)
+	if bannedErr != nil {
+		return bannedErr
+	}
+	// qualifiedJSON、qualifiedErr 保存编码后的需资质关键词与编码失败原因。
+	qualifiedJSON, qualifiedErr := encodeResaleKeywordTable("需资质关键词", settings.RequireQualified)
+	if qualifiedErr != nil {
+		return qualifiedErr
+	}
+	// virtualJSON、virtualErr 保存编码后的虚拟商品关键词与编码失败原因。
+	virtualJSON, virtualErr := encodeResaleKeywordTable("虚拟商品关键词", settings.VirtualKeywords)
+	if virtualErr != nil {
+		return virtualErr
+	}
 	return r.store.ResaleCosts.Upsert(ctx, db.ResaleCostSettings{
 		UserID: settings.UserID, PlatformFeeBps: settings.PlatformFeeBps, ReturnLossBps: settings.ReturnLossBps,
 		DefaultSellShippingCents: settings.DefaultSellShippingCents, DefaultTargetProfitCents: settings.DefaultTargetProfitCents,
-		PressureDays: settings.PressureDays, UpdatedAtUnix: settings.UpdatedAtUnix,
+		PressureDays:          settings.PressureDays,
+		AllowedCategoriesJSON: allowedJSON, BannedBrandKeywordsJSON: bannedJSON,
+		RequireQualifiedJSON: qualifiedJSON, VirtualKeywordsJSON: virtualJSON,
+		MaxBuyPriceCents: settings.MaxBuyPriceCents, MinProfitCents: settings.MinProfitCents,
+		UpdatedAtUnix: settings.UpdatedAtUnix,
 	})
 }
 

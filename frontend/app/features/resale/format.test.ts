@@ -4,6 +4,7 @@ import {
   formatAskPrice,
   formatBasisPoints,
   formatConfidence,
+  formatCostKeywordList,
   formatDraftLocation,
   formatDraftOriginalPrice,
   formatDraftPostage,
@@ -37,12 +38,14 @@ import {
   formatUnboxed,
   formatYuan,
   fromDateTimeLocal,
+  parseCostKeywordList,
   purchaseToDraft,
   saleCandidateBlockReason,
   settingsToDraft,
   toDateTimeLocal,
 } from './format';
 import type {
+  ResaleCostSettings,
   ResaleDraft,
   ResaleMarketSample,
   ResaleMarketStats,
@@ -53,9 +56,9 @@ import type {
   ResaleSaleCandidate,
 } from './types';
 
-// purchase 是草稿转换测试使用的完整采购单 UI 模型。
+// purchase 是草稿转换测试使用的完整采购单 UI 模型；candidateId 为 0 表示手工建立或迁移前的历史行。
 const purchase: ResalePurchase = {
-  id: 1, sourceItemId: 'src-1', sourceUrl: 'https://example.invalid/item', title: 'iPad Pro', category: '平板电脑',
+  id: 1, candidateId: 0, sourceItemId: 'src-1', sourceUrl: 'https://example.invalid/item', title: 'iPad Pro', category: '平板电脑',
   conditionNote: '屏幕无划痕', accessories: '原装充电器', buyPrice: '100.00', buyShipping: '10.00',
   sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '0.00', floorPrice: '144.33',
   status: 'listed', listedCookieId: 'cookie-1', listedItemId: 'item-1', boughtAt: 0, listedAt: 0, createdAt: 1, updatedAt: 2,
@@ -106,10 +109,39 @@ describe('转卖台账展示格式化', /* 当前测试组验证金额、费率�
   });
 
   test('成本参数转草稿在未读取时回落零值', /* 当前回调验证空表单不会展示未定义字段。 */ () => {
-    expect(settingsToDraft(null)).toEqual({ platformFeeBps: 0, returnLossBps: 0, defaultSellShipping: '0.00', defaultTargetProfit: '0.00', pressureDays: 0 });
-    expect(settingsToDraft({ platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7, updatedAt: 9 })).toEqual({
-      platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7,
+    expect(settingsToDraft(null)).toEqual({
+      platformFeeBps: 0, returnLossBps: 0, defaultSellShipping: '0.00', defaultTargetProfit: '0.00', pressureDays: 0,
+      allowedCategories: [], bannedBrandKeywords: [], requireQualified: [], virtualKeywords: [], maxBuyPrice: '', minProfit: '',
     });
+    // settings 是已保存过的成本参数；四张表非空且金额上限已设置，用来验证草稿完整透传。
+    const settings: ResaleCostSettings = {
+      platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7,
+      allowedCategories: ['平板电脑'], bannedBrandKeywords: ['苹果'], requireQualified: ['医疗器械'], virtualKeywords: ['充值卡'],
+      maxBuyPrice: '500.00', minProfit: '20.00', updatedAt: 9,
+    };
+    expect(settingsToDraft(settings)).toEqual({
+      platformFeeBps: 100, returnLossBps: 200, defaultSellShipping: '12.00', defaultTargetProfit: '30.00', pressureDays: 7,
+      allowedCategories: ['平板电脑'], bannedBrandKeywords: ['苹果'], requireQualified: ['医疗器械'], virtualKeywords: ['充值卡'],
+      maxBuyPrice: '500.00', minProfit: '20.00',
+    });
+  });
+
+  test('成本参数转草稿复制关键词表且把不限制金额归一回空串', /* 当前回调验证草稿编辑不会污染服务端快照，且 0.00 不会变成无法再清空的输入值。 */ () => {
+    // unlimited 是服务端把「不限制」持久化为 0 分后回传的成本参数。
+    const unlimited: ResaleCostSettings = {
+      platformFeeBps: 0, returnLossBps: 0, defaultSellShipping: '0.00', defaultTargetProfit: '0.00', pressureDays: 0,
+      allowedCategories: ['手机'], bannedBrandKeywords: [], requireQualified: [], virtualKeywords: [],
+      maxBuyPrice: '0.00', minProfit: '0.00', updatedAt: 1,
+    };
+    // draftFromSettings 是转换出的草稿，后续断言其关键词表是独立副本。
+    const draftFromSettings = settingsToDraft(unlimited);
+    expect(draftFromSettings.maxBuyPrice).toBe('');
+    expect(draftFromSettings.minProfit).toBe('');
+    expect(draftFromSettings.allowedCategories).toEqual(['手机']);
+    expect(draftFromSettings.allowedCategories).not.toBe(unlimited.allowedCategories);
+    expect(draftFromSettings.bannedBrandKeywords).not.toBe(unlimited.bannedBrandKeywords);
+    expect(draftFromSettings.requireQualified).not.toBe(unlimited.requireQualified);
+    expect(draftFromSettings.virtualKeywords).not.toBe(unlimited.virtualKeywords);
   });
 });
 
@@ -191,13 +223,42 @@ describe('行情与候选展示格式化', /* 当前测试组验证零值与未�
   });
 });
 
-// draft 是草稿展示与编辑转换测试使用的完整服务端模型，发货地已选择。
+describe('成本参数关键词表的文本解析与回填', /* 当前测试组验证分隔符、去空项、保序去重与往返。 */ () => {
+  test('空白输入解析为空数组', /* 当前回调验证留空等价于不限制。 */ () => {
+    expect(parseCostKeywordList('')).toEqual([]);
+    expect(parseCostKeywordList('   \n  \n ')).toEqual([]);
+  });
+
+  test('换行与中英文逗号都是分隔符', /* 当前回调验证用户不必关心统一使用哪种分隔符。 */ () => {
+    expect(parseCostKeywordList('平板电脑\n手机,耳机，相机')).toEqual(['平板电脑', '手机', '耳机', '相机']);
+  });
+
+  test('空项剔除且保序去重', /* 当前回调验证重复关键词不会让同一条规则被重复命中。 */ () => {
+    expect(parseCostKeywordList('苹果,,苹果\n 华为 \n苹果')).toEqual(['苹果', '华为']);
+  });
+
+  test('关键词两端空白被去除但内部空格保留', /* 当前回调验证品牌词内部的空格不会被拆开。 */ () => {
+    expect(parseCostKeywordList('  iPad Pro  \n Kindle Paperwhite ')).toEqual(['iPad Pro', 'Kindle Paperwhite']);
+  });
+
+  test('数组还原为逐行文本后解析回相同数组', /* 当前回调验证服务端值回填再提交不会丢失或改写关键词。 */ () => {
+    // keywords 是服务端返回的关键词数组，含内部空格与多个条目。
+    const keywords = ['平板电脑', 'iPad Pro', 'Kindle Paperwhite'];
+    expect(parseCostKeywordList(formatCostKeywordList(keywords))).toEqual(keywords);
+  });
+
+  test('空数组还原为空串', /* 当前回调验证不限制的表不会渲染出多余分隔符。 */ () => {
+    expect(formatCostKeywordList([])).toBe('');
+  });
+});
+
+// draft 是草稿展示与编辑转换测试使用的完整服务端模型，发货地已选择；writeDegradedReason 为空串表示文案由 AI 生成。
 const draft: ResaleDraft = {
   id: 21, purchaseId: 3, listedCookieId: 'cookie-1', title: '二手显示器', description: '成色良好', price: '169.00',
   originalPrice: '199.00', quantity: 1, postageMode: 'fixed', postage: '12.00',
   location: { area: '滨江区', city: '杭州市', divisionId: '330108', longitude: 120.2, latitude: 30.2, poiId: 'poi-1', poiName: '某小区', province: '浙江省' },
   catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '7001', imageIds: [7, 9], status: 'draft',
-  publishedItemId: '', publishedItemUrl: '', createdAt: 1700000200, updatedAt: 1700000300,
+  publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1700000200, updatedAt: 1700000300,
 };
 
 describe('验货与上架草稿展示格式化', /* 当前测试组验证门禁相关状态与发货地缺失不会被渲染成可发布的样子。 */ () => {

@@ -1,8 +1,10 @@
 import { AlertTriangle, ClipboardCheck, Edit3, ImagePlus, MapPin, PackageCheck, Plus, Save, Send, ShieldAlert, Sparkles, Store, Trash2, X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import ConfirmDialog from '../../../../shared/ui/ConfirmDialog';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
 import type { ResaleLocationValue } from '../../../../shared/ui/resaleLocation';
+import StatusNotice, { type StatusNoticeState, type StatusNoticeTone } from '../../../../shared/ui/StatusNotice';
 import {
   draftToEditDraft,
   formatDraftLocation,
@@ -47,6 +49,12 @@ const RESALE_DRAFT_PUBLISH_CONFIRM = '确定发布这条上架草稿吗？发布
 
 /** RESALE_DRAFT_DELETE_CONFIRM 是删除前的确认文案；删除不可恢复。 */
 const RESALE_DRAFT_DELETE_CONFIRM = '确定删除这条上架草稿吗？删除后无法恢复。';
+
+/**
+ * RESALE_DRAFT_DEGRADED_PREFIX 是写稿降级提示的固定前缀。
+ * 降级草稿的标题与描述来自确定性模板而不是 AI 写稿，发布前必须由人工逐字审核，因此提示不能省略。
+ */
+const RESALE_DRAFT_DEGRADED_PREFIX = '文案非 AI 生成，需人工审核后才能发布：';
 
 /**
  * parseDraftMoneyCents 把元字符串解析为分，解析失败返回 null。
@@ -119,11 +127,26 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
   const [gateReading, setGateReading] = useState(false);
   // gateTokenRef 记录最新一次门禁读取的本地序号；只有最后一次选择的读数落地后才能清除读取中状态。
   const gateTokenRef = useRef(0);
+  // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与草稿列表混存。
+  const [notice, setNotice] = useState<StatusNoticeState | null>(null);
+  // pendingPublishId 保存等待二次确认发布的草稿主键；null 表示当前没有待确认的发布。
+  const [pendingPublishId, setPendingPublishId] = useState<number | null>(null);
+  // pendingRemovalId 保存等待二次确认删除的草稿主键；null 表示当前没有待确认的删除。
+  const [pendingRemovalId, setPendingRemovalId] = useState<number | null>(null);
+  // editingDegradedReason 保存正在编辑的草稿的写稿降级原因；空串表示该草稿文案由 AI 正常生成，无需人工审核提示。
+  const [editingDegradedReason, setEditingDegradedReason] = useState('');
+
+  // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡草稿列表。
+  const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
+    setNotice({ message, tone });
+  };
 
   // selectableAccounts 是已启用且持有凭证的账号；没有凭证的账号无法执行平台发布，不进入可选列表。
   const selectableAccounts = accounts.filter(/* account 是账号选项列表中的单个账号摘要。 */ account => account.enabled && account.hasCookie);
   // gateMatchesSelection 表示当前门禁读数是否属于使用者最新选定的采购单；旧采购单的读数不得套到新选择上。
   const gateMatchesSelection = purchaseId !== null && latestInspectionPurchaseId === purchaseId;
+  // noticeNode 是页内提示节点；编辑器关闭时展示在页面顶部，打开时展示在编辑器浮窗内，避免提示被遮罩盖住。
+  const noticeNode = <StatusNotice message={notice?.message ?? ''} tone={notice?.tone} onDismiss={/* dismissNotice 用户关闭当前提示。 */ () => setNotice(null)} />;
   // gateReadingText 是门禁读数的用户可见文本；读数仍在等待时只能展示等待文案，读数为 null 时必须展示「尚无可用通过结论」，绝不渲染成已通过。
   const gateReadingText = purchaseId === null
     ? '请先选择采购单，系统会读取该采购单的最新验货结论。'
@@ -160,13 +183,14 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
   // openCreateEditor 打开空白草稿编辑器；未选择采购单时不允许凭空生成草稿。
   const openCreateEditor = (): void => {
     if (purchaseId === null) {
-      alert('请先选择要生成草稿的采购单');
+      showNotice('请先选择要生成草稿的采购单', 'warning');
       return;
     }
     setEditingID(null);
     setDraft(emptyResaleDraftDraft());
     setRecommendKeyword('');
     setRecommendHint('');
+    setEditingDegradedReason('');
     setEditorOpen(true);
   };
 
@@ -176,15 +200,18 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
     setDraft(draftToEditDraft(item));
     setRecommendKeyword('');
     setRecommendHint('');
+    setEditingDegradedReason(item.writeDegradedReason);
     setEditorOpen(true);
   };
 
-  // closeEditor 关闭编辑器并丢弃尚未提交的表单修改。
+  // closeEditor 关闭编辑器并丢弃尚未提交的表单修改；编辑器内产生的提示随编辑器一起作废，避免关闭后仍在页面顶部显示过期的失败原因。
   const closeEditor = (): void => {
     setEditingID(null);
     setDraft(emptyResaleDraftDraft());
     setRecommendKeyword('');
     setRecommendHint('');
+    setEditingDegradedReason('');
+    setNotice(null);
     setEditorOpen(false);
     setImagePickerOpen(false);
     setLocationPickerOpen(false);
@@ -226,11 +253,11 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
   // runRecommend 在使用者明确点击时发起一次类目推荐；返回 null 时不得写入任何类目值，只能提示使用者手填。
   const runRecommend = async (): Promise<void> => {
     if (draft.listedCookieId.trim() === '') {
-      alert('请先选择上架账号');
+      showNotice('请先选择上架账号', 'warning');
       return;
     }
     if (recommendKeyword.trim() === '') {
-      alert('请填写类目关键词');
+      showNotice('请填写类目关键词', 'warning');
       return;
     }
     try {
@@ -251,72 +278,72 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
         ? '平台未给出频道类目主键，请手动补全后再提交。'
         : '已按平台推荐写入类目，提交前请核对。');
     } catch (/* recommendError 是类目推荐失败原因，Hook 已保存用户可见错误。 */ recommendError) {
-      alert(`获取类目推荐失败：${(recommendError as Error).message}`);
+      showNotice(`获取类目推荐失败：${(recommendError as Error).message}`, 'warning');
     }
   };
 
   // saveDraft 校验草稿后生成或覆盖一条上架草稿；全部校验在发起请求前完成，避免产生必然被拒绝的请求。
   const saveDraft = async (): Promise<void> => {
     if (editingID === null && purchaseId === null) {
-      alert('请先选择要生成草稿的采购单');
+      showNotice('请先选择要生成草稿的采购单', 'warning');
       return;
     }
     if (draft.listedCookieId.trim() === '') {
-      alert('请选择上架账号');
+      showNotice('请选择上架账号', 'warning');
       return;
     }
     if (editingID !== null && draft.title.trim() === '') {
-      alert('请填写商品标题');
+      showNotice('请填写商品标题', 'warning');
       return;
     }
     if (draft.title.length > RESALE_DRAFT_TITLE_MAX_CHARS) {
-      alert(`商品标题超过 ${RESALE_DRAFT_TITLE_MAX_CHARS} 字符上限，请删减后再提交`);
+      showNotice(`商品标题超过 ${RESALE_DRAFT_TITLE_MAX_CHARS} 字符上限，请删减后再提交`, 'warning');
       return;
     }
     if (draft.description.length > RESALE_DRAFT_DESCRIPTION_MAX_CHARS) {
-      alert(`商品描述超过 ${RESALE_DRAFT_DESCRIPTION_MAX_CHARS} 字符上限，请删减后再提交`);
+      showNotice(`商品描述超过 ${RESALE_DRAFT_DESCRIPTION_MAX_CHARS} 字符上限，请删减后再提交`, 'warning');
       return;
     }
     // priceCents 是解析后的售价，单位为分；null 表示格式非法。
     const priceCents = parseDraftMoneyCents(draft.price);
     if (priceCents === null) {
-      alert('售价格式错误，请填写如 199.00 的金额');
+      showNotice('售价格式错误，请填写如 199.00 的金额', 'warning');
       return;
     }
     if (priceCents <= 0) {
-      alert('售价必须大于零');
+      showNotice('售价必须大于零', 'warning');
       return;
     }
     // originalPriceCents 是解析后的原价，单位为分；留空表示不展示原价。
     const originalPriceCents = parseDraftMoneyCents(draft.originalPrice);
     if (originalPriceCents === null) {
-      alert('原价格式错误，请填写如 299.00 的金额或留空');
+      showNotice('原价格式错误，请填写如 299.00 的金额或留空', 'warning');
       return;
     }
     if (originalPriceCents < 0) {
-      alert('原价不能为负数');
+      showNotice('原价不能为负数', 'warning');
       return;
     }
     // postageCents 是解析后的邮费金额，单位为分；包邮模式不读输入，固定按 0 处理。
     const postageCents = draft.postageMode === 'free' ? 0 : parseDraftMoneyCents(draft.postage);
     if (postageCents === null) {
-      alert('邮费格式错误，请填写如 12.00 的金额');
+      showNotice('邮费格式错误，请填写如 12.00 的金额', 'warning');
       return;
     }
     if (draft.postageMode === 'fixed' && postageCents <= 0) {
-      alert('固定邮费时邮费金额必须大于零');
+      showNotice('固定邮费时邮费金额必须大于零', 'warning');
       return;
     }
     if (draft.catId.trim() === '' || draft.catName.trim() === '' || draft.channelCatId.trim() === '') {
-      alert('类目三项（类目主键、类目名称、频道类目主键）必须齐全');
+      showNotice('类目三项（类目主键、类目名称、频道类目主键）必须齐全', 'warning');
       return;
     }
     if ([draft.listedCookieId, draft.catId, draft.catName, draft.channelCatId, draft.tbCatId].some(/* id 是参与长度校验的单个标识文本。 */ id => id.length > RESALE_DRAFT_ID_MAX_CHARS)) {
-      alert(`账号与类目标识超过 ${RESALE_DRAFT_ID_MAX_CHARS} 字符上限，请删减后再提交`);
+      showNotice(`账号与类目标识超过 ${RESALE_DRAFT_ID_MAX_CHARS} 字符上限，请删减后再提交`, 'warning');
       return;
     }
     if (draft.imageIds.length > RESALE_INSPECTION_IMAGE_MAX) {
-      alert(`实拍图超过 ${RESALE_INSPECTION_IMAGE_MAX} 张上限，请删减后再提交`);
+      showNotice(`实拍图超过 ${RESALE_INSPECTION_IMAGE_MAX} 张上限，请删减后再提交`, 'warning');
       return;
     }
     // payload 是本次提交给服务端的草稿；包邮时邮费金额归一为 0.00，避免包邮模式带着旧金额被拒。
@@ -329,39 +356,58 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
       }
       closeEditor();
     } catch (/* saveError 是草稿生成或保存失败原因，Hook 已保存用户可见错误。 */ saveError) {
-      alert(`${editingID === null ? '生成上架草稿失败' : '保存上架草稿失败'}：${(saveError as Error).message}`);
+      showNotice(`${editingID === null ? '生成上架草稿失败' : '保存上架草稿失败'}：${(saveError as Error).message}`, 'warning');
     }
   };
 
-  // publishDraftItem 校验发布门禁后发布一条草稿；发布是一次真实平台请求，一次点击最多对应一次请求。
-  const publishDraftItem = async (item: /* item 是使用者点击发布的那条草稿。 */ ResaleDraft): Promise<void> => {
-    // missing 是当前草稿缺失的发布门禁项；缺项时不得发出必然被平台或服务端拒绝的请求。
+  // requestDraftPublish 校验发布门禁并记录待确认的主键；真正的发布必须等用户在确认框里再次确认。
+  const requestDraftPublish = (item: /* item 是使用者点击发布的那条草稿。 */ ResaleDraft): void => {
+    // missing 是当前草稿缺失的发布门禁项；缺项时不得打开确认框，也不得发出必然被平台或服务端拒绝的请求。
     const missing = missingPublishRequirements(item);
     if (missing.length > 0) {
-      alert(`发布前还缺：${missing.join('、')}`);
+      showNotice(`发布前还缺：${missing.join('、')}`, 'warning');
       return;
     }
-    if (!confirm(RESALE_DRAFT_PUBLISH_CONFIRM)) return;
+    setPendingPublishId(item.id);
+  };
+
+  // confirmDraftPublish 执行用户已确认的发布；发布后无论成败都关闭确认框，避免重复提交。
+  const confirmDraftPublish = async (): Promise<void> => {
+    // targetId 是本次已确认发布的草稿主键；确认框关闭后该值不再可用，因此先读出。
+    const targetId = pendingPublishId;
+    setPendingPublishId(null);
+    if (targetId === null) return;
     try {
-      await publishDraft(item.id);
+      await publishDraft(targetId);
+      showNotice('已发布上架草稿', 'success');
     } catch (/* publishError 是发布失败原因，Hook 已保存用户可见错误。 */ publishError) {
-      alert(`发布上架草稿失败：${(publishError as Error).message}`);
+      showNotice(`发布上架草稿失败：${(publishError as Error).message}`, 'warning');
     }
   };
 
-  // removeDraftItem 在使用者确认后删除一条可编辑草稿。
-  const removeDraftItem = async (item: /* item 是使用者点击删除的那条草稿。 */ ResaleDraft): Promise<void> => {
-    if (!confirm(RESALE_DRAFT_DELETE_CONFIRM)) return;
+  // requestDraftRemoval 只记录待确认的主键；真正的删除必须等用户在确认框里再次确认。
+  const requestDraftRemoval = (item: /* item 是使用者点击删除的那条草稿。 */ ResaleDraft): void => {
+    setPendingRemovalId(item.id);
+  };
+
+  // confirmDraftRemoval 执行用户已确认的删除；删除后无论成败都关闭确认框，避免重复提交。
+  const confirmDraftRemoval = async (): Promise<void> => {
+    // targetId 是本次已确认删除的草稿主键；确认框关闭后该值不再可用，因此先读出。
+    const targetId = pendingRemovalId;
+    setPendingRemovalId(null);
+    if (targetId === null) return;
     try {
-      await removeDraft(item.id);
+      await removeDraft(targetId);
+      showNotice('已删除上架草稿', 'success');
     } catch (/* removeError 是删除失败原因，Hook 已保存用户可见错误。 */ removeError) {
-      alert(`删除上架草稿失败：${(removeError as Error).message}`);
+      showNotice(`删除上架草稿失败：${(removeError as Error).message}`, 'warning');
     }
   };
 
   return (
     <div className="min-w-0 space-y-8 animate-fade-in">
       {error && <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {!editorOpen && noticeNode}
       <PageHeader title="上架草稿" description="只有最新验货结论为通过的采购单才能生成与发布草稿；发布后草稿锁定，不能再编辑或删除。">
         <div className="flex items-center gap-2 text-xs text-slate-500"><ClipboardCheck className="h-4 w-4 text-sky-500" />验货结论是生成与发布的唯一门禁</div>
       </PageHeader>
@@ -408,14 +454,15 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
                 <div><dt className="text-slate-500">实拍图</dt><dd className="mt-0.5 font-bold text-slate-700">{formatImageCount(item.imageIds.length)}</dd></div>
                 <div><dt className="text-slate-500">频道类目</dt><dd className="mt-0.5 font-bold text-slate-700">{item.channelCatId || '未填'}</dd></div>
               </dl>
+              {item.writeDegradedReason.trim() !== '' && <p className="mt-3 text-xs text-amber-700">{`${RESALE_DRAFT_DEGRADED_PREFIX}${item.writeDegradedReason}`}</p>}
               {item.status === 'uncertain' && <p className="mt-3 flex items-center gap-2 text-xs font-bold text-rose-700"><AlertTriangle className="h-4 w-4" />远端结果不确定，禁止自动重放，必须人工核对后再处理。</p>}
               {item.status === 'published' && <p className="mt-3 text-xs text-emerald-700">已上架商品：{item.publishedItemId || '平台未返回商品标识'}{item.publishedItemUrl ? ` · ${item.publishedItemUrl}` : ''}</p>}
               {missing.length > 0 && <p className="mt-3 text-xs text-amber-700">发布前还缺：{missing.join('、')}</p>}
               {item.status === 'draft' && (
                 <div className="mt-5 flex gap-2">
                   <button type="button" onClick={/* callback 打开当前草稿编辑器。 */ () => openEditEditor(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700"><Edit3 className="h-3.5 w-3.5" />编辑</button>
-                  <button type="button" disabled={saving} onClick={/* callback 发布当前草稿。 */ () => void publishDraftItem(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"><Send className="h-3.5 w-3.5" />发布上架</button>
-                  <button type="button" disabled={saving} onClick={/* callback 删除当前草稿。 */ () => void removeDraftItem(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" />删除</button>
+                  <button type="button" disabled={saving} onClick={/* callback 请求发布当前草稿，由确认框二次确认。 */ () => requestDraftPublish(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"><Send className="h-3.5 w-3.5" />发布上架</button>
+                  <button type="button" disabled={saving} onClick={/* callback 请求删除当前草稿，由确认框二次确认。 */ () => requestDraftRemoval(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" />删除</button>
                 </div>
               )}
             </article>
@@ -437,6 +484,8 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
             </div>
 
             <div className="modal-body space-y-5">
+              {noticeNode}
+              {editingDegradedReason !== '' && <p className="text-xs text-amber-700">{`${RESALE_DRAFT_DEGRADED_PREFIX}${editingDegradedReason}`}</p>}
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-2">
                   <label htmlFor="resale-draft-account" className="block text-sm font-bold text-gray-800">上架账号</label>
@@ -538,6 +587,24 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
 
       {LibraryImageIDPicker && <LibraryImageIDPicker open={imagePickerOpen} maxSelect={RESALE_INSPECTION_IMAGE_MAX} initialSelected={draft.imageIds} title="选择上架实拍图" onClose={/* callback 关闭实拍图选择器而不改动已选图片。 */ () => setImagePickerOpen(false)} onSelect={applyPickedImages} />}
       {ResaleLocationPicker && <ResaleLocationPicker open={locationPickerOpen} onClose={/* callback 关闭发货地选择器而不改动已选发货地。 */ () => setLocationPickerOpen(false)} onConfirm={applyPickedLocation} />}
+      <ConfirmDialog
+        open={pendingPublishId !== null}
+        title="发布上架草稿"
+        message={RESALE_DRAFT_PUBLISH_CONFIRM}
+        confirmLabel="确认发布上架草稿"
+        cancelLabel="取消"
+        onConfirm={/* confirmPublish 用户确认后执行发布。 */ () => void confirmDraftPublish()}
+        onCancel={/* cancelPublish 用户放弃发布，草稿保持不变。 */ () => setPendingPublishId(null)}
+      />
+      <ConfirmDialog
+        open={pendingRemovalId !== null}
+        title="删除上架草稿"
+        message={RESALE_DRAFT_DELETE_CONFIRM}
+        confirmLabel="确认删除上架草稿"
+        cancelLabel="取消"
+        onConfirm={/* confirmRemoval 用户确认后执行删除。 */ () => void confirmDraftRemoval()}
+        onCancel={/* cancelRemoval 用户放弃删除，草稿保持不变。 */ () => setPendingRemovalId(null)}
+      />
     </div>
   );
 };

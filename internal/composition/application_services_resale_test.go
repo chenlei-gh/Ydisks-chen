@@ -36,11 +36,12 @@ func newResaleCompositionFixture(t *testing.T) (*db.Store, *adapter.ResaleDepend
 	return store, deps, func() { _ = sqlDB.Close() }
 }
 
-// TestBuildResaleServiceAssemblesWithoutPlatformCalls 验证转卖服务集合的十个应用服务全部装配，
+// TestBuildResaleServiceAssemblesWithoutPlatformCalls 验证转卖服务集合的十一个应用服务全部装配，
 // 且装配过程绝不调用平台客户端工厂：行情搜索只能在使用者触发时发起一次平台请求，
 // 装配期构造适配器、读取配置或写入审计都不允许碰到平台。
 // 图片库与单品发布服务均传 nil：发布能力降级为缺失，但验货与草稿两个服务必须照常装配。
 // 销售单、退货与毛利三个服务是第四批新增的必需能力，没有降级形态，因此也必须全部装配。
+// 转卖闭环服务是第五批新增的必需能力：它只读写本地数据，同样没有降级形态。
 func TestBuildResaleServiceAssemblesWithoutPlatformCalls(t *testing.T) {
 	// _, deps、cleanup 分别是未使用的仓储入口、转卖适配器工厂与清理函数。
 	_, deps, cleanup := newResaleCompositionFixture(t)
@@ -62,8 +63,8 @@ func TestBuildResaleServiceAssemblesWithoutPlatformCalls(t *testing.T) {
 	}
 	if set.Service == nil || set.FloorLookupService == nil || set.MarketService == nil || set.CandidateService == nil ||
 		set.ScreeningService == nil || set.InspectionService == nil || set.DraftService == nil ||
-		set.SaleService == nil || set.ReturnService == nil || set.ProfitService == nil {
-		t.Fatalf("十个服务必须全部装配: %+v", set)
+		set.SaleService == nil || set.ReturnService == nil || set.ProfitService == nil || set.PipelineService == nil {
+		t.Fatalf("十一个服务必须全部装配: %+v", set)
 	}
 	if clientCalls != 0 {
 		t.Fatalf("装配不得调用平台客户端工厂: calls=%d", clientCalls)

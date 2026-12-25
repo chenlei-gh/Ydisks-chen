@@ -30,7 +30,8 @@ const (
 // MarketSample 是行情样本的应用模型；金额单位一律为分。
 // 一条样本对应平台搜索结果中的一个在售商品，只保留选品需要的非敏感字段，不含任何账号凭证。
 type MarketSample struct {
-	// ID 是样本主键；平台刚返回的样本还没有主键，由存储层写入后回填。
+	// ID 是样本主键；平台刚返回的样本还没有主键，落库后由 MarketService 按 ReplaceKeywordSamples 的返回值回填。
+	// 搜索响应里的样本必然已落库，因此该主键必须非零：前端「录入候选池」靠它按主键定位使用者点选的那一条。
 	ID int64
 	// UserID 是样本所属用户；搜索是人工行为，因此按用户归属而不是按账号归属。
 	UserID int64
@@ -94,8 +95,10 @@ type MarketSearcher interface {
 
 // MarketSampleStore 是行情样本持久化端口。
 type MarketSampleStore interface {
-	// ReplaceKeywordSamples 用本次搜索结果整批替换该用户该关键词的旧样本，返回实际写入条数。
-	ReplaceKeywordSamples(ctx context.Context, userID int64, keyword string, samples []MarketSample) (int, error)
+	// ReplaceKeywordSamples 用本次搜索结果整批替换该用户该关键词的旧样本，返回新样本主键列表。
+	// 主键按入参顺序与 samples 一一对应（ids[i] 属于 samples[i]），搜索响应据此带上可用的样本主键；
+	// 失败时返回 nil 列表。实现方不得原地改写入参切片：归属与时间补全由本层负责，写入方不得篡改。
+	ReplaceKeywordSamples(ctx context.Context, userID int64, keyword string, samples []MarketSample) ([]int64, error)
 	// ListByKeyword 按采样时间倒序返回该用户该关键词的样本；limit 小于等于 0 时由存储层取默认值。
 	ListByKeyword(ctx context.Context, userID int64, keyword string, limit int) ([]MarketSample, error)
 	// ListCategories 返回该用户已有样本的去重类目列表，供前端筛选。
@@ -104,13 +107,16 @@ type MarketSampleStore interface {
 	StatsByKeyword(ctx context.Context, userID int64, keyword string) (MarketStats, error)
 	// StatsByCategory 聚合该用户该类目的行情统计；没有样本时返回零值统计而不是错误。
 	StatsByCategory(ctx context.Context, userID int64, category string) (MarketStats, error)
+	// Get 按用户隔离读取单条样本；不存在或不属于该用户时返回 ErrMarketSampleNotFound。
+	// 供「样本 → 候选池」闭环按主键定位使用者点选的那一条；按关键词整批拉取无法定位到具体样本。
+	Get(ctx context.Context, userID, id int64) (MarketSample, error)
 }
 
 // MarketSearchResult 是一次手动行情搜索的完整结果。
 type MarketSearchResult struct {
 	// Keyword 是规范化后的搜索关键词。
 	Keyword string
-	// Samples 是本次搜索落库的在售商品，归属用户、关键词与采样时间已补全。
+	// Samples 是本次搜索落库的在售商品，归属用户、关键词、采样时间与落库主键已补全。
 	Samples []MarketSample
 	// Stats 是落库后重新聚合的行情统计，保证展示的统计与库里样本一致。
 	Stats MarketStats
@@ -146,6 +152,11 @@ func NewMarketService(searcher MarketSearcher, samples MarketSampleStore) (*Mark
 // 路线图约束是「手动、单页、不轮询」：翻页、轮询与自动重试都会放大平台请求频率，
 // 因此 HasMore 只透传给前端展示，绝不在本方法里触发第二次请求。
 //
+// 落库后必须把主键回填到返回的样本上：返回的样本就是本次落库的那一批，
+// 不带主键的话前端「录入候选池」只能拿到 0，而按关键词重新列表既不能保证顺序对齐
+// （同批样本采样时间相同，排序退化为写入顺序倒序），也不能保证 item_id 唯一，无法可靠定位点选的那一条。
+// 主键数量与样本数量不一致属于端口契约被破坏，必须报错而不是静默返回缺主键的结果。
+//
 // keyword 为空或超过长度上限、accountID 为空时返回 ValidationError，并且不会发起任何平台请求。
 // 平台错误原样返回：不重试、不包装成「稍后重试」，风控中止由适配器层负责。
 func (s *MarketService) SearchMarket(ctx context.Context, userID int64, accountID, keyword string) (MarketSearchResult, error) {
@@ -179,11 +190,23 @@ func (s *MarketService) SearchMarket(ctx context.Context, userID int64, accountI
 		// 用发起时刻才能让「最近一次搜索」在统计与展示上口径一致。
 		sample.SampledAtUnix = now
 		sample.CreatedAtUnix = now
+		// 落库前主键一律清零：平台结果不应自带主键，自带值也不得覆盖库内自增主键。
+		sample.ID = 0
 		stored = append(stored, sample)
 	}
-	// _, replaceErr 保存整批替换的失败原因；替换失败时不得继续返回统计，否则展示的统计与库里样本不一致。
-	if _, replaceErr := s.samples.ReplaceKeywordSamples(ctx, userID, normalizedKeyword, stored); replaceErr != nil {
+	// ids、replaceErr 保存整批替换返回的新样本主键与失败原因；替换失败时不得继续返回统计，
+	// 否则展示的统计与库里样本不一致。
+	ids, replaceErr := s.samples.ReplaceKeywordSamples(ctx, userID, normalizedKeyword, stored)
+	if replaceErr != nil {
 		return MarketSearchResult{}, replaceErr
+	}
+	// 主键数量必须与样本数量一一对应；对不上说明端口实现有缺陷，此时宁可报错也不能返回缺主键的样本。
+	if len(ids) != len(stored) {
+		return MarketSearchResult{}, fmt.Errorf("行情样本落库主键数量不一致：样本 %d 条，主键 %d 个", len(stored), len(ids))
+	}
+	// index 是当前回填主键的样本下标。
+	for index := range stored {
+		stored[index].ID = ids[index]
 	}
 	// stats、statsErr 保存落库后重新聚合的统计与失败原因。
 	stats, statsErr := s.samples.StatsByKeyword(ctx, userID, normalizedKeyword)
@@ -243,7 +266,7 @@ func normalizeMarketKeyword(keyword string) (string, error) {
 }
 
 // ScreeningService 编排候选商品的四层筛选；全程本地计算，不产生任何平台请求。
-// 行情统计读取的是已落库样本，流动性参照按类目读已售耗时明细，规则配置在本批次仍不可用（见 ScreenCandidate 说明）。
+// 行情统计读取的是已落库样本，流动性参照按类目读已售耗时明细，筛选规则全部取自用户保存的成本参数（见 ScreenCandidate 说明）。
 type ScreeningService struct {
 	// candidates 是选品池持久化端口。
 	candidates CandidateRepository
@@ -282,8 +305,8 @@ func NewScreeningService(candidates CandidateRepository, costs CostSettingsRepos
 // 流动性：按候选类目读取本账号已售采购单的「上架到售出天数」中位数；没有同类已售数据时传零值，
 // 候选仍走「流动性未知」路径，行为与没有数据源时完全一致。读取失败必须报错，不得静默降级。
 //
-// 规则：使用内置默认 ScreeningRules，类目白名单、买入上限、三张关键词表、压货阈值与最低毛利全部留空（等于不限制），
-// 只有成本参数取自用户保存值。规则配置化属于后续批次，本批次不引入新的配置面。
+// 规则：全部取自用户保存的成本参数——类目白名单、买入上限、三张关键词表、压货阈值与最低毛利，
+// 空集合与 0 一律表示不限制。规则校验在保存成本参数时完成，本方法只负责组装。
 //
 // 结论写回：按第 1 步读到的完整候选只改 Decision 与 UpdatedAtUnix 再整体覆盖，
 // 原文与解析结果保持原样，不会因为筛选而被改写。
@@ -305,8 +328,17 @@ func (s *ScreeningService) ScreenCandidate(ctx context.Context, userID, candidat
 	if statsErr != nil {
 		return ScreeningResult{}, statsErr
 	}
-	// rules 是本批次内置的默认规则，只有成本参数来自用户配置。
-	rules := ScreeningRules{CostSettings: settings}
+	// rules 是按用户保存的成本参数组装出的四层筛选规则；空集合与 0 表示不限制。
+	rules := ScreeningRules{
+		AllowedCategories:   settings.AllowedCategories,
+		MaxBuyPriceCents:    settings.MaxBuyPriceCents,
+		BannedBrandKeywords: settings.BannedBrandKeywords,
+		RequireQualified:    settings.RequireQualified,
+		VirtualKeywords:     settings.VirtualKeywords,
+		CostSettings:        settings,
+		MaxPressureDays:     settings.PressureDays,
+		MinProfitCents:      settings.MinProfitCents,
+	}
 	// liquidity、liquidityErr 保存该候选类目的流动性参照与读取失败原因。
 	liquidity, liquidityErr := s.liquidity.LiquidityStatsByCategory(ctx, userID, candidate.Parsed.Category)
 	if liquidityErr != nil {

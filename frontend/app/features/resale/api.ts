@@ -23,6 +23,7 @@ import type {
   ResaleProfitPurchaseRowTransport,
   ResaleProfitSummaryTransport,
   ResaleProfitTotalsTransport,
+  ResalePurchaseFromCandidateRequestTransport,
   ResalePurchaseRequestTransport,
   ResalePurchaseTransport,
   ResalePressureAdviceTransport,
@@ -91,6 +92,7 @@ export const toPurchase = (dto: ResalePurchaseTransport): ResalePurchase => ({
   listedItemId: dto.listed_item_id,
   boughtAt: dto.bought_at,
   listedAt: dto.listed_at,
+  candidateId: dto.candidate_id,
   createdAt: dto.created_at,
   updatedAt: dto.updated_at,
 });
@@ -102,6 +104,13 @@ export const toCostSettings = (dto: ResaleCostSettingsTransport): ResaleCostSett
   defaultSellShipping: dto.default_sell_shipping,
   defaultTargetProfit: dto.default_target_profit,
   pressureDays: dto.pressure_days,
+  // 响应里的四张表保证是数组；防御性归一为空数组，避免非数组载荷让页面的关键词列表遍历失败。
+  allowedCategories: Array.isArray(dto.allowed_categories) ? [...dto.allowed_categories] : [],
+  bannedBrandKeywords: Array.isArray(dto.banned_brand_keywords) ? [...dto.banned_brand_keywords] : [],
+  requireQualified: Array.isArray(dto.require_qualified) ? [...dto.require_qualified] : [],
+  virtualKeywords: Array.isArray(dto.virtual_keywords) ? [...dto.virtual_keywords] : [],
+  maxBuyPrice: dto.max_buy_price,
+  minProfit: dto.min_profit,
   updatedAt: dto.updated_at,
 });
 
@@ -131,6 +140,12 @@ const toCostSettingsRequest = (draft: ResaleCostSettingsDraft): ResaleCostSettin
   default_sell_shipping: draft.defaultSellShipping,
   default_target_profit: draft.defaultTargetProfit,
   pressure_days: draft.pressureDays,
+  allowed_categories: [...draft.allowedCategories],
+  banned_brand_keywords: [...draft.bannedBrandKeywords],
+  require_qualified: [...draft.requireQualified],
+  virtual_keywords: [...draft.virtualKeywords],
+  max_buy_price: draft.maxBuyPrice,
+  min_profit: draft.minProfit,
 });
 
 /** listResalePurchases 读取当前用户的采购台账；status 为空时返回全部状态。 */
@@ -320,6 +335,25 @@ export const getResaleMarketCategoryStats = async (category: string, options?: R
   return toMarketStats(response);
 };
 
+/** promoteSampleToCandidate 把一条已落库行情样本录入选品池；该端点不接受请求体，全程零平台请求。 */
+export const promoteSampleToCandidate = async (sampleId: number, options?: RequestControlOptions): Promise<ResaleCandidate> => {
+  // response 是录入成功后的候选传输对象；解析降级不是错误，降级原因写在候选 notes 里。
+  const response = await runContractRequest(/* signal 控制样本转候选请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/market/samples/{sample_id}/candidates', { params: { path: { sample_id: sampleId } }, signal }), options);
+  return toCandidate(response);
+};
+
+/** createPurchaseFromCandidate 由一条候选的解析结果预填并创建采购单；overrides 省略时完全不发送请求体，全部采用候选预填值。 */
+export const createPurchaseFromCandidate = async (candidateId: number, overrides?: ResalePurchaseFromCandidateRequestTransport, options?: RequestControlOptions): Promise<ResalePurchase> => {
+  // response 是创建成功后的采购单传输对象；底价由服务端按当前成本参数冻结，调用方无法指定。
+  const response = await runContractRequest(/* signal 控制候选转采购请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/candidates/{candidate_id}/purchases', {
+    params: { path: { candidate_id: candidateId } },
+    // 省略覆盖值时必须连 body 键一起省略：空对象会被序列化成无意义请求体，且服务端只容忍完全无体或合法覆盖值。
+    ...(overrides === undefined ? {} : { body: overrides }),
+    signal,
+  }), options);
+  return toPurchase(response);
+};
+
 /** addResaleCandidate 录入候选并由服务端解析原文；解析失败是降级而不是错误，返回的候选在 notes 里标注原因。 */
 export const addResaleCandidate = async (rawText: string, options?: RequestControlOptions): Promise<ResaleCandidate> => {
   // request 是录入请求体；结构化字段一律由服务端解析产出，调用方不得指定。
@@ -445,6 +479,7 @@ export const toDraft = (dto: ResaleDraftTransport): ResaleDraft => ({
   status: dto.status,
   publishedItemId: dto.published_item_id,
   publishedItemUrl: dto.published_item_url,
+  writeDegradedReason: dto.write_degraded_reason,
   createdAt: dto.created_at,
   updatedAt: dto.updated_at,
 });

@@ -3,6 +3,8 @@ package adapter
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
 	resaleapp "xianyu-go/internal/application/resale"
@@ -204,6 +206,8 @@ func TestResaleRepositoryMapsNotFoundErrors(t *testing.T) {
 }
 
 // TestResaleRepositoryCostSettingsRoundTrip 验证成本参数经适配器读写一致。
+// 四张筛选关键词表与两个金额护栏也必须逐字段往返：护栏一旦静默丢失，
+// 使用者以为设好的类目白名单与虚拟商品拦截会变成「不限制」。
 func TestResaleRepositoryCostSettingsRoundTrip(t *testing.T) {
 	// store、cleanup 是临时库与清理函数。
 	store, cleanup := newAdapterTestStore(t)
@@ -219,6 +223,12 @@ func TestResaleRepositoryCostSettingsRoundTrip(t *testing.T) {
 	input := resaleapp.CostSettings{
 		UserID: userID, PlatformFeeBps: 500, ReturnLossBps: 300,
 		DefaultSellShippingCents: 800, DefaultTargetProfitCents: 2000, UpdatedAtUnix: 1700000000,
+		AllowedCategories:   []string{"数码", "家电"},
+		BannedBrandKeywords: []string{"苹果"},
+		RequireQualified:    []string{"食品"},
+		VirtualKeywords:     []string{"卡密", "代充"},
+		MaxBuyPriceCents:    50000,
+		MinProfitCents:      3000,
 	}
 	// upsertErr 保存写入成本参数的失败原因。
 	if upsertErr := repository.UpsertCostSettings(ctx, input); upsertErr != nil {
@@ -226,8 +236,86 @@ func TestResaleRepositoryCostSettingsRoundTrip(t *testing.T) {
 	}
 	// got、getErr 保存读回结果与失败原因。
 	got, getErr := repository.GetCostSettings(ctx, userID)
-	if getErr != nil || got != input {
+	if getErr != nil || !reflect.DeepEqual(got, input) {
 		t.Fatalf("成本参数读回不符:\n got=%+v\nwant=%+v err=%v", got, input, getErr)
+	}
+}
+
+// TestResaleRepositoryCostSettingsEmptyKeywordTablesRoundTrip 验证四张关键词表全为空时，
+// 写入后读回必须是空集合而不是 nil：空集合在应用层表示「不限制」，
+// 读成 nil 会让后续比较与 JSON 序列化在两类形状之间跳变。
+func TestResaleRepositoryCostSettingsEmptyKeywordTablesRoundTrip(t *testing.T) {
+	// store、cleanup 是临时库与清理函数。
+	store, cleanup := newAdapterTestStore(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// repository 是待测适配器。
+	repository := NewResaleRepository(store)
+	// userID 是参数归属用户。
+	userID := seedResaleAdapterUser(t, store, "resale-adapter-cost-empty")
+
+	// input 是不带任何护栏的成本参数。
+	input := resaleapp.CostSettings{UserID: userID, UpdatedAtUnix: 1700000000}
+	// upsertErr 保存写入成本参数的失败原因。
+	if upsertErr := repository.UpsertCostSettings(ctx, input); upsertErr != nil {
+		t.Fatalf("UpsertCostSettings: %v", upsertErr)
+	}
+	// got、getErr 保存读回结果与失败原因。
+	got, getErr := repository.GetCostSettings(ctx, userID)
+	if getErr != nil {
+		t.Fatalf("GetCostSettings: %v", getErr)
+	}
+	// tables 是「表名、读回集合」组合，四张表都必须是非 nil 的空切片。
+	tables := []struct {
+		// name 是面向用户的表名，用于失败时定位。
+		name string
+		// got 是读回的关键词集合。
+		got []string
+	}{
+		{name: "类目白名单", got: got.AllowedCategories},
+		{name: "品牌黑名单", got: got.BannedBrandKeywords},
+		{name: "需资质关键词", got: got.RequireQualified},
+		{name: "虚拟商品关键词", got: got.VirtualKeywords},
+	}
+	// table 是当前检查的关键词表。
+	for _, table := range tables {
+		if table.got == nil || len(table.got) != 0 {
+			t.Fatalf("%s 必须读回非 nil 空集合，got=%#v", table.name, table.got)
+		}
+	}
+}
+
+// TestResaleRepositoryRejectsCorruptedKeywordTable 验证关键词表 JSON 损坏时必须报错而不是回退空集合：
+// 空集合等于「不限制」，回退会把使用者设好的护栏静默关掉，而使用者不会收到任何提示。
+func TestResaleRepositoryRejectsCorruptedKeywordTable(t *testing.T) {
+	// store、cleanup 是临时库与清理函数。
+	store, cleanup := newAdapterTestStore(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// repository 是待测适配器。
+	repository := NewResaleRepository(store)
+	// userID 是参数归属用户。
+	userID := seedResaleAdapterUser(t, store, "resale-adapter-cost-corrupt")
+
+	// 先写入一条合法成本参数，保证行存在。
+	if upsertErr := repository.UpsertCostSettings(ctx, resaleapp.CostSettings{UserID: userID, UpdatedAtUnix: 1}); upsertErr != nil {
+		t.Fatalf("UpsertCostSettings: %v", upsertErr)
+	}
+	// 直接把类目白名单列改成损坏的 JSON，模拟历史数据被外部改坏。
+	if _, execErr := store.DB.ExecContext(ctx,
+		`UPDATE resale_cost_settings SET allowed_categories_json='{bad json' WHERE user_id=?`, userID); execErr != nil {
+		t.Fatalf("写入损坏 JSON: %v", execErr)
+	}
+	// settings、settingsErr 保存读取结果与失败原因。
+	settings, settingsErr := repository.GetCostSettings(ctx, userID)
+	if settingsErr == nil || errors.Is(settingsErr, resaleapp.ErrCostSettingsNotFound) || settings.UserID != 0 {
+		t.Fatalf("关键词表损坏必须报错且不得伪装成「未设置」，got %+v err=%v", settings, settingsErr)
+	}
+	// 错误信息不得回显损坏的 JSON 正文，否则会把库里的原始内容带进日志与响应。
+	if strings.Contains(settingsErr.Error(), "bad json") {
+		t.Fatalf("错误信息不得包含损坏的 JSON 正文: %v", settingsErr)
 	}
 }
 

@@ -34,9 +34,9 @@ const registerSaleMock = vi.mocked(registerResaleSale);
 // addReturnMock 是退货登记请求的可控替身。
 const addReturnMock = vi.mocked(addResaleReturn);
 
-// listedPurchase 是已上架的采购单，是唯一能产生候选订单的状态。
+// listedPurchase 是已上架的采购单，是唯一能产生候选订单的状态；candidateId 为 0 表示手工建立。
 const listedPurchase: ResalePurchase = {
-  id: 7, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 256G',
+  id: 7, candidateId: 0, sourceItemId: 'src-7', sourceUrl: 'https://example.invalid/item/7', title: 'iPad Pro 11 256G',
   category: '平板电脑', conditionNote: '几乎全新', accessories: '原装充电器',
   buyPrice: '1200.00', buyShipping: '0.00', sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '1999.00', floorPrice: '1450.00',
   status: 'listed', listedCookieId: 'cookie-1', listedItemId: 'item-1', boughtAt: 0, listedAt: 1700000000, createdAt: 1, updatedAt: 2,
@@ -75,7 +75,7 @@ const returnRecord: ResaleReturn = {
   note: '卖家同意退款', occurredAt: 1700000300, createdAt: 1,
 };
 
-// alertSpy 记录页面通过 alert 提示的用户可见校验与失败信息。
+// alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。
 let alertSpy: ReturnType<typeof vi.spyOn>;
 
 describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退货页面的首屏读取、采购单切换、候选禁用规则与两套登记校验。 */ () => {
@@ -86,7 +86,7 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
     returnsMock.mockResolvedValue([returnRecord]);
     registerSaleMock.mockResolvedValue(sale);
     addReturnMock.mockResolvedValue(returnRecord);
-    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 拦截页面提示，避免 jsdom 未实现弹窗报错。 */ () => undefined);
+    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
   });
 
   afterEach(/* 当前回调清理页面 DOM、替身与提示拦截。 */ () => {
@@ -179,6 +179,8 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
     await waitFor(/* registerAssertion 等待成交登记请求完成。 */ () => expect(registerSaleMock).toHaveBeenCalledTimes(1));
     expect(registerSaleMock).toHaveBeenCalledWith(7, { orderId: 'ord-1', soldAt: 0 }, expect.anything());
     await waitFor(/* closedAssertion 等待浮窗收起。 */ () => expect(screen.queryByRole('dialog')).toBeNull());
+    // successNotice 是登记成功后的页内提示；浮窗已关闭，提示必须回到页面顶部。
+    expect(screen.getByRole('status').textContent).toContain('已登记销售单');
   });
 
   test('未选择采购单时拦截新增退货并提示用户', /* 当前回调验证凭空写一条退货记录在发起请求前被拦住。 */ async () => {
@@ -186,7 +188,8 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
     await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '新增退货记录' }));
-    expect(alertSpy).toHaveBeenCalledWith('请先选择要登记退货的采购单');
+    expect(screen.getByRole('status').textContent).toContain('请先选择要登记退货的采购单');
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(addReturnMock).not.toHaveBeenCalled();
   });
@@ -204,7 +207,8 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
     fireEvent.change(within(dialog).getByLabelText('责任方'), { target: { value: 'buyer' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '提交退货记录' }));
 
-    expect(alertSpy).toHaveBeenCalledWith('卖出退货必须指定销售单');
+    expect(within(dialog).getByRole('status').textContent).toContain('卖出退货必须指定销售单');
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(addReturnMock).not.toHaveBeenCalled();
   });
 
@@ -230,6 +234,8 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
 
     await waitFor(/* addAssertion 等待退货登记请求完成。 */ () => expect(addReturnMock).toHaveBeenCalledTimes(1));
     expect(addReturnMock).toHaveBeenCalledWith(7, expect.objectContaining({ saleId: 0, kind: 'buy_refund', responsibility: 'seller' }), expect.anything());
+    // successNotice 是登记成功后的页内提示；浮窗已关闭，提示必须回到页面顶部。
+    expect(screen.getByRole('status').textContent).toContain('已登记退货记录');
   });
 
   test('未选择退货类型与责任方时依次拦截并提示用户', /* 当前回调验证空串绝不静默写成任何一种取值。 */ async () => {
@@ -242,11 +248,12 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
     // dialog 是退货登记浮窗。
     const dialog = screen.getByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '提交退货记录' }));
-    expect(alertSpy).toHaveBeenCalledWith('请先选择退货类型');
+    expect(within(dialog).getByRole('status').textContent).toContain('请先选择退货类型');
 
     fireEvent.change(within(dialog).getByLabelText('退货类型'), { target: { value: 'buy_refund' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '提交退货记录' }));
-    expect(alertSpy).toHaveBeenCalledWith('请先选择责任方');
+    expect(within(dialog).getByRole('status').textContent).toContain('请先选择责任方');
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(addReturnMock).not.toHaveBeenCalled();
   });
 
@@ -264,7 +271,8 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
     fireEvent.change(within(dialog).getByLabelText('退货说明'), { target: { value: 'a'.repeat(2001) } });
     fireEvent.click(within(dialog).getByRole('button', { name: '提交退货记录' }));
 
-    expect(alertSpy).toHaveBeenCalledWith('退货说明超过 2000 字符上限，请删减后再提交');
+    expect(within(dialog).getByRole('status').textContent).toContain('退货说明超过 2000 字符上限，请删减后再提交');
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(addReturnMock).not.toHaveBeenCalled();
   });
 
@@ -317,7 +325,8 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
     const dialog = screen.getByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '提交销售单' }));
 
-    await waitFor(/* alertAssertion 等待登记失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('登记销售单失败：订单不属于该采购单的上架账号与商品'));
+    await waitFor(/* noticeAssertion 等待登记失败提示出现在浮窗内。 */ () => expect(within(dialog).getByRole('status').textContent).toContain('登记销售单失败：订单不属于该采购单的上架账号与商品'));
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect(candidatesMock).toHaveBeenCalledTimes(1);
   });

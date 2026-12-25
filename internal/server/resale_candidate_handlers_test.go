@@ -202,6 +202,8 @@ func TestResaleCandidateEndpointsRequireAuth(t *testing.T) {
 		{http.MethodPut, "/api/v1/resale/candidates/1/decision"},
 		{http.MethodDelete, "/api/v1/resale/candidates/1"},
 		{http.MethodPost, "/api/v1/resale/candidates/1/screen"},
+		// 候选 → 采购单：未登录必须先 401，不得落到 404 泄露「候选是否存在」。
+		{http.MethodPost, "/api/v1/resale/candidates/1/purchases"},
 	}
 	// current 是当前待验证的端点。
 	for _, current := range cases {

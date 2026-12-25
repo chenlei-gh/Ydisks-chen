@@ -512,6 +512,165 @@ func TestResaleDraftListOrders(t *testing.T) {
 	}
 }
 
+// TestResaleDraftWriteDegradedReasonRoundTrip 验证写稿降级原因在创建与更新两个方向都能逐字往返。
+// 降级原因是使用者判断「标题/描述是不是 AI 写的」的唯一依据：空串表示未降级，非空表示 AI 未配置或写稿失败。
+// 更新必须由调用方传入而不是从库内继承：继承责任在应用层，本层只保证写入值不被截断或改写。
+func TestResaleDraftWriteDegradedReasonRoundTrip(t *testing.T) {
+	// s、cleanup 是临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// userID 是草稿归属用户。
+	userID := seedResaleUser(t, s, "draft-degraded")
+	// purchaseID、purchaseErr 保存采购单主键与写入失败原因。
+	purchaseID, purchaseErr := s.ResalePurchases.Create(ctx, sampleResalePurchase(userID))
+	if purchaseErr != nil {
+		t.Fatalf("写入采购单: %v", purchaseErr)
+	}
+
+	// degraded 是带降级原因的草稿；原因故意含中文、标点与多字节字符，验证按 UTF-8 原样往返。
+	degraded := sampleResaleDraft(userID, purchaseID, 1700000100)
+	degraded.WriteDegradedReason = "AI 未配置：标题与描述来自调用方兜底，不是 AI 生成。"
+	// id、createErr 保存新草稿主键与写入失败原因。
+	id, createErr := s.ResaleDrafts.Create(ctx, degraded)
+	if createErr != nil || id <= 0 {
+		t.Fatalf("Create: id=%d err=%v", id, createErr)
+	}
+	// got、getErr 保存读回的草稿与失败原因。
+	got, getErr := s.ResaleDrafts.Get(ctx, userID, id)
+	if getErr != nil {
+		t.Fatalf("Get: %v", getErr)
+	}
+	if got.WriteDegradedReason != degraded.WriteDegradedReason {
+		t.Fatalf("降级原因读回不符:\n got=%q\nwant=%q", got.WriteDegradedReason, degraded.WriteDegradedReason)
+	}
+	if !resaleDraftEqual(*got, degraded, id) {
+		t.Fatalf("读回值与写入值不一致:\n got=%+v\nwant=%+v", *got, degraded)
+	}
+
+	// cleared 是把降级原因清空后的草稿；清空必须真正落库而不是被忽略。
+	cleared := *got
+	cleared.WriteDegradedReason = ""
+	cleared.UpdatedAtUnix = 1700000200
+	// updateErr 保存覆盖写入的失败原因。
+	if updateErr := s.ResaleDrafts.Update(ctx, cleared); updateErr != nil {
+		t.Fatalf("Update: %v", updateErr)
+	}
+	// afterClear、afterClearErr 保存清空后读回的草稿与失败原因。
+	afterClear, afterClearErr := s.ResaleDrafts.Get(ctx, userID, id)
+	if afterClearErr != nil {
+		t.Fatalf("清空后 Get: %v", afterClearErr)
+	}
+	if afterClear.WriteDegradedReason != "" {
+		t.Fatalf("降级原因清空必须落库: got=%q", afterClear.WriteDegradedReason)
+	}
+
+	// inherited 是把降级原因改回非空的草稿；该列必须能被更新写入，不能像创建时间那样被强制保留。
+	inherited := *afterClear
+	inherited.WriteDegradedReason = "AI 写稿失败：上游返回超时"
+	inherited.UpdatedAtUnix = 1700000300
+	// inheritErr 保存改写降级原因的失败原因。
+	if inheritErr := s.ResaleDrafts.Update(ctx, inherited); inheritErr != nil {
+		t.Fatalf("改写降级原因: %v", inheritErr)
+	}
+	// afterInherit、afterInheritErr 保存改写后读回的草稿与失败原因。
+	afterInherit, afterInheritErr := s.ResaleDrafts.Get(ctx, userID, id)
+	if afterInheritErr != nil {
+		t.Fatalf("改写后 Get: %v", afterInheritErr)
+	}
+	if afterInherit.WriteDegradedReason != inherited.WriteDegradedReason {
+		t.Fatalf("降级原因改写必须落库:\n got=%q\nwant=%q", afterInherit.WriteDegradedReason, inherited.WriteDegradedReason)
+	}
+
+	// defaultDraft 是不带降级原因的草稿；迁移默认值必须让未写入时读回空串而不是报错。
+	defaultDraft := sampleResaleDraft(userID, purchaseID, 1700000400)
+	// defaultID、defaultErr 保存默认草稿主键与写入失败原因。
+	defaultID, defaultErr := s.ResaleDrafts.Create(ctx, defaultDraft)
+	if defaultErr != nil {
+		t.Fatalf("写入无降级原因草稿: %v", defaultErr)
+	}
+	// defaultGot、defaultGetErr 保存默认草稿读回结果与失败原因。
+	defaultGot, defaultGetErr := s.ResaleDrafts.Get(ctx, userID, defaultID)
+	if defaultGetErr != nil || defaultGot.WriteDegradedReason != "" {
+		t.Fatalf("未降级草稿必须读回空串: got=%+v err=%v", defaultGot, defaultGetErr)
+	}
+}
+
+// TestResalePurchasesCandidateIDRoundTrip 验证来源候选主键在采购单创建、读取与更新三个方向都能往返。
+// 0 表示无关联（手工建立或迁移前的历史行），非 0 是「样本 → 候选 → 采购」闭环写入的筛选来源。
+// 本列不加外键：候选可被删除而采购单是已成交的财务事实，不得因删候选而级联受影响。
+func TestResalePurchasesCandidateIDRoundTrip(t *testing.T) {
+	// s、cleanup 是临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// userID 是采购单归属用户。
+	userID := seedResaleUser(t, s, "resale-candidate-id")
+
+	// manual 是不带来源候选的手工采购单；0 必须能落库并读回。
+	manual := sampleResalePurchase(userID)
+	// manualID、manualErr 保存手工采购单主键与写入失败原因。
+	manualID, manualErr := s.ResalePurchases.Create(ctx, manual)
+	if manualErr != nil || manualID <= 0 {
+		t.Fatalf("手工采购单必须能落库: id=%d err=%v", manualID, manualErr)
+	}
+	// manualGot、manualGotErr 保存手工采购单读回结果与失败原因。
+	manualGot, manualGotErr := s.ResalePurchases.Get(ctx, userID, manualID)
+	if manualGotErr != nil || manualGot.CandidateID != 0 {
+		t.Fatalf("手工采购单来源候选必须为 0: got=%+v err=%v", manualGot, manualGotErr)
+	}
+
+	// fromCandidate 是闭环建出的采购单；来源候选故意指向一个不存在的候选主键，验证不建外键。
+	fromCandidate := sampleResalePurchase(userID)
+	fromCandidate.CandidateID = 4242
+	// candidatePurchaseID、candidateErr 保存闭环采购单主键与写入失败原因。
+	candidatePurchaseID, candidateErr := s.ResalePurchases.Create(ctx, fromCandidate)
+	if candidateErr != nil || candidatePurchaseID <= 0 {
+		t.Fatalf("闭环采购单必须能落库: id=%d err=%v", candidatePurchaseID, candidateErr)
+	}
+	// got、getErr 保存闭环采购单读回结果与失败原因。
+	got, getErr := s.ResalePurchases.Get(ctx, userID, candidatePurchaseID)
+	if getErr != nil {
+		t.Fatalf("Get: %v", getErr)
+	}
+	// expected 是写入值补上主键后的期望结果。
+	expected := fromCandidate
+	expected.ID = candidatePurchaseID
+	if *got != expected || got.CandidateID != 4242 {
+		t.Fatalf("闭环采购单读回不符:\n got=%+v\nwant=%+v", *got, expected)
+	}
+
+	// inherited 是只改标题的编辑内容；来源候选由调用方继承，本层只保证传入值落库。
+	inherited := *got
+	inherited.Title = "二手显示器（已验货）"
+	inherited.UpdatedAtUnix = 1700000900
+	// updateErr 保存编辑写入的失败原因。
+	if updateErr := s.ResalePurchases.Update(ctx, inherited); updateErr != nil {
+		t.Fatalf("Update: %v", updateErr)
+	}
+	// afterUpdate、afterUpdateErr 保存编辑后读回结果与失败原因。
+	afterUpdate, afterUpdateErr := s.ResalePurchases.Get(ctx, userID, candidatePurchaseID)
+	if afterUpdateErr != nil || *afterUpdate != inherited || afterUpdate.CandidateID != 4242 {
+		t.Fatalf("编辑后来源候选必须保留:\n got=%+v\nwant=%+v err=%v", afterUpdate, inherited, afterUpdateErr)
+	}
+
+	// dropped 是刻意把来源候选清零的编辑内容；本层不拦截，清零责任在应用层。
+	dropped := inherited
+	dropped.CandidateID = 0
+	dropped.UpdatedAtUnix = 1700001000
+	// dropErr 保存清零写入的失败原因。
+	if dropErr := s.ResalePurchases.Update(ctx, dropped); dropErr != nil {
+		t.Fatalf("清零来源候选: %v", dropErr)
+	}
+	// afterDrop、afterDropErr 保存清零后读回结果与失败原因。
+	afterDrop, afterDropErr := s.ResalePurchases.Get(ctx, userID, candidatePurchaseID)
+	if afterDropErr != nil || afterDrop.CandidateID != 0 {
+		t.Fatalf("来源候选清零必须落库: got=%+v err=%v", afterDrop, afterDropErr)
+	}
+}
+
 // TestResalePurchasesExistsByListedItem 验证实物订单判定：命中即存在，未命中与账号不匹配都返回 false。
 func TestResalePurchasesExistsByListedItem(t *testing.T) {
 	// s、cleanup 是临时库与清理函数。

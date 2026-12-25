@@ -1,16 +1,24 @@
 import { Radar, Search, Sparkles } from 'lucide-react';
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
+import StatusNotice, { type StatusNoticeState, type StatusNoticeTone } from '../../../../shared/ui/StatusNotice';
 import { formatMarketPrice, formatMarketShipping, formatMarketStats } from '../format';
 import { useResaleMarket } from '../hooks';
 import type { ResaleMarketSample } from '../types';
 
 /** 手动行情搜索页面；平台请求只在用户明确点击搜索时发起，页面不做轮询、不自动翻页、不做多关键词扫描。 */
 const ResaleMarket: React.FC = () => {
-  // market 是账号选项、关键词输入、单次搜索结果与竞态状态。
-  const { accounts, accountId, keyword, result, loadingAccounts, searching, error, changeAccountId, changeKeyword, loadAccounts, search } = useResaleMarket();
+  // market 是账号选项、关键词输入、单次搜索结果、样本转候选状态与竞态保护。
+  const { accounts, accountId, keyword, result, loadingAccounts, searching, promoting, error, changeAccountId, changeKeyword, loadAccounts, search, promoteSample } = useResaleMarket();
   // selectableAccounts 是有凭证且已启用的账号；无凭证账号无法执行平台搜索，不进入可选列表。
   const selectableAccounts = accounts.filter(/* account 是账号选项列表中的单个账号摘要。 */ account => account.enabled && account.hasCookie);
+  // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与搜索结果混存。
+  const [notice, setNotice] = useState<StatusNoticeState | null>(null);
+
+  // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡样本列表。
+  const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
+    setNotice({ message, tone });
+  };
 
   // 首屏只读取本地账号摘要；平台搜索由用户点击触发，不在挂载时发起。
   useEffect(/* 首屏副作用在页面挂载时加载账号选项，卸载后由 Hook 取消请求。 */ () => {
@@ -20,17 +28,29 @@ const ResaleMarket: React.FC = () => {
   // runSearch 校验输入后执行一次手动行情搜索；搜索期间不再接受重复点击，避免额外平台请求。
   const runSearch = async (): Promise<void> => {
     if (!accountId) {
-      alert('请选择搜索账号');
+      showNotice('请选择搜索账号', 'warning');
       return;
     }
     if (!keyword.trim()) {
-      alert('请填写搜索关键词');
+      showNotice('请填写搜索关键词', 'warning');
       return;
     }
     try {
       await search();
     } catch (/* searchError 是行情搜索失败原因，Hook 已保存用户可见错误。 */ searchError) {
-      alert(`行情搜索失败：${(searchError as Error).message}`);
+      showNotice(`行情搜索失败：${(searchError as Error).message}`, 'warning');
+    }
+  };
+
+  // promoteSampleToPool 把一条已落库样本录入选品池；样本主键由服务端回填，页面不再自行推断主键。
+  // 该动作全程零平台请求，但 Hook 在在飞期间会抛错，页面必须捕获后转为提示，不能让未捕获拒绝冒泡。
+  const promoteSampleToPool = async (sample: ResaleMarketSample): Promise<void> => {
+    try {
+      // candidate 是服务端解析后返回的新候选；解析降级仍属于成功录入，降级原因写在候选 notes 里。
+      const candidate = await promoteSample(sample.id);
+      showNotice(`已录入候选池：${candidate.parsed.brand || '未识别品牌'} ${candidate.parsed.model || '未识别型号'}（候选 #${candidate.id}）`, 'success');
+    } catch (/* promoteError 是样本转候选失败原因，Hook 已保存用户可见错误。 */ promoteError) {
+      showNotice(`录入候选池失败：${(promoteError as Error).message}`, 'warning');
     }
   };
 
@@ -42,6 +62,7 @@ const ResaleMarket: React.FC = () => {
   return (
     <div className="min-w-0 space-y-8 animate-fade-in">
       {error && <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      <StatusNotice message={notice?.message ?? ''} tone={notice?.tone} onDismiss={/* dismissNotice 用户关闭当前提示。 */ () => setNotice(null)} />
       <PageHeader title="行情搜索" description="手动搜一个关键词、一页在售商品，落库后给出中位价与分布；系统不会定时扫货，也不会自动翻页。">
         <div className="flex items-center gap-2 text-xs text-slate-500"><Radar className="h-4 w-4 text-sky-500" />单次搜索固定第 1 页</div>
       </PageHeader>
@@ -95,6 +116,9 @@ const ResaleMarket: React.FC = () => {
               <div><dt className="text-slate-500">已售</dt><dd className="mt-0.5 font-bold text-slate-700">{sample.soldCount}</dd></div>
             </dl>
             {sample.detailUrl && <p className="mt-3 truncate text-xs text-slate-500">详情页（仅供人工核对）：{sample.detailUrl}</p>}
+            <div className="mt-4 flex items-center justify-end">
+              <button type="button" disabled={promoting} onClick={/* callback 把该样本录入选品池。 */ () => void promoteSampleToPool(sample)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">{promoting ? '录入中…' : '录入候选池'}</button>
+            </div>
           </article>
         ))}
         {result && samples.length === 0 && <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500 md:col-span-2">本次搜索没有在售商品，换个关键词再试。</div>}

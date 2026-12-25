@@ -42,6 +42,8 @@ export interface ResalePurchase {
   boughtAt: number;
   /** listedAt 是实际成功上架时间（Unix 秒）；0 表示未上架或迁移前上架的历史行，调用方不能通过请求指定。 */
   listedAt: number;
+  /** candidateId 是来源选品池候选主键；0 表示手工建立或迁移前的历史行。该字段由候选转采购闭环写入，草稿不提交它。 */
+  candidateId: number;
   /** createdAt 是记录创建时间（Unix 秒）。 */
   createdAt: number;
   /** updatedAt 是最近更新时间（Unix 秒）。 */
@@ -94,6 +96,18 @@ export interface ResaleCostSettings {
   defaultTargetProfit: string;
   /** pressureDays 是压货天数阈值，超过则给出降价建议；0 表示不提醒。 */
   pressureDays: number;
+  /** allowedCategories 是四层筛选的类目白名单；空数组表示不限制，匹配语义为精确相等。 */
+  allowedCategories: string[];
+  /** bannedBrandKeywords 是品牌黑名单关键词；空数组表示不限制，匹配语义为子串包含。 */
+  bannedBrandKeywords: string[];
+  /** requireQualified 是需资质类目关键词；空数组表示不限制，命中即不买。 */
+  requireQualified: string[];
+  /** virtualKeywords 是虚拟与服务类关键词；空数组表示不限制，命中即不买。 */
+  virtualKeywords: string[];
+  /** maxBuyPrice 是单件买入金额上限，单位为元；"0.00" 表示不限制。 */
+  maxBuyPrice: string;
+  /** minProfit 是最低可接受毛利，单位为元；"0.00" 表示只用默认目标毛利。 */
+  minProfit: string;
   /** updatedAt 是最近更新时间（Unix 秒）；从未保存过时为 0。 */
   updatedAt: number;
 }
@@ -110,6 +124,18 @@ export interface ResaleCostSettingsDraft {
   defaultTargetProfit: string;
   /** pressureDays 是压货天数阈值，单位为天；0 表示关闭压货提醒。 */
   pressureDays: number;
+  /** allowedCategories 是四层筛选的类目白名单；空数组表示不限制，匹配语义为精确相等。 */
+  allowedCategories: string[];
+  /** bannedBrandKeywords 是品牌黑名单关键词；空数组表示不限制，匹配语义为子串包含。 */
+  bannedBrandKeywords: string[];
+  /** requireQualified 是需资质类目关键词；空数组表示不限制，命中即不买。 */
+  requireQualified: string[];
+  /** virtualKeywords 是虚拟与服务类关键词；空数组表示不限制，命中即不买。 */
+  virtualKeywords: string[];
+  /** maxBuyPrice 是单件买入金额上限，单位为元；空串表示不限制。 */
+  maxBuyPrice: string;
+  /** minProfit 是最低可接受毛利，单位为元；空串表示只用默认目标毛利。 */
+  minProfit: string;
 }
 
 /** RESALE_STATUS_LABELS 保存状态到中文标签的固定映射，供列表与筛选共用。 */
@@ -151,11 +177,17 @@ export const emptyResaleCostSettingsDraft = (): ResaleCostSettingsDraft => ({
   defaultSellShipping: '0.00',
   defaultTargetProfit: '0.00',
   pressureDays: 0,
+  allowedCategories: [],
+  bannedBrandKeywords: [],
+  requireQualified: [],
+  virtualKeywords: [],
+  maxBuyPrice: '',
+  minProfit: '',
 });
 
 /** ResaleMarketSample 是行情样本页面使用的服务端模型；金额保留服务端元字符串，卖家标识与详情链接只供人工核对。 */
 export interface ResaleMarketSample {
-  /** id 是样本主键；0 表示平台刚返回且尚未落库。 */
+  /** id 是样本主键；服务端返回的样本必然已落库，因此恒为正数。 */
   id: number;
   /** keyword 是触发本次搜索的关键词；同一关键词只保留最近一次搜索结果。 */
   keyword: string;
@@ -470,6 +502,8 @@ export interface ResaleDraft {
   publishedItemId: string;
   /** publishedItemUrl 是发布成功后平台返回的商品详情地址；未发布时为空串。 */
   publishedItemUrl: string;
+  /** writeDegradedReason 是写稿降级原因；空串表示 AI 正常写稿。非空时标题与描述来自确定性模板，页面必须提示人工审核后才可发布。 */
+  writeDegradedReason: string;
   /** createdAt 是记录创建时间（Unix 秒）。 */
   createdAt: number;
   /** updatedAt 是最近更新时间（Unix 秒）。 */

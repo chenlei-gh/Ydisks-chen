@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,7 +25,37 @@ const (
 	draftStatusPublished = "published"
 	// draftStatusUncertain 是远端结果不确定状态；该状态永久禁止自动重放，只能由人工核对后处理。
 	draftStatusUncertain = "uncertain"
+	// maxDraftDegradedReasonRunes 是写稿降级原因的长度上限；降级原因来自外部错误，必须收敛后才能入库与回显。
+	maxDraftDegradedReasonRunes = 200
+	// degradedReasonUnconfiguredAI 是未配置 AI 时的降级原因。
+	degradedReasonUnconfiguredAI = "未配置 AI，标题与描述来自确定性模板，需人工审核"
+	// degradedReasonWriteFailedPrefix 是写稿失败降级原因的前缀，后面拼接的失败原因必须先脱敏再落库。
+	degradedReasonWriteFailedPrefix = "AI 写稿失败，标题与描述来自确定性模板，需人工审核："
 )
+
+// degradedReasonSecretPatterns 是降级原因中必须擦除的凭证形态，按下标与 degradedReasonRedactions 一一对应。
+// 应用层不能信任写稿端口的错误文本：端口契约无法约束实现方，而降级原因会持久化并通过 API 回显，
+// 因此必须在这里做确定性脱敏，而不是依赖「当前适配器恰好不返回凭证」。
+// 匹配顺序不可调整：地址内嵌身份与 Cookie 头必须先整体擦除，否则其中的 user:pass 或分号分隔的
+// 多个键值会被后续窄规则切碎后残留；Bearer/Basic 必须先于键值规则，否则「Authorization: Bearer」
+// 会把授权方案当键值擦掉而留下后面的令牌本体。
+var degradedReasonSecretPatterns = []*regexp.Regexp{
+	// urlUserinfoPattern 匹配「协议://用户:密码@」形式的地址内嵌身份。
+	regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s?#@]*@`),
+	// cookieHeaderPattern 匹配 Cookie 头的整段值（含分号分隔的多个键值），直到空白或引号为止。
+	regexp.MustCompile(`(?i)\bcookie\s*[:=]\s*[^\s"',;]+(?:\s*;\s*[^\s"',;]+)*`),
+	// authSchemePattern 匹配 Bearer 与 Basic 授权方案后面的令牌本体。
+	regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]+`),
+	// secretKeyValuePattern 匹配「敏感键名 + 分隔符 + 值」形式；键名允许带前后缀，
+	// 否则 _tb_token_ 这类平台内部键会被漏掉而把值留在降级原因里。
+	regexp.MustCompile(`(?i)(api[_-]?key|token|secret|password|passwd|authorization)[\w\-]*\s*[:=]\s*["']?[^\s"',;&]+`),
+	// vendorKeyPattern 匹配 sk- 前缀的厂商密钥，覆盖没有键名的裸密钥形态。
+	regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`),
+}
+
+// degradedReasonRedactions 与 degradedReasonSecretPatterns 按下标对应，给出擦除后的占位文本。
+// 占位文本保留键名或协议前缀，让使用者仍能看出「这里原本是一个凭证」，而不是把整条原因抹成空白。
+var degradedReasonRedactions = []string{"${1}***@", "Cookie=***", "${1} ***", "${1}=***", "sk-***"}
 
 // draftPostageModes 是草稿邮费模式允许的全部取值，与平台发布接口支持的模式保持一致。
 var draftPostageModes = map[string]struct{}{
@@ -106,6 +137,11 @@ type Draft struct {
 	PublishedItemID string
 	// PublishedItemURL 是发布成功后平台返回的商品详情地址；未发布时为空串。
 	PublishedItemURL string
+	// WriteDegradedReason 是写稿降级原因；空串表示未降级（AI 正常写稿）。
+	// 非空时表示标题与描述来自确定性模板而不是 AI 生成，使用者必须人工审核后才发布。
+	// 该列不接受请求传入：只能由写稿流程写入，编辑草稿时必须从已存在记录继承，
+	// 否则一次普通编辑就会静默抹掉降级事实，让使用者误以为文案是 AI 写的。
+	WriteDegradedReason string
 	// CreatedAtUnix 是记录创建时间（Unix 秒）。
 	CreatedAtUnix int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
@@ -131,13 +167,18 @@ type DraftWriteInput struct {
 	Unboxed bool
 }
 
-// DraftWriteResult 是 AI 写稿端口的输出。
-// 该结构只保存可直接入库的标题与描述：草稿表没有提示列，因此任何提示都只能通过标题与描述本身表达。
+// DraftWriteResult 是 AI 写稿端口的输出，携带可直接入库的标题、描述与降级原因。
+// 降级原因与标题、描述一起交给调用方：草稿表已有 write_degraded_reason 列，
+// 使用者必须能从页面上看到「这份文案不是 AI 写的」，而不是只能从文案风格里猜。
 type DraftWriteResult struct {
 	// Title 是生成的上架标题。
 	Title string
 	// Description 是生成的上架描述。
 	Description string
+	// DegradedReason 是写稿降级原因；空串表示 AI 正常写稿。
+	// 内容可能来自外部错误；应用层落库前统一做脱敏与长度收敛（见 redactDraftDegradedReason），
+	// 写稿端口实现方不需要自己擦除凭证，但也不得依赖本包兜底而主动写入任何凭证。
+	DegradedReason string
 }
 
 // DraftWriter 是上架文案生成端口，由本包（消费者）定义。
@@ -322,6 +363,9 @@ func (s *DraftService) UpdateDraft(ctx context.Context, userID, id int64, input 
 	draft.CreatedAtUnix = existing.CreatedAtUnix
 	draft.PublishedItemID = existing.PublishedItemID
 	draft.PublishedItemURL = existing.PublishedItemURL
+	// 写稿降级原因同样是既有事实：编辑不重新写稿，因此必须继承，
+	// 否则一次普通编辑就会静默抹掉「文案来自模板而非 AI」的提示。
+	draft.WriteDegradedReason = existing.WriteDegradedReason
 	draft.UpdatedAtUnix = s.now()
 	// updateErr 保存覆盖写入的失败原因。
 	if updateErr := s.drafts.Update(ctx, draft); updateErr != nil {
@@ -420,10 +464,14 @@ func (s *DraftService) PublishDraft(ctx context.Context, userID, id int64) (Draf
 
 // writeDraftContent 调用写稿端口生成标题与描述；未配置 AI 或写稿失败时降级为确定性模板。
 // 降级不构成错误：草稿仍然生成，调用方必须人工审核后才发布。
-// 降级原因不返回给调用方：草稿表没有提示列，任何降级都只能表现为标题与描述来自确定性模板。
+// 降级原因随结果一起返回并落库：使用者必须能直接看到「这份文案不是 AI 写的」，
+// 而不是只能从文案风格里猜；失败原因来自外部，脱敏与长度收敛由 normalizeDraft 统一完成。
 func (s *DraftService) writeDraftContent(ctx context.Context, userID int64, purchase Purchase, inspection Inspection) DraftWriteResult {
 	if s.writer == nil {
-		return buildDraftTemplate(purchase, inspection)
+		// template 是确定性模板文案，附带未配置 AI 的降级原因。
+		template := buildDraftTemplate(purchase, inspection)
+		template.DegradedReason = degradedReasonUnconfiguredAI
+		return template
 	}
 	// written、writeErr 保存写稿结果与失败原因。
 	written, writeErr := s.writer.WriteDraft(ctx, userID, DraftWriteInput{
@@ -436,9 +484,29 @@ func (s *DraftService) writeDraftContent(ctx context.Context, userID int64, purc
 		Unboxed:       inspection.Unboxed,
 	})
 	if writeErr != nil {
-		return buildDraftTemplate(purchase, inspection)
+		// template 是确定性模板文案，附带写稿失败原因；脱敏与长度收敛统一在 normalizeDraft 完成，
+		// 这里不能先裁剪：裁剪会把凭证切断成不完整形态，导致脱敏规则失配而残留。
+		template := buildDraftTemplate(purchase, inspection)
+		template.DegradedReason = degradedReasonWriteFailedPrefix + writeErr.Error()
+		return template
 	}
 	return written
+}
+
+// redactDraftDegradedReason 擦除写稿降级原因中可能出现的凭证形态，返回去除首尾空白后的文本。
+// 降级原因会持久化并通过 API 回显，而写稿端口的错误文本不受本包控制，
+// 因此必须在落库前做确定性脱敏，而不是依赖「当前适配器恰好不返回凭证」。
+// 规则按下标顺序依次套用：地址内嵌身份与 Cookie 头先整体擦除，避免后续窄规则切碎后残留；
+// Bearer/Basic 先于键值规则，避免把授权方案当键名擦掉而留下后面的令牌本体。
+// reason 是待脱敏的原始原因；脱敏只做替换不改写其余文本，因此非凭证内容保持原样。
+func redactDraftDegradedReason(reason string) string {
+	// redacted 保存逐步擦除后的文本，初始为去除首尾空白的原始原因。
+	redacted := strings.TrimSpace(reason)
+	// index 是当前套用的规则下标，与占位文本下标一一对应。
+	for index, pattern := range degradedReasonSecretPatterns {
+		redacted = pattern.ReplaceAllString(redacted, degradedReasonRedactions[index])
+	}
+	return redacted
 }
 
 // buildDraftTemplate 生成不依赖 AI 的确定性标题与描述。
@@ -501,6 +569,10 @@ func normalizeDraft(userID, purchaseID int64, input Draft, written DraftWriteRes
 		CatName:            strings.TrimSpace(input.CatName),
 		ChannelCatID:       strings.TrimSpace(input.ChannelCatID),
 		TBCatID:            strings.TrimSpace(input.TBCatID),
+		// 降级原因只能来自写稿结果：调用方无法通过请求伪造「文案非 AI 生成」的事实，
+		// UpdateDraft 传入空结果后再从已存在记录继承。
+		// 脱敏必须在裁剪之前：先裁剪会把凭证切断成不完整形态，导致脱敏规则失配而残留。
+		WriteDegradedReason: clipCandidateRunes(redactDraftDegradedReason(written.DegradedReason), maxDraftDegradedReasonRunes),
 	}
 	if draft.Title == "" {
 		draft.Title = strings.TrimSpace(written.Title)

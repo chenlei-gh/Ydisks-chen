@@ -1,14 +1,18 @@
 import { Calculator, Edit3, HandCoins, Package, Plus, Receipt, Save, Trash2, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import ConfirmDialog from '../../../../shared/ui/ConfirmDialog';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
+import StatusNotice, { type StatusNoticeState, type StatusNoticeTone } from '../../../../shared/ui/StatusNotice';
 import { useResaleCostSettings, useResaleLedger } from '../hooks';
 import {
   formatBasisPoints,
+  formatCostKeywordList,
   formatExpectedYuan,
   formatOptionalYuan,
   formatYuan,
   fromDateTimeLocal,
+  parseCostKeywordList,
   purchaseToDraft,
   settingsToDraft,
   toDateTimeLocal,
@@ -33,6 +37,18 @@ const RESALE_STATUS_BADGES: Readonly<Record<ResalePurchaseStatus, string>> = {
   abandoned: 'bg-slate-100 text-slate-500',
 };
 
+/** ResaleCostListField 是成本参数里四张关键词表对应的草稿字段名。 */
+type ResaleCostListField = 'allowedCategories' | 'bannedBrandKeywords' | 'requireQualified' | 'virtualKeywords';
+
+/** ResaleCostMoneyField 是成本参数里两个金额护栏对应的草稿字段名。 */
+type ResaleCostMoneyField = 'maxBuyPrice' | 'minProfit';
+
+/** RESALE_COST_LIST_FIELDS 固定四张关键词表的字段顺序，供初始化与提交时逐项遍历。 */
+const RESALE_COST_LIST_FIELDS: readonly ResaleCostListField[] = ['allowedCategories', 'bannedBrandKeywords', 'requireQualified', 'virtualKeywords'];
+
+/** emptyCostListText 返回四张关键词表均为空串的输入框原文，对应从未保存过的用户。 */
+const emptyCostListText = (): Record<ResaleCostListField, string> => ({ allowedCategories: '', bannedBrandKeywords: '', requireQualified: '', virtualKeywords: '' });
+
 /** 采购台账与成本参数页面；底价由服务端冻结，页面只展示，不参与重算。 */
 const ResaleLedger: React.FC = () => {
   // ledger 是采购台账的列表、筛选与变更状态；costSettings 是成本参数的读取与保存状态。
@@ -48,6 +64,19 @@ const ResaleLedger: React.FC = () => {
   const [costDraft, setCostDraft] = useState<ResaleCostSettingsDraft>(settingsToDraft(null));
   // costEditorOpen 表示成本参数面板是否由用户展开。
   const [costEditorOpen, setCostEditorOpen] = useState(false);
+  // costListText 保存四张关键词表输入框的原文，与草稿里的已解析数组分开保存。
+  // 两者不能合并：输入过程中的换行与尾随逗号尚不是有效关键词，若每次按键都解析再反向格式化，
+  // 用户刚敲下的换行会被立即归一化掉，导致无法输入第二个关键词。原文只在提交时解析。
+  const [costListText, setCostListText] = useState<Record<ResaleCostListField, string>>(emptyCostListText);
+  // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与台账或成本参数混存。
+  const [notice, setNotice] = useState<StatusNoticeState | null>(null);
+  // pendingRemovalId 保存等待二次确认的采购单主键；null 表示当前没有待确认的删除。
+  const [pendingRemovalId, setPendingRemovalId] = useState<number | null>(null);
+
+  // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡台账列表。
+  const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
+    setNotice({ message, tone });
+  };
 
   // 首屏加载由 Hook 提供请求生命周期；页面只负责触发并吞掉已由 Hook 展示的错误。
   useEffect(/* 首屏副作用在页面挂载时加载台账与成本参数，卸载后由 Hook 取消请求。 */ () => {
@@ -56,8 +85,16 @@ const ResaleLedger: React.FC = () => {
   }, [loadPurchases, loadSettings]);
 
   // 服务端成本参数到达后同步到表单草稿；未展开面板时也会同步，保证展开即展示最新已保存值。
-  useEffect(/* 成本参数同步副作用在服务端值变化时重置表单草稿。 */ () => {
-    setCostDraft(settingsToDraft(settings));
+  useEffect(/* 成本参数同步副作用在服务端值变化时重置表单草稿与关键词输入框原文。 */ () => {
+    // next 是由服务端成本参数转换出的表单草稿；四张关键词表已是新数组，草稿就地编辑不会污染服务端快照。
+    const next = settingsToDraft(settings);
+    setCostDraft(next);
+    // nextText 是四张关键词表对应的输入框原文；服务端值到达时一并重置，否则用户会看到上一次输入的残留。
+    const nextText = emptyCostListText();
+    for (const field /* field 是四张关键词表中的单个字段名。 */ of RESALE_COST_LIST_FIELDS) {
+      nextText[field] = formatCostKeywordList(next[field]);
+    }
+    setCostListText(nextText);
   }, [settings]);
 
   // openNewPurchase 打开空白采购单编辑器。
@@ -74,10 +111,11 @@ const ResaleLedger: React.FC = () => {
     setEditorOpen(true);
   };
 
-  // closeEditor 关闭采购单浮窗并丢弃尚未保存的表单修改。
+  // closeEditor 关闭采购单浮窗并丢弃尚未保存的表单修改；编辑器内产生的提示随编辑器一起作废，避免关闭后仍在页面顶部显示过期的失败原因。
   const closeEditor = (): void => {
     setEditingID(null);
     setDraft(emptyResalePurchaseDraft());
+    setNotice(null);
     setEditorOpen(false);
   };
 
@@ -96,9 +134,19 @@ const ResaleLedger: React.FC = () => {
     setDraft(/* current 是更新前的采购单草稿。 */ current => ({ ...current, boughtAt: fromDateTimeLocal(event.target.value) }));
   };
 
-  // updateCostField 按字段名更新成本参数草稿中的单个字符串字段。
+  // updateCostTextField 按字段名更新成本参数草稿中的单个字符串字段。
   const updateCostTextField = (field: /* field 是待更新的成本参数文本字段名。 */ 'defaultSellShipping' | 'defaultTargetProfit', value: /* value 是该字段的最新输入值。 */ string): void => {
     setCostDraft(/* current 是更新前的成本参数草稿。 */ current => ({ ...current, [field]: value }));
+  };
+
+  // updateCostMoneyField 更新金额护栏；用户可以清空输入框表示不限制，因此不把空串改写成 0.00。
+  const updateCostMoneyField = (field: /* field 是待更新的金额护栏字段名。 */ ResaleCostMoneyField, value: /* value 是该字段的最新输入值。 */ string): void => {
+    setCostDraft(/* current 是更新前的成本参数草稿。 */ current => ({ ...current, [field]: value }));
+  };
+
+  // updateCostListText 只记录用户输入的原文，不在输入过程中解析；解析推迟到提交时统一完成。
+  const updateCostListText = (field: /* field 是待更新的关键词表字段名。 */ ResaleCostListField, text: /* text 是该输入框的最新原文。 */ string): void => {
+    setCostListText(/* current 是更新前的四张关键词表原文。 */ current => ({ ...current, [field]: text }));
   };
 
   // updateCostRateField 按字段名更新成本参数草稿中的费率字段，非数字输入按 0 处理由服务端校验拦截。
@@ -118,34 +166,47 @@ const ResaleLedger: React.FC = () => {
   // savePurchase 校验并保存采购单草稿。
   const savePurchase = async (): Promise<void> => {
     if (!draft.title.trim()) {
-      alert('请填写商品标题');
+      showNotice('请填写商品标题', 'warning');
       return;
     }
     try {
       await persistPurchase(editingID, draft);
       closeEditor();
     } catch (/* saveError 是采购单保存失败原因，Hook 已保存用户可见错误。 */ saveError) {
-      alert(`保存采购单失败：${(saveError as Error).message}`);
+      showNotice(`保存采购单失败：${(saveError as Error).message}`, 'warning');
     }
   };
 
-  // removePurchase 删除用户确认的采购单。
-  const removePurchase = async (id: number): Promise<void> => {
-    if (!confirm('确定删除这条采购单吗？删除后无法恢复。')) return;
+  // requestPurchaseRemoval 只记录待确认的主键；真正的删除必须等用户在确认框里再次确认。
+  const requestPurchaseRemoval = (id: number): void => {
+    setPendingRemovalId(id);
+  };
+
+  // confirmPurchaseRemoval 执行用户已确认的删除；删除后无论成败都关闭确认框，避免重复提交。
+  const confirmPurchaseRemoval = async (): Promise<void> => {
+    // targetId 是本次已确认删除的采购单主键；确认框关闭后该值不再可用，因此先读出。
+    const targetId = pendingRemovalId;
+    setPendingRemovalId(null);
+    if (targetId === null) return;
     try {
-      await deletePurchase(id);
+      await deletePurchase(targetId);
     } catch (/* removeError 是采购单删除失败原因，Hook 已保存用户可见错误。 */ removeError) {
-      alert(`删除采购单失败：${(removeError as Error).message}`);
+      showNotice(`删除采购单失败：${(removeError as Error).message}`, 'warning');
     }
   };
 
   // saveCostSettings 保存成本参数表单；服务端拒绝时保留表单内容供用户修正。
   const saveCostSettings = async (): Promise<void> => {
+    // submitted 是提交给服务端的成本参数草稿；四张关键词表在这里才由输入框原文解析成数组。
+    const submitted: ResaleCostSettingsDraft = { ...costDraft };
+    for (const field /* field 是四张关键词表中的单个字段名。 */ of RESALE_COST_LIST_FIELDS) {
+      submitted[field] = parseCostKeywordList(costListText[field]);
+    }
     try {
-      await persistSettings(costDraft);
+      await persistSettings(submitted);
       setCostEditorOpen(false);
     } catch (/* costSaveError 是成本参数保存失败原因，Hook 已保存用户可见错误。 */ costSaveError) {
-      alert(`保存成本参数失败：${(costSaveError as Error).message}`);
+      showNotice(`保存成本参数失败：${(costSaveError as Error).message}`, 'warning');
     }
   };
 
@@ -154,9 +215,14 @@ const ResaleLedger: React.FC = () => {
     void changeStatusFilter(status).catch(/* filterError 是筛选刷新失败原因，Hook 已保存用户可见错误。 */ () => undefined);
   };
 
+  // noticeNode 是页内提示节点；编辑器关闭时展示在页面顶部，打开时展示在编辑器浮窗内。
+  // 浮窗遮罩是 fixed 且层级很高，页内提示会被完全盖住，因此必须按编辑器开关条件二选一，同一时刻只存在一个 role="status"。
+  const noticeNode = <StatusNotice message={notice?.message ?? ''} tone={notice?.tone} onDismiss={/* dismissNotice 用户关闭当前提示。 */ () => setNotice(null)} />;
+
   return (
     <div className="min-w-0 space-y-8 animate-fade-in">
       {(ledgerError || settingsError) && <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{ledgerError || settingsError}</div>}
+      {!editorOpen && noticeNode}
       <PageHeader title="采购台账" description="记录每一笔买入成本，由系统冻结最低售价，避免议价跌破成本。">
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={/* callback 展开或收起成本参数面板。 */ () => setCostEditorOpen(/* open 是成本参数面板当前的展开状态。 */ open => !open)} className="inline-flex items-center gap-2 rounded-xl bg-slate-100 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-200"><Calculator className="h-4 w-4" />成本参数</button>
@@ -197,6 +263,32 @@ const ResaleLedger: React.FC = () => {
               <input id="resale-pressure-days" type="number" min={0} value={costDraft.pressureDays} onChange={/* callback 更新压货提醒阈值。 */ event => updateCostPressureDays(event.target.value)} className="ios-input w-full rounded-xl px-4 py-3" />
               <p className="text-xs text-slate-500">{costDraft.pressureDays > 0 ? `上架超过 ${costDraft.pressureDays} 天给出降价建议；仅提醒，不自动改价。` : '0 表示关闭压货提醒。'}</p>
             </div>
+            <div className="space-y-2">
+              <label htmlFor="resale-max-buy-price" className="block text-sm font-bold text-gray-800">单件买入上限（元）</label>
+              <input id="resale-max-buy-price" value={costDraft.maxBuyPrice} onChange={/* callback 更新单件买入上限。 */ event => updateCostMoneyField('maxBuyPrice', event.target.value)} placeholder="留空表示不限制" className="ios-input w-full rounded-xl px-4 py-3" />
+              <p className="text-xs text-slate-500">要价高于该上限的候选不进选品池；等于上限不拒绝。</p>
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="resale-min-profit" className="block text-sm font-bold text-gray-800">最低可接受毛利（元）</label>
+              <input id="resale-min-profit" value={costDraft.minProfit} onChange={/* callback 更新最低可接受毛利。 */ event => updateCostMoneyField('minProfit', event.target.value)} placeholder="留空表示只用默认目标毛利" className="ios-input w-full rounded-xl px-4 py-3" />
+              <p className="text-xs text-slate-500">只影响最高可出价，不影响预估毛利与日均毛利。</p>
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="resale-allowed-categories" className="block text-sm font-bold text-gray-800">类目白名单（每行或逗号分隔）</label>
+              <textarea id="resale-allowed-categories" value={costListText.allowedCategories} onChange={/* callback 记录类目白名单输入原文。 */ event => updateCostListText('allowedCategories', event.target.value)} placeholder="留空表示不限制；按类目文本精确相等匹配" className="ios-input min-h-24 w-full resize-y rounded-xl px-4 py-3" />
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="resale-banned-brand-keywords" className="block text-sm font-bold text-gray-800">品牌黑名单关键词（每行或逗号分隔）</label>
+              <textarea id="resale-banned-brand-keywords" value={costListText.bannedBrandKeywords} onChange={/* callback 记录品牌黑名单输入原文。 */ event => updateCostListText('bannedBrandKeywords', event.target.value)} placeholder="留空表示不限制；按子串包含匹配" className="ios-input min-h-24 w-full resize-y rounded-xl px-4 py-3" />
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="resale-require-qualified" className="block text-sm font-bold text-gray-800">需资质类目关键词（每行或逗号分隔）</label>
+              <textarea id="resale-require-qualified" value={costListText.requireQualified} onChange={/* callback 记录需资质类目关键词输入原文。 */ event => updateCostListText('requireQualified', event.target.value)} placeholder="留空表示不限制；命中即不买" className="ios-input min-h-24 w-full resize-y rounded-xl px-4 py-3" />
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="resale-virtual-keywords" className="block text-sm font-bold text-gray-800">虚拟与服务关键词（每行或逗号分隔）</label>
+              <textarea id="resale-virtual-keywords" value={costListText.virtualKeywords} onChange={/* callback 记录虚拟与服务关键词输入原文。 */ event => updateCostListText('virtualKeywords', event.target.value)} placeholder="留空表示不限制；命中即不买" className="ios-input min-h-24 w-full resize-y rounded-xl px-4 py-3" />
+            </div>
           </div>
           <div className="mt-5 flex items-center justify-between gap-3">
             <p className="text-xs text-slate-500">{settingsLoading ? '正在读取成本参数…' : settings && settings.updatedAt > 0 ? `最近保存：${new Date(settings.updatedAt * 1000).toLocaleString()}` : '尚未保存过成本参数，当前按零费率计算底价。'}</p>
@@ -232,7 +324,7 @@ const ResaleLedger: React.FC = () => {
             {purchase.listedItemId && <p className="mt-2 text-xs text-indigo-700">已上架商品：{purchase.listedItemId}{purchase.listedCookieId ? `（账号 ${purchase.listedCookieId}）` : ''}</p>}
             <div className="mt-5 flex gap-2">
               <button type="button" onClick={/* callback 打开当前采购单编辑器。 */ () => openPurchase(purchase)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700"><Edit3 className="h-3.5 w-3.5" />编辑</button>
-              <button type="button" onClick={/* callback 删除当前采购单。 */ () => void removePurchase(purchase.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600"><Trash2 className="h-3.5 w-3.5" />删除</button>
+              <button type="button" onClick={/* callback 请求删除当前采购单，由确认框二次确认。 */ () => requestPurchaseRemoval(purchase.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600"><Trash2 className="h-3.5 w-3.5" />删除</button>
             </div>
           </article>
         ))}
@@ -252,6 +344,7 @@ const ResaleLedger: React.FC = () => {
             </div>
 
             <div className="modal-body space-y-5">
+              {noticeNode}
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-2 md:col-span-2">
                   <label htmlFor="resale-title" className="block text-sm font-bold text-gray-800">商品标题</label>
@@ -332,6 +425,15 @@ const ResaleLedger: React.FC = () => {
         </div>,
         document.body,
       )}
+      <ConfirmDialog
+        open={pendingRemovalId !== null}
+        title="删除采购单"
+        message="确定删除这条采购单吗？删除后无法恢复。"
+        confirmLabel="确认删除采购单"
+        cancelLabel="取消"
+        onConfirm={/* confirmRemoval 用户确认后执行删除。 */ () => void confirmPurchaseRemoval()}
+        onCancel={/* cancelRemoval 用户放弃删除，采购单保持不变。 */ () => setPendingRemovalId(null)}
+      />
     </div>
   );
 };

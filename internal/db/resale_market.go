@@ -3,13 +3,14 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 )
 
 // ResaleMarketSample 对应 resale_market_samples，记录一次全站行情搜索落地的一条在售商品。
 // 金额列一律以「分」为单位的整数保存；本层不做任何算术，只原样读写。
 type ResaleMarketSample struct {
-	// ID 是样本主键，新建前为 0。
+	// ID 是样本主键，新建前为 0；落库主键由 ReplaceKeywordSamples 的返回值给出，不在本结构里回填。
 	ID int64
 	// UserID 是样本所属用户；搜索是人工行为，因此按用户归属而不是按账号归属。
 	UserID int64
@@ -95,28 +96,34 @@ func scanResaleMarketSample(scanner interface{ Scan(...any) error }) (ResaleMark
 	return sample, err
 }
 
-// ReplaceKeywordSamples 用本次搜索结果整批替换该用户该关键词的旧样本，返回实际写入条数。
+// ReplaceKeywordSamples 用本次搜索结果整批替换该用户该关键词的旧样本，返回新样本主键列表。
+//
+// 返回值按入参顺序一一对应：ids[i] 是 samples[i] 落库后的主键，调用方据此把搜索响应里的样本
+// 与库内行对齐（「样本 → 候选池」闭环必须按主键定位使用者点选的那一条）。
+// 必须显式返回而不能在 db 层原地回填 samples：原地改调用方切片是跨包隐式副作用，
+// 调用方一旦复用该切片做别的事就会读到被篡改的值。
+//
 // 同一关键词反复手动搜索会产生重复样本污染中位数，替换语义保证每个关键词只保留最近一次搜索结果。
-// 删除旧样本与写入新样本在同一个事务里完成：任一条写入失败时旧样本必须原样保留。
-// samples 为空表示本次搜索没有结果，此时会清空该关键词的历史样本并返回 0。
+// 删除旧样本与写入新样本在同一个事务里完成：任一条写入失败时旧样本必须原样保留，此时返回 nil 主键列表。
+// samples 为空表示本次搜索没有结果，此时会清空该关键词的历史样本并返回空列表。
 // 每条样本的归属用户与关键词一律以入参为准，忽略样本自带的 UserID 与 Keyword，避免夹带跨用户数据。
-func (r *ResaleMarketSamples) ReplaceKeywordSamples(ctx context.Context, userID int64, keyword string, samples []ResaleMarketSample) (int, error) {
+func (r *ResaleMarketSamples) ReplaceKeywordSamples(ctx context.Context, userID int64, keyword string, samples []ResaleMarketSample) ([]int64, error) {
 	// tx、beginErr 保存本次替换事务及开启错误；替换必须原子完成，不能留下半批样本。
 	tx, beginErr := r.DB.BeginTx(ctx, nil)
 	if beginErr != nil {
-		return 0, beginErr
+		return nil, beginErr
 	}
 	defer tx.Rollback()
 	// deleteErr 保存清理该用户该关键词旧样本的错误。
 	if _, deleteErr := tx.ExecContext(ctx, `DELETE FROM resale_market_samples WHERE user_id=? AND keyword=?`, userID, keyword); deleteErr != nil {
-		return 0, deleteErr
+		return nil, deleteErr
 	}
-	// written 累计已成功写入的样本条数，提交成功后作为返回值交给调用方。
-	written := 0
+	// ids 按入参顺序累积已成功写入的样本主键，提交成功后作为返回值交给调用方。
+	ids := make([]int64, 0, len(samples))
 	// sample 是当前待写入的一条样本；逐条执行可避免各数据库对多行 VALUES 参数数量的差异。
 	for _, sample := range samples {
-		// insertErr 保存单条样本写入错误；平台金额或约束不满足时必须整体回滚。
-		if _, insertErr := tx.ExecContext(ctx,
+		// id、insertErr 保存单条样本写入后取得的主键与写入错误；平台金额或约束不满足时必须整体回滚。
+		id, insertErr := insertReturningID(ctx, tx, r.Dialect,
 			`INSERT INTO resale_market_samples
 			 (user_id, keyword, category, item_id, title, price_cents, shipping_cents, free_shipping,
 			  want_count, sold_count, condition_text, seller_id, detail_url, image_url, sampled_at_unix, created_at_unix)
@@ -124,16 +131,33 @@ func (r *ResaleMarketSamples) ReplaceKeywordSamples(ctx context.Context, userID 
 			userID, keyword, sample.Category, sample.ItemID, sample.Title,
 			sample.PriceCents, sample.ShippingCents, sample.FreeShipping,
 			sample.WantCount, sample.SoldCount, sample.ConditionText, sample.SellerID,
-			sample.DetailURL, sample.ImageURL, sample.SampledAtUnix, sample.CreatedAtUnix); insertErr != nil {
-			return 0, insertErr
+			sample.DetailURL, sample.ImageURL, sample.SampledAtUnix, sample.CreatedAtUnix)
+		if insertErr != nil {
+			return nil, insertErr
 		}
-		written++
+		ids = append(ids, id)
 	}
 	// commitErr 保存提交错误；提交失败时旧样本保持原样，调用方必须按失败处理。
 	if commitErr := tx.Commit(); commitErr != nil {
-		return 0, commitErr
+		return nil, commitErr
 	}
-	return written, nil
+	return ids, nil
+}
+
+// Get 按用户隔离读取单条行情样本；不存在或不属于该用户时返回 ErrNotFound。
+// 供「样本 → 候选池」闭环使用：闭环需要按主键取一条已落库样本，
+// 而 ListByKeyword 只能按关键词整批拉取，无法定位到用户在前端点选的那一条。
+func (r *ResaleMarketSamples) Get(ctx context.Context, userID, id int64) (*ResaleMarketSample, error) {
+	// sample、err 保存查询结果。
+	sample, err := scanResaleMarketSample(r.DB.QueryRowContext(ctx,
+		`SELECT `+resaleMarketSampleColumns+` FROM resale_market_samples WHERE id=? AND user_id=?`, id, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sample, nil
 }
 
 // ListByKeyword 按采样时间倒序返回该用户该关键词的行情样本。

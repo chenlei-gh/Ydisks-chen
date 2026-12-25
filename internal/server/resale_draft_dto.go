@@ -68,6 +68,10 @@ type resaleDraftResponse struct {
 	PublishedItemID string `json:"published_item_id"`
 	// PublishedItemURL 是发布成功后平台返回的商品详情地址；未发布时为空串。
 	PublishedItemURL string `json:"published_item_url"`
+	// WriteDegradedReason 是写稿降级原因；空串表示未降级（AI 正常写稿）。
+	// 非空时表示标题与描述来自确定性模板，使用者必须人工审核后才发布。
+	// 该字段是服务端事实，调用方不能通过请求指定。
+	WriteDegradedReason string `json:"write_degraded_reason"`
 	// CreatedAt 是记录创建时间（Unix 秒）。
 	CreatedAt int64 `json:"created_at"`
 	// UpdatedAt 是最近更新时间（Unix 秒）。
@@ -160,7 +164,8 @@ func newResaleDraftResponse(draft resaleapp.Draft) resaleDraftResponse {
 		CatID:    draft.CatID, CatName: draft.CatName, ChannelCatID: draft.ChannelCatID, TBCatID: draft.TBCatID,
 		ImageIDs: imageIDs, Status: draft.Status,
 		PublishedItemID: draft.PublishedItemID, PublishedItemURL: draft.PublishedItemURL,
-		CreatedAt: draft.CreatedAtUnix, UpdatedAt: draft.UpdatedAtUnix,
+		WriteDegradedReason: draft.WriteDegradedReason,
+		CreatedAt:           draft.CreatedAtUnix, UpdatedAt: draft.UpdatedAtUnix,
 	}
 }
 

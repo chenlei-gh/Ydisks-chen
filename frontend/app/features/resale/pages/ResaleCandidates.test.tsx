@@ -3,16 +3,18 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   addResaleCandidate,
+  createPurchaseFromCandidate,
   deleteResaleCandidate,
   listResaleCandidates,
   screenResaleCandidate,
   updateResaleCandidateDecision,
 } from '../api';
-import type { ResaleCandidate, ResaleScreeningResult } from '../types';
+import type { ResaleCandidate, ResalePurchase, ResaleScreeningResult } from '../types';
 import ResaleCandidates from './ResaleCandidates';
 
 vi.mock('../api', /* resaleCandidatesApiMockFactory 提供选品池页面所需的全部接口替身。 */ () => ({
   addResaleCandidate: vi.fn(),
+  createPurchaseFromCandidate: vi.fn(),
   deleteResaleCandidate: vi.fn(),
   listResaleCandidates: vi.fn(),
   screenResaleCandidate: vi.fn(),
@@ -29,6 +31,8 @@ const decisionMock = vi.mocked(updateResaleCandidateDecision);
 const removeMock = vi.mocked(deleteResaleCandidate);
 // screenMock 是四层筛选请求的可控替身。
 const screenMock = vi.mocked(screenResaleCandidate);
+// createPurchaseMock 是候选转采购请求的可控替身。
+const createPurchaseMock = vi.mocked(createPurchaseFromCandidate);
 
 // parsedCandidate 是解析完整且置信标记齐全的候选。
 const parsedCandidate: ResaleCandidate = {
@@ -71,18 +75,29 @@ const uncalibratedScreening: ResaleScreeningResult = {
   profitPerDay: '0.00', pressureDays: 0, warnings: [],
 };
 
-// alertSpy 记录页面通过 alert 提示的用户可见校验与失败信息。
-let alertSpy: ReturnType<typeof vi.spyOn>;
+// createdPurchase 是候选转采购成功后服务端返回的采购单；底价由服务端冻结。
+const createdPurchase: ResalePurchase = {
+  id: 31, candidateId: 8, sourceItemId: 'src-9', sourceUrl: 'https://example.invalid/item/9', title: 'iPad Pro 11',
+  category: '平板电脑', conditionNote: '几乎全新', accessories: '原装充电器', buyPrice: '1200.00', buyShipping: '0.00',
+  sellShipping: '0.00', targetProfit: '0.00', expectedPrice: '0.00', floorPrice: '144.33', status: 'pending_inspect',
+  listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 5, updatedAt: 6,
+};
 
-describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品池首屏、录入校验、结论、筛选、删除与失败提示。 */ () => {
+// alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。
+let alertSpy: ReturnType<typeof vi.spyOn>;
+// confirmSpy 在页面仍调用原生确认框时直接抛错，让回归立刻失败；删除确认已改为 role="alertdialog"。
+let confirmSpy: ReturnType<typeof vi.spyOn>;
+
+describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品池首屏、录入校验、结论、筛选、转采购、删除与失败提示。 */ () => {
   beforeEach(/* 当前回调重置接口替身与浏览器提示拦截。 */ () => {
     listMock.mockResolvedValue([parsedCandidate, degradedCandidate]);
     addMock.mockResolvedValue(parsedCandidate);
     decisionMock.mockResolvedValue();
     removeMock.mockResolvedValue();
     screenMock.mockResolvedValue(screening);
-    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 拦截页面提示，避免 jsdom 未实现弹窗报错。 */ () => undefined);
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    createPurchaseMock.mockResolvedValue(createdPurchase);
+    alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
+    confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(/* confirmStub 禁止页面使用原生确认框，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生确认框'); });
   });
 
   afterEach(/* 当前回调清理页面 DOM、替身与提示拦截。 */ () => {
@@ -119,12 +134,12 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
-    expect(alertSpy).toHaveBeenCalledWith('请粘贴卖家的标题、描述或聊天记录');
+    expect(screen.getByRole('status').textContent).toContain('请粘贴卖家的标题、描述或聊天记录');
     expect(addMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('卖家原文'), { target: { value: 'a'.repeat(20001) } });
     fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
-    expect(alertSpy).toHaveBeenCalledWith('原文超过 20000 字符上限，请删减后再提交');
+    expect(screen.getByRole('status').textContent).toContain('原文超过 20000 字符上限，请删减后再提交');
     expect(addMock).not.toHaveBeenCalled();
   });
 
@@ -149,7 +164,7 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     fireEvent.change(screen.getByLabelText('卖家原文'), { target: { value: 'iPad Pro 11' } });
     fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
 
-    await waitFor(/* alertAssertion 等待录入失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('录入候选失败：原文不能为空'));
+    await waitFor(/* noticeAssertion 等待录入失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('录入候选失败：原文不能为空'));
     expect((screen.getByLabelText('卖家原文') as HTMLTextAreaElement).value).toBe('iPad Pro 11');
   });
 
@@ -197,7 +212,7 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getAllByRole('button', { name: '四层筛选' })[0]);
-    await waitFor(/* alertAssertion 等待筛选失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('筛选候选失败：候选商品不存在'));
+    await waitFor(/* noticeAssertion 等待筛选失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('筛选候选失败：候选商品不存在'));
     expect(screen.queryByText('四层筛选结论：建议买')).toBeNull();
   });
 
@@ -216,22 +231,88 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
 
     fireEvent.change(screen.getAllByLabelText('筛选结论')[0], { target: { value: 'pass' } });
-    await waitFor(/* alertAssertion 等待结论保存失败提示出现。 */ () => expect(alertSpy).toHaveBeenCalledWith('保存结论失败：结论取值非法'));
+    await waitFor(/* noticeAssertion 等待结论保存失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('保存结论失败：结论取值非法'));
   });
 
-  test('删除候选需要确认后才发起删除请求', /* 当前回调验证取消确认不会删除任何记录。 */ async () => {
-    // confirmSpy 拦截删除确认框，用于断言取消时不会发起删除请求。
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+  test('转采购按候选主键提交且不携带覆盖值', /* 当前回调验证买入价与底价由服务端给出，页面不代为指定。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    // purchaseButtons 是每条候选各一个的转采购入口。
+    const purchaseButtons = screen.getAllByRole('button', { name: '转采购' });
+    expect(purchaseButtons).toHaveLength(2);
+    fireEvent.click(purchaseButtons[0]);
+
+    await waitFor(/* purchaseAssertion 等待转采购请求完成。 */ () => expect(createPurchaseMock).toHaveBeenCalledTimes(1));
+    expect(createPurchaseMock).toHaveBeenCalledWith(8, undefined, expect.anything());
+    await waitFor(/* noticeAssertion 等待成功提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('已由候选 #8 创建采购单'));
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  test('转采购失败时在页内提示原因', /* 当前回调验证候选不存在不会被当成创建成功。 */ async () => {
+    createPurchaseMock.mockRejectedValueOnce(new Error('候选不存在'));
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '转采购' })[0]);
+    await waitFor(/* noticeAssertion 等待失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('转采购失败：候选不存在'));
+  });
+
+  test('转采购进行中时全部变更入口同时禁用', /* 当前回调验证连点不会建出两张采购单。 */ async () => {
+    // resolvePurchase 控制转采购请求的完成时机。
+    let resolvePurchase: (value: ResalePurchase) => void = () => undefined;
+    // pendingPurchase 是挂起中的转采购请求。
+    const pendingPurchase = new Promise<ResalePurchase>(/* promiseExecutor 把完成回调交给测试控制，用于制造在飞窗口。 */ resolve => { resolvePurchase = resolve; });
+    createPurchaseMock.mockReturnValueOnce(pendingPurchase);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '转采购' })[0]);
+    // busyButtons 是变更在飞期间全部候选卡上的转采购入口；进行中状态是页面级的，所有入口都应同时禁用。
+    const busyButtons = screen.getAllByRole('button', { name: '转采购' }) as HTMLButtonElement[];
+    expect(busyButtons).toHaveLength(2);
+    expect(busyButtons.every(/* button 是其中一个转采购入口，用于核对是否已全部禁用。 */ button => button.disabled)).toBe(true);
+    fireEvent.click(busyButtons[0]);
+    expect(createPurchaseMock).toHaveBeenCalledTimes(1);
+
+    await waitFor(/* settleAssertion 等待转采购请求落地。 */ async () => {
+      resolvePurchase(createdPurchase);
+      await pendingPurchase;
+    });
+    await waitFor(/* idleAssertion 等待入口恢复可点击。 */ () => expect((screen.getAllByRole('button', { name: '转采购' })[0] as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  test('删除候选需要确认框确认后才发起删除请求', /* 当前回调验证取消确认不会删除任何记录。 */ async () => {
     render(<ResaleCandidates />);
     await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
-    expect(confirmSpy).toHaveBeenCalledWith('确定删除这条候选吗？删除后无法恢复。');
+    // confirmDialog 是删除二次确认框；确认前不得发起任何删除请求。
+    const confirmDialog = screen.getByRole('alertdialog');
+    expect(confirmDialog.textContent).toContain('确定删除这条候选吗？删除后无法恢复。');
     expect(removeMock).not.toHaveBeenCalled();
 
-    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(removeMock).not.toHaveBeenCalled();
+
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '确认删除候选' }));
     await waitFor(/* deleteAssertion 等待确认后的删除请求完成。 */ () => expect(removeMock).toHaveBeenCalledWith(8, expect.anything()));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  test('删除候选失败时关闭确认框并提示原因', /* 当前回调验证确认框不会在请求失败后卡住页面。 */ async () => {
+    removeMock.mockRejectedValueOnce(new Error('候选商品不存在'));
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '确认删除候选' }));
+
+    await waitFor(/* noticeAssertion 等待删除失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('删除候选失败：候选商品不存在'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   test('候选列表为空时展示空态占位而不是空白页面', /* 当前回调验证空列表不会被当成加载失败。 */ async () => {

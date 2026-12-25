@@ -1422,6 +1422,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/market/samples/{sample_id}/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 把一条已落库行情样本录入选品池
+         * @description 全程零平台请求；本端点不接受请求体。解析降级不是错误，候选仍然入库。
+         */
+        post: operations["postApiV1ResaleMarketSamplesBysample_idCandidates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/resale/market/categories": {
         parameters: {
             query?: never;
@@ -1537,6 +1557,26 @@ export interface paths {
         put?: never;
         /** 对单条候选执行四层筛选并写回结论 */
         post: operations["postApiV1ResaleCandidatesBycandidate_idScreen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/candidates/{candidate_id}/purchases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 由一条候选的解析结果预填并创建采购单
+         * @description 全程零平台请求；请求体可省略，省略时全部采用候选预填值。底价由服务端按当前成本参数冻结。
+         */
+        post: operations["postApiV1ResaleCandidatesBycandidate_idPurchases"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4520,6 +4560,11 @@ export interface components {
              * @description 实际成功上架的时间，Unix 秒；0 表示未上架或迁移前上架的历史行。该字段由上架发布回写，调用方不能通过请求指定
              */
             listed_at: number;
+            /**
+             * Format: int64
+             * @description 来源选品池候选主键；0 表示手工建立或迁移前的历史行。该字段由候选转采购闭环写入，调用方不能通过请求指定
+             */
+            candidate_id: number;
             /** Format: int64 */
             created_at: number;
             /** Format: int64 */
@@ -4575,6 +4620,18 @@ export interface components {
             default_target_profit: string;
             /** @description 压货天数阈值，超过则给出降价建议；0 表示不提醒 */
             pressure_days: number;
+            /** @description 四层筛选的类目白名单；空数组表示不限制。匹配语义为精确相等 */
+            allowed_categories: string[];
+            /** @description 品牌黑名单关键词；空数组表示不限制。匹配语义为子串包含 */
+            banned_brand_keywords: string[];
+            /** @description 需资质类目关键词；空数组表示不限制。命中即不买 */
+            require_qualified: string[];
+            /** @description 虚拟与服务类关键词；空数组表示不限制。命中即不买 */
+            virtual_keywords: string[];
+            /** @description 单件买入金额上限，元，两位小数；0.00 表示不限制 */
+            max_buy_price: string;
+            /** @description 最低可接受毛利，元，两位小数；0.00 表示只用默认目标毛利 */
+            min_profit: string;
             /** Format: int64 */
             updated_at: number;
         };
@@ -4598,11 +4655,54 @@ export interface components {
              * @example 7
              */
             pressure_days: number;
+            /** @description 四层筛选的类目白名单；省略或空数组表示不限制 */
+            allowed_categories?: string[];
+            /** @description 品牌黑名单关键词；省略或空数组表示不限制 */
+            banned_brand_keywords?: string[];
+            /** @description 需资质类目关键词；省略或空数组表示不限制 */
+            require_qualified?: string[];
+            /** @description 虚拟与服务类关键词；省略或空数组表示不限制 */
+            virtual_keywords?: string[];
+            /**
+             * @description 单件买入金额上限，元，两位小数；空串表示不限制
+             * @example 10.00
+             */
+            max_buy_price?: string;
+            /**
+             * @description 最低可接受毛利，元，两位小数；空串表示只用默认目标毛利
+             * @example 10.00
+             */
+            min_profit?: string;
+        };
+        /** @description 候选转采购的覆盖值，全部字段可选；留空或零值时采用候选解析结果的预填值。状态、上架账号、上架商品与来源候选都是服务端事实，调用方不得指定 */
+        ResalePurchaseFromCandidateRequest: {
+            /** @description 原卖家商品标识；留空时用候选解析结果 */
+            source_item_id?: string;
+            /** @description 原商品链接；留空时用候选解析结果 */
+            source_url?: string;
+            /** @description 买入时记录的商品标题；留空时用候选解析结果 */
+            title?: string;
+            /** @description 类目文本；留空时用候选解析结果 */
+            category?: string;
+            /** @description 成色备注；留空时用候选解析结果 */
+            condition_note?: string;
+            /** @description 配件清单；留空时用候选解析结果 */
+            accessories?: string;
+            /**
+             * @description 买入价，元，两位小数；空串或 0.00 时用候选里的卖家要价
+             * @example 10.00
+             */
+            buy_price?: string;
+            /**
+             * @description 买入运费，元，两位小数；空串或 0.00 时用候选里的卖家运费
+             * @example 10.00
+             */
+            buy_shipping?: string;
         };
         ResaleMarketSample: {
             /**
              * Format: int64
-             * @description 样本主键；平台刚返回且尚未落库时为 0
+             * @description 样本主键；响应里的样本必然已落库，因此恒为正数
              */
             id: number;
             /** @description 触发本次搜索的关键词 */
@@ -4905,6 +5005,8 @@ export interface components {
             published_item_id: string;
             /** @description 发布成功后平台返回的商品详情地址；未发布时为空串 */
             published_item_url: string;
+            /** @description 写稿降级原因；空串表示未降级（AI 正常写稿）。非空时标题与描述来自确定性模板，必须人工审核后才发布。该字段是服务端事实，调用方不能通过请求指定 */
+            write_degraded_reason: string;
             /**
              * Format: int64
              * @description 记录创建时间，Unix 秒
@@ -12796,6 +12898,64 @@ export interface operations {
             };
         };
     };
+    postApiV1ResaleMarketSamplesBysample_idCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sample_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleCandidate"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     getApiV1ResaleMarketCategories: {
         parameters: {
             query?: never;
@@ -13235,6 +13395,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResaleScreeningResult"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleCandidatesBycandidate_idPurchases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResalePurchaseFromCandidateRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResalePurchase"];
                 };
             };
             /** @description 统一错误响应 */

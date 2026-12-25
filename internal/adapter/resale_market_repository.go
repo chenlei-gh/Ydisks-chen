@@ -64,12 +64,13 @@ func resaleMarketStatsModel(stats db.ResaleMarketStats) resaleapp.MarketStats {
 	}
 }
 
-// ReplaceKeywordSamples 用本次搜索结果整批替换该用户该关键词的旧样本，返回实际写入条数。
-// 替换语义保证每个关键词只保留最近一次搜索结果，避免反复手动搜索污染中位数。
-func (r *ResaleMarketRepository) ReplaceKeywordSamples(ctx context.Context, userID int64, keyword string, samples []resaleapp.MarketSample) (int, error) {
+// ReplaceKeywordSamples 用本次搜索结果整批替换该用户该关键词的旧样本，返回新样本主键列表。
+// 主键按入参顺序一一对应；替换语义保证每个关键词只保留最近一次搜索结果，避免反复手动搜索污染中位数。
+// 本适配器不把主键写回入参切片：应用层自己按返回值回填，适配器不篡改调用方传入的数据。
+func (r *ResaleMarketRepository) ReplaceKeywordSamples(ctx context.Context, userID int64, keyword string, samples []resaleapp.MarketSample) ([]int64, error) {
 	// err 保存装配校验的失败原因。
 	if err := r.validate(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	// rows 保存转换后的数据库行。
 	rows := make([]db.ResaleMarketSample, 0, len(samples))
@@ -78,6 +79,23 @@ func (r *ResaleMarketRepository) ReplaceKeywordSamples(ctx context.Context, user
 		rows = append(rows, resaleMarketSampleRow(sample))
 	}
 	return r.store.ResaleMarket.ReplaceKeywordSamples(ctx, userID, keyword, rows)
+}
+
+// Get 按用户隔离读取单条行情样本；不存在或不属于该用户时返回应用层 ErrMarketSampleNotFound。
+func (r *ResaleMarketRepository) Get(ctx context.Context, userID, id int64) (resaleapp.MarketSample, error) {
+	// err 保存装配校验的失败原因。
+	if err := r.validate(); err != nil {
+		return resaleapp.MarketSample{}, err
+	}
+	// row、queryErr 保存数据库查询结果与失败原因。
+	row, queryErr := r.store.ResaleMarket.Get(ctx, userID, id)
+	if errors.Is(queryErr, db.ErrNotFound) {
+		return resaleapp.MarketSample{}, resaleapp.ErrMarketSampleNotFound
+	}
+	if queryErr != nil {
+		return resaleapp.MarketSample{}, queryErr
+	}
+	return resaleMarketSampleModel(*row), nil
 }
 
 // ListByKeyword 按采样时间倒序返回该用户该关键词的行情样本；limit 的默认值与硬上限由 db 层收敛。

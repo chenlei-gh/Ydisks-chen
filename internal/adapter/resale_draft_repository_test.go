@@ -472,3 +472,71 @@ func TestEncodeDecodeResaleDraftLocation(t *testing.T) {
 		t.Fatal("数组形状必须报错，列语义是单个发货地对象")
 	}
 }
+
+// TestResaleDraftRepositoryRoundTripsWriteDegradedReason 验证写稿降级原因这一持久化列的往返契约：
+// 含中文与标点的原因逐字落库并读回、Update 能改成另一条原因、未降级时保持空串而不被改写，
+// 且他人的草稿连同降级原因一起读不到。降级原因是使用者判断「标题描述是否由 AI 生成」的唯一依据，
+// 往返丢字会让使用者误以为文案来自 AI。
+func TestResaleDraftRepositoryRoundTripsWriteDegradedReason(t *testing.T) {
+	// store、cleanup 是临时库与清理函数。
+	store, cleanup := newAdapterTestStore(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// userID、purchaseID 是草稿归属的用户与采购单。
+	userID, purchaseID := seedResaleAdapterPurchase(t, store, "resale-draft-degraded")
+	// otherID 是另一个用户的主键，用于验证降级原因不会跨用户泄漏。
+	otherID := seedResaleAdapterUser(t, store, "resale-draft-degraded-other")
+	// repository 是待测适配器。
+	repository := NewResaleDraftRepository(store)
+
+	// degraded 是带降级原因的草稿；原因含中文与等号，逐字往返才能证明该列没有被截断或转义。
+	degraded := adapterSampleDraft(userID, purchaseID)
+	degraded.WriteDegradedReason = "写稿失败：上游接口返回 401，api_key=***"
+	// degradedID、degradedErr 保存带原因草稿的主键与写入失败原因。
+	degradedID, degradedErr := repository.Create(ctx, degraded)
+	if degradedErr != nil || degradedID == 0 {
+		t.Fatalf("写入带降级原因的草稿失败: id=%d err=%v", degradedID, degradedErr)
+	}
+	degraded.ID = degradedID
+	// got、getErr 保存读回的草稿与失败原因。
+	got, getErr := repository.Get(ctx, userID, degradedID)
+	if getErr != nil {
+		t.Fatalf("读取草稿失败: err=%v", getErr)
+	}
+	requireResaleDraftEqual(t, got, degraded)
+
+	// rewritten 是把降级原因改成另一条文案的草稿；其余字段保持不变，以便确认只有该列被改写。
+	rewritten := degraded
+	rewritten.WriteDegradedReason = "写稿失败：AI 未配置，已使用调用方兜底文案"
+	// rewriteErr 保存更新失败原因。
+	if rewriteErr := repository.Update(ctx, rewritten); rewriteErr != nil {
+		t.Fatalf("更新降级原因失败: err=%v", rewriteErr)
+	}
+	// afterUpdate、afterUpdateErr 保存更新后读回的草稿与失败原因。
+	afterUpdate, afterUpdateErr := repository.Get(ctx, userID, degradedID)
+	if afterUpdateErr != nil {
+		t.Fatalf("更新后读取草稿失败: err=%v", afterUpdateErr)
+	}
+	requireResaleDraftEqual(t, afterUpdate, rewritten)
+
+	// clean 是未降级的草稿；原因为空串，读回必须仍是空串，而不是被 NULL 或默认值改成别的值。
+	clean := adapterSampleDraft(userID, purchaseID)
+	// cleanID、cleanErr 保存未降级草稿的主键与写入失败原因。
+	cleanID, cleanErr := repository.Create(ctx, clean)
+	if cleanErr != nil || cleanID == 0 {
+		t.Fatalf("写入未降级草稿失败: id=%d err=%v", cleanID, cleanErr)
+	}
+	clean.ID = cleanID
+	// cleanGot、cleanGetErr 保存未降级草稿的读回结果与失败原因。
+	cleanGot, cleanGetErr := repository.Get(ctx, userID, cleanID)
+	if cleanGetErr != nil {
+		t.Fatalf("读取未降级草稿失败: err=%v", cleanGetErr)
+	}
+	requireResaleDraftEqual(t, cleanGot, clean)
+
+	// _, foreignErr 保存他人读取带降级原因草稿的失败原因；降级原因属于他人草稿事实，不得泄漏。
+	if _, foreignErr := repository.Get(ctx, otherID, degradedID); !errors.Is(foreignErr, resaleapp.ErrDraftNotFound) {
+		t.Fatalf("他人读取必须是 ErrDraftNotFound，got err=%v", foreignErr)
+	}
+}

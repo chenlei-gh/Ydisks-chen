@@ -1,6 +1,8 @@
 import { ClipboardList, Filter, ScanSearch, Trash2 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import ConfirmDialog from '../../../../shared/ui/ConfirmDialog';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
+import StatusNotice, { type StatusNoticeState, type StatusNoticeTone } from '../../../../shared/ui/StatusNotice';
 import {
   formatAskPrice,
   formatConfidence,
@@ -75,9 +77,11 @@ const CandidateCard: React.FC<{
   onDecisionChange: (id: number, decision: ResaleCandidateDecision) => void;
   /** onScreen 触发一次本地四层筛选。 */
   onScreen: (id: number) => void;
-  /** onRemove 删除该候选。 */
+  /** onCreatePurchase 由该候选的解析结果预填并创建采购单；全程零平台请求。 */
+  onCreatePurchase: (id: number) => void;
+  /** onRemove 请求删除该候选；真正的删除由父组件在二次确认后执行。 */
   onRemove: (id: number) => void;
-}> = ({ candidate, screening, saving, onDecisionChange, onScreen, onRemove }) => {
+}> = ({ candidate, screening, saving, onDecisionChange, onScreen, onCreatePurchase, onRemove }) => {
   // confidenceLabels 是解析字段置信标记的可读标签；尚未解析时为空列表。
   const confidenceLabels = formatConfidence(candidate.parsed.confidence);
 
@@ -112,7 +116,8 @@ const CandidateCard: React.FC<{
           {RESALE_DECISION_OPTIONS.map(/* decision 是结论下拉中的单个可选项。 */ decision => <option key={decision} value={decision}>{RESALE_DECISION_LABELS[decision]}</option>)}
         </select>
         <button type="button" disabled={saving} onClick={/* callback 触发一次本地四层筛选。 */ () => onScreen(candidate.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50"><ScanSearch className="h-3.5 w-3.5" />四层筛选</button>
-        <button type="button" disabled={saving} onClick={/* callback 删除当前候选。 */ () => onRemove(candidate.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" />删除</button>
+        <button type="button" disabled={saving} onClick={/* callback 由该候选预填并创建采购单。 */ () => onCreatePurchase(candidate.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">转采购</button>
+        <button type="button" disabled={saving} onClick={/* callback 请求删除当前候选，由父组件二次确认。 */ () => onRemove(candidate.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" />删除</button>
       </div>
       {screening && <ScreeningPanel screening={screening} />}
     </article>
@@ -122,9 +127,18 @@ const CandidateCard: React.FC<{
 /** 选品池页面；候选原文是唯一事实来源，AI 只做结构化解析，筛选全程本地计算、不发起任何平台请求。 */
 const ResaleCandidates: React.FC = () => {
   // pool 是候选列表、筛选留痕、变更状态与竞态保护。
-  const { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate } = useResaleCandidates();
+  const { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, createPurchaseFromCandidate } = useResaleCandidates();
   // rawText 保存用户粘贴的整段原文；只在用户明确提交时发给服务端解析。
   const [rawText, setRawText] = useState('');
+  // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与候选列表混存。
+  const [notice, setNotice] = useState<StatusNoticeState | null>(null);
+  // pendingRemovalId 保存等待二次确认的候选主键；null 表示当前没有待确认的删除。
+  const [pendingRemovalId, setPendingRemovalId] = useState<number | null>(null);
+
+  // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡候选列表。
+  const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
+    setNotice({ message, tone });
+  };
 
   // 首屏只读取本地候选列表；筛选与录入都由用户操作触发。
   useEffect(/* 首屏副作用在页面挂载时加载候选列表，卸载后由 Hook 取消请求。 */ () => {
@@ -136,46 +150,65 @@ const ResaleCandidates: React.FC = () => {
     // trimmed 是去除首尾空白后的原文；服务端按同样口径校验。
     const trimmed = rawText.trim();
     if (!trimmed) {
-      alert('请粘贴卖家的标题、描述或聊天记录');
+      showNotice('请粘贴卖家的标题、描述或聊天记录', 'warning');
       return;
     }
     if (trimmed.length > RESALE_RAW_TEXT_MAX_CHARS) {
-      alert(`原文超过 ${RESALE_RAW_TEXT_MAX_CHARS} 字符上限，请删减后再提交`);
+      showNotice(`原文超过 ${RESALE_RAW_TEXT_MAX_CHARS} 字符上限，请删减后再提交`, 'warning');
       return;
     }
     try {
       await addCandidate(trimmed);
       setRawText('');
+      showNotice('已录入候选并完成解析', 'success');
     } catch (/* addError 是候选录入失败原因，Hook 已保存用户可见错误。 */ addError) {
-      alert(`录入候选失败：${(addError as Error).message}`);
+      showNotice(`录入候选失败：${(addError as Error).message}`, 'warning');
     }
   };
 
   // changeCandidateDecision 保存结论并在失败时提示用户。
   const changeCandidateDecision = (id: number, decision: ResaleCandidateDecision): void => {
     void changeDecision(id, decision).catch(/* decisionError 是结论保存失败原因，Hook 已保存用户可见错误。 */ decisionError => {
-      alert(`保存结论失败：${(decisionError as Error).message}`);
+      showNotice(`保存结论失败：${(decisionError as Error).message}`, 'warning');
     });
   };
 
   // screenCandidateFor 对候选执行一次本地四层筛选并在失败时提示用户。
   const screenCandidateFor = (id: number): void => {
     void screenCandidate(id).catch(/* screenError 是候选筛选失败原因，Hook 已保存用户可见错误。 */ screenError => {
-      alert(`筛选候选失败：${(screenError as Error).message}`);
+      showNotice(`筛选候选失败：${(screenError as Error).message}`, 'warning');
     });
   };
 
-  // deleteCandidate 删除用户确认的候选。
-  const deleteCandidate = (id: number): void => {
-    if (!confirm('确定删除这条候选吗？删除后无法恢复。')) return;
-    void removeCandidate(id).catch(/* removeError 是候选删除失败原因，Hook 已保存用户可见错误。 */ removeError => {
-      alert(`删除候选失败：${(removeError as Error).message}`);
+  // createPurchaseFor 由候选解析结果预填并创建采购单；买入价与底价全部由服务端冻结，页面不代为指定。
+  const createPurchaseFor = (id: number): void => {
+    void createPurchaseFromCandidate(id)
+      .then(/* purchaseCreated 转采购成功后的提示。 */ () => showNotice(`已由候选 #${id} 创建采购单`, 'success'))
+      .catch(/* purchaseError 是转采购失败原因，Hook 已保存用户可见错误。 */ purchaseError => {
+        showNotice(`转采购失败：${(purchaseError as Error).message}`, 'warning');
+      });
+  };
+
+  // requestCandidateRemoval 只记录待确认的主键；真正的删除必须等用户在确认框里再次确认。
+  const requestCandidateRemoval = (id: number): void => {
+    setPendingRemovalId(id);
+  };
+
+  // confirmCandidateRemoval 执行用户已确认的删除；删除后无论成败都关闭确认框，避免重复提交。
+  const confirmCandidateRemoval = (): void => {
+    // targetId 是本次已确认删除的候选主键；确认框关闭后该值不再可用，因此先读出。
+    const targetId = pendingRemovalId;
+    setPendingRemovalId(null);
+    if (targetId === null) return;
+    void removeCandidate(targetId).catch(/* removeError 是候选删除失败原因，Hook 已保存用户可见错误。 */ removeError => {
+      showNotice(`删除候选失败：${(removeError as Error).message}`, 'warning');
     });
   };
 
   return (
     <div className="min-w-0 space-y-8 animate-fade-in">
       {error && <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      <StatusNotice message={notice?.message ?? ''} tone={notice?.tone} onDismiss={/* dismissNotice 用户关闭当前提示。 */ () => setNotice(null)} />
       <PageHeader title="选品池" description="粘贴卖家原文，由 AI 拆成结构化字段，再用四层筛选给出建议买、观察或不买；筛选全程本地计算。">
         <div className="flex items-center gap-2 text-xs text-slate-500"><ClipboardList className="h-4 w-4 text-sky-500" />原文是唯一事实来源</div>
       </PageHeader>
@@ -202,11 +235,21 @@ const ResaleCandidates: React.FC = () => {
             saving={saving}
             onDecisionChange={changeCandidateDecision}
             onScreen={screenCandidateFor}
-            onRemove={deleteCandidate}
+            onCreatePurchase={createPurchaseFor}
+            onRemove={requestCandidateRemoval}
           />
         ))}
         {!loading && candidates.length === 0 && <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500">选品池还是空的，先粘贴一条卖家原文试试。</div>}
       </div>
+      <ConfirmDialog
+        open={pendingRemovalId !== null}
+        title="删除候选"
+        message="确定删除这条候选吗？删除后无法恢复。"
+        confirmLabel="确认删除候选"
+        cancelLabel="取消"
+        onConfirm={confirmCandidateRemoval}
+        onCancel={/* cancelRemoval 用户放弃删除，候选保持不变。 */ () => setPendingRemovalId(null)}
+      />
     </div>
   );
 };

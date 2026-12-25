@@ -24,6 +24,8 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 
 		r.Post("/api/v1/resale/market/searches", s.searchResaleMarket)
 		r.Get("/api/v1/resale/market/samples", s.listResaleMarketSamples)
+		// 样本 → 选品池：把一条已落库样本录入选品池，全程零平台请求。
+		r.Post("/api/v1/resale/market/samples/{sample_id}/candidates", s.promoteResaleMarketSampleToCandidate)
 		r.Get("/api/v1/resale/market/categories", s.listResaleMarketCategories)
 		r.Get("/api/v1/resale/market/stats", s.getResaleMarketKeywordStats)
 		r.Get("/api/v1/resale/market/category-stats", s.getResaleMarketCategoryStats)
@@ -34,6 +36,8 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Put("/api/v1/resale/candidates/{candidate_id}/decision", s.updateResaleCandidateDecision)
 		r.Delete("/api/v1/resale/candidates/{candidate_id}", s.deleteResaleCandidate)
 		r.Post("/api/v1/resale/candidates/{candidate_id}/screen", s.screenResaleCandidate)
+		// 候选 → 采购单：按候选解析结果预填并建单，全程零平台请求。
+		r.Post("/api/v1/resale/candidates/{candidate_id}/purchases", s.createResalePurchaseFromCandidate)
 
 		// 验货记录：追加式事实记录，因此只有列表、最新一条与追加三个入口，没有更新与删除。
 		r.Get("/api/v1/resale/purchases/{purchase_id}/inspections", s.listResaleInspections)
