@@ -159,6 +159,9 @@ jobs:
       - name: 检查文档与代码一致性
         run: go run ./tools/docscheck
 
+      - name: 检查三方言迁移结构
+        run: go run ./tools/migrationcheck
+
       - name: 运行 go vet
         run: go vet ./...
 

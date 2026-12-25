@@ -991,10 +991,77 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 
 `make cover-browser`（使用 `RUN_BROWSER_INTEGRATION=1`）本轮**未重跑**：§6.1 记录的既有环境性失败仍在（冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的 `duration_ms` 超过上限 1300），且本批次 `internal/browser` 零改动。
 
-**遗留待 CI 核验项**
+**遗留待 CI 核验项（已由 CI run 51735479877 收口）**
 
-1. **MySQL / PostgreSQL 未本机实测**：4 个新增 `TestMultiDB_*` 本机只跑了 sqlite 子测试。本批同时改 `internal/db/**` 与 `.gitignore`，按 `ci.yml` L101-116 的路径过滤器**必然触发 `multidb` job**，真实 MySQL 8.4 / PostgreSQL 17 结果须在 push 后取 CI 证据；在此之前**不得宣称多方言通过**。
-2. **PostgreSQL 原生 `BOOLEAN` 往返**：`internal/db/resale_market.go:88`（`scanResaleMarketSample` 的注释）关于「PG 原生布尔由驱动统一转换」的声明，本机只在 sqlite 上验证过，必须由 CI 的 `TestMultiDB_ResaleMarketSamples` 在真实 PostgreSQL 上确认。
+push 后 `ci.yml` run **51735479877**（sha `b64e0c1e`）已给出真实 MySQL 8.4 / PostgreSQL 17 证据，两项全部结清：
+
+1. **4 个新增 `TestMultiDB_*` 三方言全部通过**（真实 MySQL 8.4 / PostgreSQL 17，非 sqlite）：`TestMultiDB_ResaleMarketSamples`（3.20s）、`TestMultiDB_ResaleCandidates`（3.28s）、`TestMultiDB_ResaleInspectionAndDraft`（3.19s）、`TestMultiDB_ResalePipelineColumns`（3.03s）的 `/mysql`、`/postgres`、`/sqlite` 子测试均为 PASS。
+2. **PostgreSQL 原生 `BOOLEAN` `free_shipping` 往返已确认**：`TestMultiDB_ResaleMarketSamples/postgres` 在真实 PG 17 上 PASS，`internal/db/resale_market.go:88` 的声明成立。
+
+**该 run 同时暴露一个早于本批的陈旧缺陷**：顶层 54 PASS / 5 FAIL，子用例 216 PASS / 5 FAIL，失败**全部集中在 `/mysql`**，sqlite 与 postgres 零失败。5 个失败用例是 `TestMultiDB_LatestMigrationsDownUp`、`TestMultiDB_DeletedAutomationRulesUpgrade`、`TestMultiDB_DeletedAutomationRulesSharedCard`、`TestMultiDB_OrderOwnershipLookupIndexes`、`TestMultiDB_OrderAutomationGuardsBackfill` 的 `/mysql` 子测试，全部同一错误：
+
+```
+ERROR 00067_resale_candidates.sql: failed to execute SQL query
+"DROP INDEX idx_resale_candidates_user_created ON resale_candidates;":
+Error 1553 (HY000): Cannot drop index 'idx_resale_candidates_user_created':
+needed in a foreign key constraint
+```
+
+根因：`mysql/00067` 的 Down 段对**表定义内 `KEY` 声明**的索引执行独立 `DROP INDEX`。该索引以 `user_id` 为首列，是 `fk_resale_candidates_user` 的唯一支撑索引，MySQL 拒绝删除，使该迁移在 MySQL 上无法回滚；而表内索引本就会随 `DROP TABLE` 一起消失，这行语句纯属多余（照抄了 PostgreSQL 版写法）。缺陷引入于**第二批**（`47e50f10`），#319/#320/#321 三次 CI 均已失败但未被核验，#322 该 job 被 skipped。
+
+修复与门禁见 §6.6。
+
+### 6.6 MySQL 迁移回滚缺陷修复与三方言迁移门禁（2026-12-25 实测）
+
+本节是一次**紧急缺陷修复**，不属于第五批批次范围（第五批最终提交 `b64e0c1e` 保持原样，不追加中间提交）。
+
+**修复内容**
+
+`internal/db/migrations/mysql/00067_resale_candidates.sql` 的 Down 段删除多余的 `DROP INDEX`，只保留 `DROP TABLE resale_candidates;`，并写入中文注释说明原因。Up 段**零改动**，因此**对任何已应用该迁移的 MySQL 库无影响**：本仓库无迁移校验和机制（`internal/db/db.go:222-224` 只调 `goose.Up`，goose v3.27.1 默认不校验历史 checksum），改已应用迁移的 Down 段不会让现存库报错。
+
+**新增门禁 `tools/migrationcheck`（纯文本结构分析，不连接任何数据库）**
+
+| 规则 | 拦截的缺陷 | 当前仓库违规数 |
+| --- | --- | --- |
+| 方言文件集合对齐 | 某条迁移只给部分方言补写，导致另两方言缺表缺列 | 0（三方言各 70 个文件） |
+| 段标记完整 | 缺 `+goose Up` 或 `+goose Down`，迁移不可回滚 | 0 |
+| MySQL 独立 `DROP INDEX` 形态 | 照抄 PG 写法缺 `ON <表名>`，MySQL 语法报错 | 0（21 条中 20 条带 `ON`，1 条为合法的 `ALTER TABLE ... DROP INDEX`） |
+| MySQL 表内索引回滚 | Down 段删除表定义内 `KEY`/`UNIQUE KEY` 索引；若它是外键唯一支撑索引则触发 Error 1553 | 0（修复后） |
+
+规则设计依据（全部经原型双向验证）：
+
+- **表内索引规则不设「同段已 `DROP TABLE`」豁免**：表都要删了，单独删索引没有任何意义，删了反而可能触发 1553。
+- **不做 MySQL 外键依赖的精确模拟**：精确模拟会在当前仓库产生 9 处误报（MySQL 允许多个支撑索引，删除其中一个合法），这 9 处在真实 MySQL 8.4 上都成功回滚。「表定义内 `KEY` 声明」是更窄且零误报的特征。
+- **跨迁移收集表内索引**：索引可能在早期迁移的 `CREATE TABLE` 里声明，在后续迁移的 Down 段被删除，必须跨文件分析。
+- **`ALTER TABLE ... DROP INDEX` 形式不参与形态检查**：该形式不带 `ON`，属合法 MySQL 语法。
+
+**门禁验证（缺陷注入双方向）**
+
+| 场景 | 结果 |
+| --- | --- |
+| 当前仓库 | `migration-check: 通过`（exit 0） |
+| 临时把 `DROP INDEX` 注入回 `mysql/00067` | 精确报告 1 条违规并说明 Error 1553 风险（exit 1）；还原后回到 exit 0 |
+| `go test ./tools/migrationcheck` | 通过；语句覆盖率 87.8%（`main` 0%，其余检查函数 90.5%–100%） |
+| `golangci-lint run ./tools/migrationcheck` | 0 issues |
+| `go run ./tools/commentlint -mode check -root .` | 通过 |
+
+**接线位置**
+
+- `Makefile`：新增 `migration-check` 目标，并加入 `check` 依赖链（`fmt architecture api-check docs-check migration-check vet lint test comments`）。
+- `.github/workflows/ci.yml`：在 `go` job 的「检查文档与代码一致性」之后新增「检查三方言迁移结构」步骤。`go` 路径过滤器已含 `tools/**` 与 `internal/db/**`，无需改过滤器。
+
+**本轮全部门禁实测（macOS arm64 / `go1.26.4` / `node v24.24.0` / `npm 11.21.3`）**
+
+| 命令 | 结果 |
+| --- | --- |
+| `make check` | 全绿，exit=0（含新增 `migration-check` 与 `tools/migrationcheck` 测试） |
+| `go test ./internal/db -run '^TestMultiDB_' -count=1` | 通过（**仅 sqlite**；本机无 Docker/OrbStack/MySQL/PostgreSQL） |
+| 5 个曾失败的迁移回滚测试（sqlite 侧） | 全部 PASS（MySQL 侧证据须由 CI 提供） |
+| `go vet ./...` | exit=0 |
+| `golangci-lint run ./tools/migrationcheck` | 0 issues |
+| `git diff --check` | exit=0 |
+
+**诚实声明**：MySQL 修复效果**本机未验证**（无 MySQL 环境），须由 push 后的 `multidb` job 确认 5 个 `/mysql` 子测试转绿。不得因本地全绿而宣称 MySQL 已修复。
 
 ## 7. 遗留与风险
 

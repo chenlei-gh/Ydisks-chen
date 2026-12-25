@@ -37,6 +37,9 @@
 /frontend/.env.*.local
 /internal/server/data/
 
+# Coverage reports (verification artifacts, never committed)
+/coverage/
+
 # Embedded frontend build assets (index.html references hashed files, so JS/CSS must be tracked)
 /internal/webui/static/assets/
 !/internal/webui/static/assets/

@@ -3,7 +3,7 @@
 GO ?= go
 GOLANGCI_LINT ?= golangci-lint
 
-.PHONY: smoke build build-int build-browser-install build-tray test test-server test-server-race test-multidb test-int vet lint architecture api-generate api-check docs-check cover cover-browser cover-frontend tidy frontend fmt comments check
+.PHONY: smoke build build-int build-browser-install build-tray test test-server test-server-race test-multidb test-int vet lint architecture api-generate api-check docs-check migration-check cover cover-browser cover-frontend tidy frontend fmt comments check
 
 ## build: 编译 server（默认，跳过 integration build tag）
 build:
@@ -69,6 +69,10 @@ api-generate:
 docs-check:
 	$(GO) run ./tools/docscheck
 
+## migration-check: 校验三方言迁移结构（文件集合对齐、段标记完整、MySQL DROP INDEX 形态与表内索引回滚）
+migration-check:
+	$(GO) run ./tools/migrationcheck
+
 ## api-check: 校验 OpenAPI 规范、版本化路由登记和生成 TypeScript 产物漂移
 api-check:
 	npm run api:check --prefix frontend
@@ -108,4 +112,4 @@ comments:
 	node frontend/scripts/check-comments.mjs --mode check --root frontend
 
 ## check: 本地提交前全套检查（fmt + vet + lint + test）
-check: fmt architecture api-check docs-check vet lint test comments
+check: fmt architecture api-check docs-check migration-check vet lint test comments

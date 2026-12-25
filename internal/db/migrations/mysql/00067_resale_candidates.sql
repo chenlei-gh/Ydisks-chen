@@ -21,5 +21,7 @@ CREATE TABLE resale_candidates (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- +goose Down
-DROP INDEX idx_resale_candidates_user_created ON resale_candidates;
+-- 本方言索引写在表定义内，随 DROP TABLE 一起消失，Down 段不得单独 DROP INDEX：
+-- idx_resale_candidates_user_created 以 user_id 为首列，是 fk_resale_candidates_user 的唯一支撑索引，
+-- MySQL 会以 Error 1553 拒绝单独删除它（该错误使本迁移在 MySQL 上无法回滚）。
 DROP TABLE resale_candidates;
