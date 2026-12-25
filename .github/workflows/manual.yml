@@ -3,6 +3,7 @@ name: 发布使用手册站点
 # 手册内容来自 docs/wiki（唯一维护来源），由 manual/ 的 VitePress 构建到 /manual/，
 # 与 docs/ 下的官网首页一起发布到 GitHub Pages（域名见 docs/CNAME）。
 # 需要在仓库 Settings → Pages 把 Source 切换为 “GitHub Actions” 后，deploy 任务才会生效。
+# 自定义域名 docs/CNAME 只在主仓库发布：fork 若一并发布，会由 fork 账号去认领主仓库域名。
 
 on:
   push:
@@ -48,9 +49,20 @@ jobs:
         run: npm run build --prefix manual
 
       - name: 组装 Pages 站点
+        env:
+          # 主仓库标识：只有它才允许把 docs/CNAME 发布出去并认领自定义域名
+          CANONICAL_REPOSITORY: Christ9038/Ydisks-Xianyu-Helper
+          # 当前仓库标识，改用环境变量传入，避免在脚本里直接内联表达式
+          CURRENT_REPOSITORY: ${{ github.repository }}
         run: |
           mkdir -p _site
-          cp docs/index.html docs/CNAME _site/
+          cp docs/index.html _site/
+          if [ "$CURRENT_REPOSITORY" = "$CANONICAL_REPOSITORY" ]; then
+            cp docs/CNAME _site/
+          else
+            # fork 只使用默认 github.io 域名，不触碰主仓库域名，避免抢占他人的线上站点
+            echo "::notice::当前仓库 $CURRENT_REPOSITORY 不是主仓库 $CANONICAL_REPOSITORY，跳过发布 docs/CNAME，仅使用默认 github.io 域名。"
+          fi
           cp -r docs/assets docs/img _site/
           cp -r manual/dist _site/manual
           touch _site/.nojekyll

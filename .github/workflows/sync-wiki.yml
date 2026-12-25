@@ -1,5 +1,14 @@
 name: 同步 GitHub Wiki
 
+# 手册唯一维护来源是 docs/wiki，本工作流把它镜像到本仓库自己的 GitHub Wiki。
+#
+# 早先版本把 WIKI_REPOSITORY 硬编码成上游仓库 Christ9038/Ydisks-Xianyu-Helper.wiki.git，
+# 存在两个问题：
+#   1. github-actions[bot] 对上游 Wiki 没有写权限，推送必然 403（自 2026-12-21 起每次 push 都失败）；
+#   2. 更严重的是 rsync --delete 会把「上游独有、但本仓库 docs/wiki 没有」的页面判为多余并删除，
+#      一旦凭据换成对上游有写权限的令牌，就会破坏别人的 Wiki 内容。
+# 因此改为始终同步到 ${{ github.repository }} 自己的 Wiki，绝不跨仓库写入。
+
 on:
   push:
     branches:
@@ -23,15 +32,30 @@ jobs:
         with:
           ref: main
 
-      - name: 克隆 GitHub Wiki 仓库
+      - name: 克隆本仓库 Wiki
+        id: clone
         env:
-          WIKI_REPOSITORY: https://x-access-token:${{ github.token }}@github.com/Christ9038/Ydisks-Xianyu-Helper.wiki.git
-        run: git clone "$WIKI_REPOSITORY" wiki
+          # 用本仓库标识拼出自己的 Wiki 远端；令牌用当前工作流自带的 github.token，不引入额外密钥
+          WIKI_REPOSITORY: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.wiki.git
+        run: |
+          if git clone "$WIKI_REPOSITORY" wiki 2> wiki-clone.log; then
+            echo "已克隆本仓库 Wiki：${{ github.repository }}.wiki"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # GitHub 的 Wiki 仓库在网页端创建首个页面前不存在，此时克隆必然失败。
+          # 这既不是代码缺陷也不是权限问题，用 warning 明确告知所需人工动作后跳过本次同步。
+          echo "::warning::本仓库 Wiki 仓库尚未创建：GitHub 要求先在网页端打开 Wiki 页签并创建首个页面。本次跳过同步。"
+          # 克隆失败日志会带上含令牌的 URL，先脱敏再输出，避免令牌进入日志
+          sed 's#x-access-token:[^@]*@#x-access-token:***@#g' wiki-clone.log
+          echo "skip=true" >> "$GITHUB_OUTPUT"
 
       - name: 镜像 Wiki 页面
+        if: steps.clone.outputs.skip != 'true'
         run: rsync -a --delete --exclude='.git' docs/wiki/ wiki/
 
       - name: 提交并推送 Wiki
+        if: steps.clone.outputs.skip != 'true'
         working-directory: wiki
         env:
           GIT_AUTHOR_NAME: github-actions[bot]
