@@ -57,7 +57,19 @@
 
 ## 3. 批次划分
 
-六个批次（第一至第五批已完成；第六批为 2026-12-24 深度校核与社区调研后新增的规划批次，开工前需补全详细设计定稿），每批一条最终中文提交。批次内不得创建中间提交、切片交付或提前更新状态。
+七个批次（第一至第五批已完成；第六批与第七批为 2026-12-24 深度校核与社区调研后新增的规划批次），每批一条最终中文提交。批次内不得创建中间提交、切片交付或提前更新状态。
+
+**2026-12-25 批次结构修订（先于第七批开工，必须先读）**
+
+原第六批「受控单品管理、残值区间与护栏增强」包含两项风险性质完全不同的工作：受控单品下架（本批唯一的平台写路径）与双向残值区间（零平台请求）。定稿（§3.6.1）逐文件核实后发现下架端点契约**阻塞于真实账号低频实测**，而残值区间不依赖任何未验证契约。
+
+按本节「不得切片交付」的约束，**不能**只交付原第六批的残值区间部分并宣称第六批完成。因此本轮**先正式修订批次结构**，再按新结构交付完整批次：
+
+- **第六批收窄**为「受控单品下架」，状态保持 `未开始`，阻塞项明确为「待真实账号低频实测 `downshelf` 契约」。
+- **新增第七批**「双向残值区间」，零平台请求、零风控，**可立即开工**。
+- 迁移编号按开工顺序分配：第七批用 `00071_resale_candidate_floor.sql`，第六批（未来）用 `00072_resale_item_lifecycle.sql`。**编号按实际开工顺序而非批次序号**，避免为未开工的第六批预留编号造成空洞。
+
+本修订只改本文件的批次划分，**不触碰 `refactoring-master-plan.md`**（六阶段已完成且不再开启新阶段入口，见本文开头声明）。
 
 | 批次 | 名称 | 依赖 | 平台请求 |
 | --- | --- | --- | --- |
@@ -66,7 +78,8 @@
 | 第三批 | 验货门禁、上架草稿与发货单号门禁 | 第一批 | 零新增 |
 | 第四批 | 毛利核算、压货提醒与退货对账 | 第三批 | 零新增 |
 | 第五批 | 断点打通与多方言加固 | 第四批 | 零新增 |
-| 第六批 | 受控单品管理、残值区间与护栏增强 | 第五批 | 新增单品下架与编辑（人工二次确认，需先核对上游并低频实测） |
+| 第六批 | 受控单品下架 | 第五批 | 新增单品下架（人工二次确认；**阻塞于真实账号低频实测**） |
+| 第七批 | 双向残值区间 | 第五批 | **零新增** |
 
 ### 3.1 第一批：采购台账与成本底价
 
@@ -633,9 +646,11 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
   - 应用层（`internal/application/resale/market.go`）在落库前把 `sample.ID` 清零（平台结果不得自带主键），拿到主键后先校验 **`len(ids) != len(stored)` 必须报错**（端口契约被破坏时宁可失败也不能返回缺主键的样本），再逐条回填。
 - **失败语义同步调整**：所有「失败必须返回 0 条」的断言改为「失败必须返回 `nil` 主键列表」；所有「成功写入 N 条」改为 `len(ids) == N`。应用层 fake 必须**深拷贝入参切片**再保存，否则应用层回填主键会污染替身记录的入参，让「落库前主键恒为 0」无法被断言。
 
-### 3.6 第六批：受控单品管理、残值区间与护栏增强（规划，2026-12-24）
+### 3.6 第六批：受控单品下架（规划，2026-12-24）
 
 定位：对齐 2025–2026 社区收敛架构——**AI 负责抽取、文案与分析；确定性代码守住底价、规则、幂等 Outbox 与人工接管；写操作必须过「二次确认 + 写桶低频限流 + 风控熔断 + 回读校验」**。本批涉及平台写接口，开工前必须先核对上游源码并用真实账号低频实测确认端点契约。
+
+**本批范围已于 2026-12-25 收窄**：原「受控单品管理、残值区间与护栏增强」中的**双向残值区间**已移入第七批（§3.7），因为它零平台请求、不依赖任何未验证契约，而本批的下架端点契约阻塞于真实账号低频实测。迁移编号相应调整：本批用 `00072_resale_item_lifecycle.sql`，`00071` 归第七批（按实际开工顺序分配，见 §3 修订块）。
 
 **调研依据（2026-12-24，部分细节待拉取上游并实测验证）**
 
@@ -646,8 +661,8 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 
 **候选范围（待第五批完成后评估拆解与定稿）**
 
-1. **受控单品下架 / 改价**：仅限单品操作 + 人工二次确认，严禁无人值守批量改价；强制先拉编辑详情做 diff 回写，保留 `titleDescSeparate`、`quantity`、标题长度等约束；接入写桶低频限流、发布后冷却识别、风控立即熔断停机，以及结果未知时先回读不重试。
-2. **双向残值区间（零额外风控）**：选品池新增可选的人工「回收底价（转转/爱回收等参考）」字段，与闲鱼挂牌中位价并列展示为残值区间，降低被偏高挂牌价误导收货的风险。
+1. **受控单品下架**：仅限单品操作 + 人工二次确认，严禁无人值守批量操作；接入风控立即熔断停机，以及结果未知时先回读不重试。**「改价」已从本批移除**：上游 `EditItemStock` 是库存数量编辑而非改价（见 §3.6.1 第一节第 2 条），而转卖是单件无规格生意，库存恒为 1，没有可改的库存语义。
+2. ~~双向残值区间~~：**已移入第七批（§3.7）**，本批不含。
 3. **客服与发布护栏增强（可选）**：评估引入确定性价格承诺单调性记忆（我方历史报价只降不抬、不破底价）、回复数值事实校验，以及发布前违禁词/外联词扫描。
 
 **本批明确不做**
@@ -658,7 +673,9 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 
 #### 3.6.1 设计定稿（2026-12-25）
 
-本节是第六批正式编码前的设计定稿，与实现、§6.6 验证证据必须落在**同一条**最终中文提交里，不得拆成中间提交或切片交付。以下全部结论均在 `HEAD = 24eb9cb6` 上逐文件实读核实；**本节不写任何业务代码、不发起任何平台请求**。
+本节是第六批正式编码前的设计定稿，与实现、§6.7 验证证据必须落在**同一条**最终中文提交里，不得拆成中间提交或切片交付。以下全部结论均在 `HEAD = 24eb9cb6` 上逐文件实读核实；**本节不写任何业务代码、不发起任何平台请求**。
+
+**本节已于 2026-12-25 收窄**：原「范围 2 双向残值区间」整体移入第七批（§3.7），本节不再包含任何 `resale_candidates` 列、候选端点或候选前端改动。下文各节已同步删除对应条目；第三节表结构、第六节 API 表、第七节前端、第八节回归清单均只保留与下架相关的内容。
 
 **一、原规划的四处事实错误（本轮逐文件核实后更正，不得回退）**
 
@@ -671,9 +688,9 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 | 3 | 上游有 `ItemLifecycleClient`（下架端点） | **成立**。`account_tasks.go:218` `DownShelfItem` → `mtop.taobao.idle.item.downshelf` **version `2.0`**，`log_id=xianyu_item_downshelf` | 可直接沿用该端点与参数形态 |
 | 4 | 「`EditCooldownError`」「`submission_unknown`」来自 `goofish-cli` | 上游代码搜索**命中 0**（`EditCooldownError` 0、`submission_unknown` 0）。这两条来自第三方仓库，本轮**无法核实** | 不得作为实现依据；按「未验证」处理，见下文第五节 |
 
-**另有一处必须更正的文档漂移**：§4.3 写「当前最新迁移为 `00069`」，实测三方言均已到 `00070_resale_pipeline_rules.sql`（各 70 个文件，集合完全一致）。本批新迁移从 **`00071`** 起。
+**另有一处必须更正的文档漂移**：§4.3 写「当前最新迁移为 `00069`」，实测三方言均已到 `00070_resale_pipeline_rules.sql`（各 70 个文件，集合完全一致）。§4.3 已于第五批更正。**本批迁移编号为 `00072`**：`00071` 已分配给先开工的第七批（§3.7），编号按实际开工顺序而非批次序号分配。
 
-**二、第六批的准确范围（三项，前两项必做、第三项本批不做）**
+**二、第六批的准确范围（两项，第一项必做、第二项本批不做）**
 
 **范围 1：受控单品下架（必做）**
 
@@ -683,33 +700,25 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 - 前置门禁（全部在应用层，顺序不可调整）：草稿必须处于 `published`（已上架）→ 采购单必须为 `listed` → 用户二次确认 token 校验 → 才允许发出**一次**下架请求。
 - 结果语义：成功则草稿转 `delisted`、采购单转 `abandoned`（**不删采购单**：采购是已成交的财务事实）；远端结果不确定则转 `uncertain` 并**永久禁止自动重放**，只允许人工核对后处理（沿用 `drafts.go:401-403` 与 `ErrDraftPublishUncertain` 的既有口径，不新造第二套语义）。
 
-**范围 2：双向残值区间（必做，零平台请求）**
-
-- `resale_candidates` 新增可空的 `resale_floor_cents`（人工录入的回收底价参考，单位分）与 `resale_floor_source`（来源说明，如「转转」「爱回收」，长度上限 64）。
-- 与既有行情中位价**并列展示**，不参与任何自动定价计算、不改变 `screening.go` 的任何判定。
-- **明确不做**：不做自动抓取转转/爱回收报价（无授权、跨平台、必成高频访问）；不做「平台回收价」推断。
-
-**范围 3：客服与发布护栏增强（本批不做）**
+**范围 2：客服与发布护栏增强（本批不做）**
 
 原候选范围第 3 项（价格承诺单调性记忆、回复数值事实校验、违禁词扫描）**本批不实现**。理由：这三项都需要先定义「我方历史报价」的权威存储与跨会话语义，而现有 `resale` 域没有报价历史表；仓促实现会造出第二个价格权威，与 `screening.go` 的底价唯一权威冲突。留待后续批次单独设计。
 
-**三、表结构（迁移 `00071_resale_item_lifecycle.sql`，三方言同步）**
+**三、表结构（迁移 `00072_resale_item_lifecycle.sql`，三方言同步）**
 
 | 列 | sqlite | postgres | mysql | 语义 |
 | --- | --- | --- | --- | --- |
 | `resale_drafts.status` 取值扩展 | 文本列，**不加 CHECK** | 同左 | 同左 | 新增 `delisted`；`uncertain` 语义不变 |
-| `resale_candidates.resale_floor_cents` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | 人工回收底价参考（分）；**0 = 未录入**，与既有金额列口径一致 |
-| `resale_candidates.resale_floor_source` | `TEXT NOT NULL DEFAULT ''` | `TEXT NOT NULL DEFAULT ''` | `VARCHAR(64) NOT NULL DEFAULT ''` | 来源说明；空串 = 未录入 |
 | `resale_drafts.delisted_at_unix` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | 下架时间；0 = 未下架 |
 
 写法依据（沿用第五批已验证口径）：
 
-- **全部是 `ALTER TABLE ADD COLUMN`**；MySQL **不得写 `TEXT NOT NULL` 无 DEFAULT**（会报 1101）。`VARCHAR(64) NOT NULL DEFAULT ''` 有 `mysql/00065:10`、`mysql/00066:25-26` 先例。
+- **全部是 `ALTER TABLE ADD COLUMN`**；本批只有 `BIGINT NOT NULL DEFAULT 0` 一列，MySQL 无 TEXT 默认值问题。
 - **不新增布尔列**（PG 原生 BOOLEAN 与 INTEGER 口径已分叉，本批不引入第三种）。
 - **不加 CHECK**：`resale_drafts.status` 的取值合法性由应用层负责，与 `00067` 的 `decision` 同口径（三方言只在一处加 CHECK 会让行为分叉）。
-- **Down 顺序**：先 `DROP INDEX`（本批无新索引则跳过），再 `ALTER TABLE ... DROP COLUMN`（列反序）；sqlite 裸 `DROP INDEX`、postgres `DROP INDEX IF EXISTS`、mysql `DROP INDEX x ON 表名`。
+- **Down 顺序**：先 `DROP INDEX`（本批无新索引则跳过），再 `ALTER TABLE ... DROP COLUMN`；sqlite 裸 `DROP INDEX`、postgres `DROP INDEX IF EXISTS`、mysql `DROP INDEX x ON 表名`。
 - **新门禁 `tools/migrationcheck` 会检查**：方言文件集合对齐、段标记完整、MySQL `DROP INDEX` 形态、MySQL 表内索引回滚。**本批不新增索引**，因此不触发规则 4，但必须保持三方言文件集合一致（规则 1）。
-- **列数变化四处同步**（`internal/db/resale.go` 官方注释要求：INSERT 列清单、VALUES 占位符、绑定参数、`dialectUpsert` 的 EXCLUDED 映射；漏任何一处都会静默丢字段）：`resaleCandidateColumns` 与 `resaleDraftColumns` 各 +1（`resale_floor_*` 两列 → 候选 +2，草稿 +1）。
+- **列数变化同步**：`resaleDraftColumns`（`internal/db/resale_drafts.go:76`）+1 列，需同步 INSERT 列清单、VALUES 占位符、绑定参数与 scan 顺序。**草稿表无 `dialectUpsert`**，因此不涉及 EXCLUDED 映射——`internal/db/resale.go:332` 的「四处同步」注释只适用于带 Upsert 的表，不得机械套用到草稿表。
 
 **四、平台请求约束（本批唯一的新增写路径，必须写明）**
 
@@ -737,17 +746,15 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 | 端点 | operationId | 请求体 | 成功 | 错误 |
 | --- | --- | --- | --- | --- |
 | `POST /api/v1/resale/drafts/{draft_id}/delist` | `postApiV1ResaleDraftsBydraft_idDelist` | `ResaleDraftDelistRequest`（`confirm` 必须为 `true`，二次确认） | **200** + `ResaleDraft` | 400 / 401 / 404 / 409 / 500 |
-| `PUT /api/v1/resale/candidates/{candidate_id}/resale-floor` | `putApiV1ResaleCandidatesBycandidate_idResaleFloor` | `ResaleFloorRequest`（`floor_cents` ≥ 0、`source` ≤ 64） | **200** + `ResaleCandidate` | 400 / 401 / 404 / 500 |
 
 - **409 语义**：`ErrDraftLocked`（草稿未上架或已下架）、`ErrDraftPublishUncertain`（远端结果不确定，禁止重放）映射 409，与既有 `writeResaleDraftError` 口径一致，**不得新增 `detail`/`msg`/`error` 别名**。
 - **下架端点必须做账号归属校验**（与 `searchResaleMarket` 的 `requireCookieOwnership` 同口径）：这是本批唯一发起平台请求的端点，但**归属校验不得读取或解密 Cookie**（§4.4），只返回存在性/非敏感身份。
-- **OpenAPI**：新增两个 operation 与两个 schema（`ResaleDraftDelistRequest`、`ResaleFloorRequest`）；`ResaleDraft` 加 `delisted_at_unix`；`ResaleCandidate` 加 `resale_floor_cents` / `resale_floor_source`。改完必须重新生成 `frontend/shared/api-contract/generated/schema.ts` 并在 `frontend/shared/api-contract/resale.ts` 补类型别名。
-- 路由插入点：`internal/server/versioned_resale_routes.go` 的 `drafts` 块与 `candidates` 块内。
+- **OpenAPI**：新增一个 operation 与一个 schema（`ResaleDraftDelistRequest`）；`ResaleDraft` 加 `delisted_at_unix`。改完必须重新生成 `frontend/shared/api-contract/generated/schema.ts` 并在 `frontend/shared/api-contract/resale.ts` 补类型别名。
+- 路由插入点：`internal/server/versioned_resale_routes.go` 的 `drafts` 块内（`publish` 之后）。
 
 **七、前端**
 
-- 下架按钮**只在草稿为 `published` 时出现**，点击后弹二次确认（复用第五批已建的共享确认组件，**不得用 `role="alert"`**——`ResaleCandidates.test.tsx` 与 `ResaleLedger.test.tsx` 的既有断言依赖该语义）。
-- 残值区间在候选卡片与行情统计处**并列展示**；未录入时显示「未录入回收底价」，不显示 0 元。
+- 下架按钮**只在草稿为 `published` 时出现**，点击后弹二次确认（复用第五批已建的共享确认组件 `frontend/shared/ui/ConfirmDialog.tsx`，**不得用 `role="alert"`**——`ResaleCandidates.test.tsx` 与 `ResaleLedger.test.tsx` 的既有断言依赖该语义）。
 - 每个页面测试的 `vi.mock('../api', ...)` 是**白名单工厂**，新增 API 调用必须同步加进工厂。
 
 **八、回归清单（全部必须在同一条提交内通过）**
@@ -757,9 +764,8 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 3. 结果不确定：草稿 `uncertain` + 永久禁止重放 + 再次调用返回 409。
 4. 风控/会话过期：立即中止、置 `uncertain`、错误不含凭证、**不重试**。
 5. 频率：同一账号连续两次下架必须被节拍器拉开（用注入 clock 断言，不发真实请求）。
-6. 残值区间：录入/清空/来源裁剪 + **不改变任何筛选与定价判定**（`screening.go` 零改动，测试断言筛选结论不变）。
-7. 多方言：`TestMultiDB_ResaleCandidate*` / `TestMultiDB_ResaleInspectionDraft*` 覆盖新列往返；`make migration-check` 通过。
-8. 门禁：`make check`、`make cover`、`make cover-frontend`、`make frontend`（改前端源码后必须重建并提交嵌入产物）、`make smoke`、`make test-server-race`、`git diff --check`；涉及迁移，push 后在 `multidb` job 取真实 MySQL/PostgreSQL 证据。
+6. 多方言：`TestMultiDB_ResaleInspectionDraft*` 覆盖 `delisted_at_unix` 往返；`make migration-check` 通过。
+7. 门禁：`make check`、`make cover`、`make cover-frontend`、`make frontend`（改前端源码后必须重建并提交嵌入产物）、`make smoke`、`make test-server-race`、`git diff --check`；涉及迁移，push 后在 `multidb` job 取真实 MySQL/PostgreSQL 证据。
 
 **九、诚实声明**
 
@@ -767,6 +773,130 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 - 编码前必须用真实账号做**单次、低频**实测确认 `downshelf` 契约；实测未完成前**不得**宣称下架可用。
 - 第五节列出的全部第三方线索均为**未验证**，不得写入代码注释或错误信息当作事实。
 - 覆盖率声明必须包含：命令、是否使用 `RUN_BROWSER_INTEGRATION=1`、Go 与前端语句百分比，以及真实账号/外部平台例外。
+
+### 3.7 第七批：双向残值区间（规划，2026-12-25）
+
+定位：给选品池候选补一个**人工录入的回收底价**，与行情中位价**并列展示**，让使用者在决策时同时看到「卖出侧预期」与「最坏情况残值」两个方向。本批**零平台请求、零风控、不依赖任何未验证契约**，是全部七批里唯一可以无条件开工的一批。
+
+本节是第七批正式编码前的设计定稿，与实现、**§6.8** 验证证据必须落在**同一条**最终中文提交里，不得拆成中间提交或切片交付（§3）。以下全部结论均在 `HEAD = d00a575a` 上逐文件实读核实；**本节不写任何业务代码、不发起任何平台请求**。
+
+> 证据编号说明：§6.1–§6.5 为第一至第五批，**§6.6 已被「MySQL 迁移回滚缺陷修复与三方言迁移门禁」占用**，因此第六批证据为 §6.7、**第七批证据为 §6.8**。新增验证证据时不得复用或占用 §6.6。
+
+**为什么从第六批拆出来**
+
+原第六批把「受控单品下架」与「双向残值区间」捆在一起，而两者风险性质完全相反：下架端点阻塞于真实账号低频实测（§3.6.1 第九节），残值区间不依赖任何未验证契约。按 §3「批次内不得创建中间提交、切片交付或提前更新状态」的约束，只交付残值区间并宣称第六批完成属于切片交付。因此先修订批次结构（§3 修订块），再按新结构交付完整批次。
+
+**本批明确不做（范围边界，不得越界）**
+
+- **不抓取转转 / 爱回收 / 任何第三方平台的回收报价**：既无授权又是跨平台调用，一旦引入就是新的高频出站源，与 §4.8「唯一有效的做法是从源头保证请求频率低」直接冲突。
+- **不做「平台回收价」推断或估算**：残值只能来自使用者自己的判断（线下询价、经验值、保值认知）。编造一个回收价会让使用者在最坏情况下误判亏损，比不显示危险得多。
+- **不新增任何 MTOP 请求、循环、定时器、并发 worker 或前端自动触发请求**：本批纯本地读写，§4.8 的「单次请求上限 / 后台节流 / 遇风控中止」三项对本批**不适用**，因为本批请求数为 0。
+- **不参与任何定价或筛选判定**：`internal/application/resale/screening.go` **本批零改动**（§3.5.1 明文禁止在该文件新增任何声明）。残值区间只展示，不进入四层筛选、不影响预期售价、最高可出价、结论或毛利核算。回归清单必须断言「录入底价后筛选结论逐字段不变」。
+- **不触碰任何平台写路径**（发布、改价、下架、确认发货）与冻结滑块 7 文件。
+
+**一、核心设计决定：新增列绝不进入既有 `Update` 的 SET 子句**
+
+本批唯一有技术风险的地方是持久化，而这里有一处**必须按事实纠正的路线图漂移**：
+
+`internal/db/resale_candidates.go` 的 `Update`（L120-135）**显式排除了不可变列**，只覆盖 4 列：
+
+```sql
+UPDATE resale_candidates SET raw_text=?, parsed_json=?, decision=?, updated_at_unix=?
+ WHERE id=? AND user_id=?
+```
+
+`created_at_unix` 与 `user_id` 被刻意排除——L118-119 的注释写明理由：允许改写它们会让历史记录可被伪造归属。因此「新增列需要同步的 4 处」这个说法**对候选表不准确**：
+
+| 位置 | 是否需要改 | 理由 |
+| --- | --- | --- |
+| `resaleCandidateColumns` 列清单常量 | **要** | `List` 与 `Get` 的 SELECT 都要读到新列 |
+| `scanResaleCandidate` 的 Scan 顺序 | **要** | 列顺序必须与列清单常量逐位一致，否则会读错列 |
+| `Create` 的 INSERT 列清单 | **要** | 新候选入库时新列必须落库（写入默认值） |
+| `Create` 的 VALUES 占位符与绑定参数 | **要** | 与 INSERT 列清单一一对应 |
+| **`Update` 的 SET 子句与绑定参数** | **不要改** | 见下方「整结构覆盖写回陷阱」 |
+
+**整结构覆盖写回陷阱（本批最大的风险，也是选择窄更新方法的唯一理由）**
+
+应用层有三条路径都是「先 Get 完整候选 → 只改几个字段 → 整结构 `Update` 覆盖写回」：
+
+| 路径 | 位置 | 改的字段 |
+| --- | --- | --- |
+| `ScreenCandidate` | `internal/application/resale/market.go:355-358` | `Decision`、`UpdatedAtUnix` |
+| `UpdateCandidateDecision` | `internal/application/resale/candidates.go:181-183` | `Decision`、`UpdatedAtUnix` |
+| `AddCandidate` 的解析回写 | `internal/application/resale/candidates.go:145` | `Parsed`、`UpdatedAtUnix` |
+
+`ScreenCandidate` 的注释（L311-312）声称「原文与解析结果保持原样，不会因为筛选而被改写」——这个承诺在**当前**字段集合下成立，因为 Get 读全了、Update 也写全了。**但一旦把新列加进 `Update` 的 SET 子句，这个承诺就退化成「靠每一处 Get/Update 配对都不漏字段」的约定**：任何一处漏读或漏写（未来新增列、改写 scan 顺序、换一个不读全字段的 fake）都会让已录入的回收底价**静默清零**，而且不会有任何报错。这与第四批「订单物流字段静默清空」是同一类 BUG。
+
+**因此本批的设计决定是：让清空在结构上不可能发生，而不是靠测试兜住。**
+
+- **db 层**：`Update` 的 SET 子句**一个字都不改**，保持 4 列。另新增窄更新方法 `UpdateResaleFloor(ctx, userID, id, floorCents, floorSource, updatedAtUnix)`，SQL 只 `SET resale_floor_cents=?, resale_floor_source=?, updated_at_unix=? WHERE id=? AND user_id=?`，并沿用 `Update` 既有的 `RowsAffected()==0 → ErrNotFound` 语义（不存在或不属于该用户一律 `ErrNotFound`，不区分二者以免泄漏他人候选是否存在）。
+- **应用层端口**：`CandidateRepository` 新增 `UpdateResaleFloor(ctx, userID, id, floorCents int64, floorSource string, updatedAtUnix int64) error`。**接口由消费者定义且保持最小**（§4.1），本方法只服务本批用例，不做万能仓储。
+- **受益面**：三条既有整结构覆盖写回路径的 SQL 里**根本没有那两列**，因此无论应用层未来怎么改 Get/Update 配对，都不可能清空底价。
+- **代价（必须一起做）**：`fakeCandidateRepository`（`internal/application/resale/candidates_test.go:14`）是 `candidates_test.go` 与 `market_test.go` 共用的内存替身，必须同步实现新方法；`internal/adapter/resale_candidate_repository.go` 必须实现新方法并保持 `var _ resaleapp.CandidateRepository = (*ResaleCandidateRepository)(nil)` 编译期断言成立。
+- **为什么不用「加进 SET + 加回归测试」**：回归测试只能证明「当前这三条路径没漏」，不能证明「未来任何改动都不会漏」。而底价被静默清零后使用者会误以为没录过、重新询价录入，属于无声的数据损坏。窄更新方法把正确性从「约定」变成「结构」，代价只是一个方法。
+
+**二、表结构（迁移 `00071_resale_candidate_floor.sql`，三方言同步）**
+
+| 列 | sqlite | postgres | mysql | 语义 |
+| --- | --- | --- | --- | --- |
+| `resale_floor_cents` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | `BIGINT NOT NULL DEFAULT 0` | 人工录入的回收底价（分）；**0 = 未录入，不等于零元** |
+| `resale_floor_source` | `TEXT NOT NULL DEFAULT ''` | `TEXT NOT NULL DEFAULT ''` | **`VARCHAR(64) NOT NULL DEFAULT ''`** | 底价来源说明；空串 = 未录入 |
+
+写法依据（沿用第五批已验证口径）：
+
+- **全部是 `ALTER TABLE ADD COLUMN`**。
+- **MySQL 绝不能写 `TEXT NOT NULL` 无 DEFAULT**（MySQL 报 1101）。`VARCHAR(64) NOT NULL DEFAULT ''` 有 `mysql/00065:10`（`status VARCHAR(32)`）、`mysql/00066:25-26` 先例。
+- **不加 CHECK**：取值合法性由应用层校验，与 `00067` 的 `decision` 同口径（三方言只在一处加 CHECK 会让行为分叉）。
+- **不新增布尔列**（PG 原生 BOOLEAN 与 INTEGER 口径已分叉，本批不引入第三种）。
+- **不新增索引**：本批不按底价查询或排序，因此不触发 `tools/migrationcheck` 规则 4，但必须保持三方言文件集合一致（规则 1）。
+- **Down 顺序**：本批无新索引，直接 `ALTER TABLE ... DROP COLUMN` 两列，顺序与 Up 相反。
+- **注释必须写明「0 = 未录入」**：这是本批最容易被后人误读的语义。`0` 元回收底价在业务上无意义（真要免费处理就不必录入），因此 `0` 一律解释为「未录入」，前端**必须**显示「未录入回收底价」而不是「0.00 元」。
+
+**三、应用层**
+
+- `Candidate`（`internal/application/resale/candidates.go:69-84`）新增两字段 `ResaleFloorCents int64` / `ResaleFloorSource string`，金额单位一律为分（与既有约定一致）。
+- `CandidateService` 新增 `UpdateCandidateResaleFloor(ctx, userID, id, floorCents int64, floorSource string) error`：
+  - `floorCents < 0` → `ValidationError`（400），**不触碰持久化**。
+  - `floorSource` 复用既有 `clipCandidateRunes`（`candidates.go:217-224`）裁剪到 64 字符；**裁剪而非拒绝**：来源说明是自由文本，超长只截断不报错，与既有 `maxCandidateNoteRunes` 的处理方式一致。
+  - `floorCents == 0` 时**必须同时把 `floorSource` 归零为空串**：否则库里会留下「没有底价却有来源说明」的自相矛盾记录，前端无从判断该显示什么。
+  - 候选不存在或不属于该用户 → `ErrCandidateNotFound`（404）。
+  - **零平台请求**，因此**不需要账号归属校验**，与 `createResalePurchaseFromCandidate`（`resale_candidate_handlers.go:171` 注释）同口径。
+
+**四、API 契约**
+
+| 端点 | operationId | 请求体 | 成功 | 错误 |
+| --- | --- | --- | --- | --- |
+| `PUT /api/v1/resale/candidates/{candidate_id}/resale-floor` | `putApiV1ResaleCandidatesBycandidate_idResaleFloor` | `ResaleFloorRequest`（`floor_cents` ≥ 0、`source` 可为空） | **200** + `ResaleCandidate` | 400 / 401 / 404 / 500 |
+
+- **成功返回完整 `ResaleCandidate`**（而不是 `operationResponse{Success:true}`）：录入底价后前端要立刻拿到裁剪后的 `resale_floor_source` 与新的 `updated_at`，否则必须再发一次 GET 才能确定显示内容，多一次往返且可能读到过期数据。
+- **错误映射复用 `writeResaleCandidateError`**（`resale_candidate_handlers.go:19-30`）：它已有 400（`ValidationError`）/ 404（`ErrCandidateNotFound`）/ 500 三分支，**不新起第二个 writer**，也不新增 `detail`/`msg`/`error` 别名。
+- **OpenAPI**：`ResaleCandidate`（`api/openapi.yaml:12464-12473`）`required` 与 `properties` 各加两字段；新增 `ResaleFloorRequest` schema 与一个 operation。改完必须 `npm run api:generate --prefix frontend` 重新生成 `frontend/shared/api-contract/generated/schema.ts`，并在 `frontend/shared/api-contract/resale.ts` 补 `ResaleFloorRequestTransport` 类型别名（该文件现有 73 行、逐条别名，无遗漏）。
+- **路由插入点**：`internal/server/versioned_resale_routes.go` 候选块内（L33-40），放在 `decision` 之后、`screen` 之前，与同组资源路径保持聚集。
+
+**五、前端**
+
+- `CandidateCard`（`frontend/app/features/resale/pages/ResaleCandidates.tsx:69-125`）新增展示与录入入口，**回收底价与行情/筛选预期售价并列呈现**，让使用者一眼看到两个方向。
+- **未录入必须显示「未录入回收底价」，绝不显示「0.00 元」**：`0` 在库里表示未录入，显示成 0 元会让使用者误以为「回收价是零」，直接误导决策。
+- `CandidateCard` 新增的 prop **必须在父组件显式传入**（`ResaleCandidates` 在 L128-255），**不得在父组件内定义子组件**（§4.6）。
+- 新增提示组件**绝不能用 `role="alert"`**：`ResaleCandidates.test.tsx` 的空态断言依赖 `queryByRole('alert')` 为 null，`ResaleLedger.test.tsx` 亦有同类断言；用 `role="status"` 或无 role。二次确认复用已存在的 `frontend/shared/ui/ConfirmDialog.tsx`（已实读确认存在，无需新建）。
+- `ResaleCandidates.test.tsx` 的 `vi.mock('../api', ...)` 是**白名单工厂**，新增 API 调用必须同步加进工厂。
+- **不改 `runCandidateAction` 语义**：它在 `hooks.ts` 里做串行化 + 成功后唯一刷新，被 4 个既有动作测试与 `hooks.test.ts` 覆盖。本批只在既有串行化框架内新增一个动作，不改其并发与刷新语义。
+
+**六、回归清单（全部必须在同一条提交内通过）**
+
+1. **筛选结论不变（`screening.go` 零改动）**：录入任意底价后对同一候选再次 `ScreenCandidate`，四层留痕、`ExpectedPriceCents`、`MaxBidCents`、`Decision` 逐字段与录入前完全一致。
+2. **整结构覆盖写回不清空底价（本批最关键的回归）**：先录入底价，再依次触发 `ScreenCandidate`、`UpdateCandidateDecision`、`AddCandidate` 的解析回写路径，断言 `ResaleFloorCents` 与 `ResaleFloorSource` 两次都原样保留。必须用**真实 SQLite**（经 adapter）验证，不能只用内存 fake——fake 的 Update 实现本身是新写的，测不出 db 层 SQL 漏列。
+3. 录入与清空：`floor_cents=0` 时两列都归零；负数 → 400 且不触碰持久化；超长 `source` 被裁剪到 64 字符。
+4. 归属隔离：他人的候选 → 404，且不泄漏「存在但无权」与「不存在」的区别。
+5. 多方言：`TestMultiDB_ResaleCandidate*` 覆盖两列读写往返；`make migration-check` 通过；push 后在 `multidb` job 取真实 MySQL 8.4 / PostgreSQL 17 证据。
+6. 前端：录入成功、失败、取消、切换候选、晚到响应五类行为测试；未录入态显示「未录入回收底价」。
+7. 门禁：`make check`、`make cover`、`make cover-frontend`、`make frontend`（改前端源码后必须重建并提交 `internal/webui/static` 嵌入产物）、`make smoke`、`git diff --check`。
+
+**七、诚实声明**
+
+- 本批**零平台请求**，因此不存在风控、频率或端点契约风险；§4.8 的 MTOP 相关约束对本批不适用。
+- 回收底价**完全由使用者录入**，系统不做任何估算、推断或抓取。本批**不提供**任何形式的「自动获取残值」能力，路线图其他章节也不得把本批描述为「系统自动算残值」。
+- 覆盖率声明必须包含：命令、是否使用 `RUN_BROWSER_INTEGRATION=1`、Go 与前端语句百分比，以及真实账号/外部平台例外（本批的例外为**空**）。
 
 ## 4. 每个批次必须满足的固定约束
 
@@ -888,7 +1018,8 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 第三批 验货门禁、上架草稿与发货单号门禁 | 已完成 | 第三批：验货门禁、上架草稿与发货单号门禁 | 见 §6.3 |
 | 第四批 毛利核算、压货提醒与退货对账 | 已完成 | 第四批：毛利核算、压货提醒与退货对账 | 见 §6.4 |
 | 第五批 断点打通与多方言加固 | 已完成 | 第五批：断点打通与多方言加固 | 见 §6.5 |
-| 第六批 受控单品管理、残值区间与护栏增强 | 未开始 | — | 见 §3.6.1（设计定稿已完成，**待真实账号低频实测 `downshelf` 契约后**才能开工） |
+| 第六批 受控单品下架 | 未开始 | — | 见 §3.6.1（设计定稿已完成，**待真实账号低频实测 `downshelf` 契约后**才能开工；原「残值区间」已移入第七批） |
+| 第七批 双向残值区间 | 未开始 | — | 见 §3.7（零平台请求、不依赖任何未验证契约，可立即开工） |
 
 状态只能由「未开始」变为「已完成」，且必须同时写入最终提交与验证证据。不得标记部分完成。
 
