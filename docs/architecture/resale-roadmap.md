@@ -1019,7 +1019,7 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 第四批 毛利核算、压货提醒与退货对账 | 已完成 | 第四批：毛利核算、压货提醒与退货对账 | 见 §6.4 |
 | 第五批 断点打通与多方言加固 | 已完成 | 第五批：断点打通与多方言加固 | 见 §6.5 |
 | 第六批 受控单品下架 | 未开始 | — | 见 §3.6.1（设计定稿已完成，**待真实账号低频实测 `downshelf` 契约后**才能开工；原「残值区间」已移入第七批） |
-| 第七批 双向残值区间 | 已完成 | 第七批：候选回收底价与双向残值区间 | 见 §6.8（零平台请求；三方言证据待 push 后 `multidb` job） |
+| 第七批 双向残值区间 | 已完成 | 第七批：候选回收底价与双向残值区间 | 见 §6.8（零平台请求；三方言证据已由 CI run 51805254186 收口） |
 
 状态只能由「未开始」变为「已完成」，且必须同时写入最终提交与验证证据。不得标记部分完成。
 
@@ -1304,7 +1304,7 @@ needed in a foreign key constraint
 | `golangci-lint run ./tools/migrationcheck` | 0 issues |
 | `git diff --check` | exit=0 |
 
-**诚实声明**：MySQL 修复效果**本机未验证**（无 MySQL 环境），须由 push 后的 `multidb` job 确认 5 个 `/mysql` 子测试转绿。不得因本地全绿而宣称 MySQL 已修复。
+**诚实声明**：MySQL 修复效果**本机未验证**（无 MySQL 环境）。该确认已由 CI 收口：修复提交 `34fcdc41` 的 `ci.yml` run **51743251406** 与第七批 run **51805254186** 均在真实 MySQL 8.4 / PostgreSQL 17 容器上跑出 5 个曾失败 `/mysql` 子测试全部 PASS、零 FAIL 零 SKIP，且日志中已无 Error 1553 残留（详见 §6.9）。
 
 ### 6.8 第七批验证证据（2026-12-25 实测）
 
@@ -1321,7 +1321,7 @@ needed in a foreign key constraint
 | `make cover-frontend` | 通过；149 文件 / 1189 测试；语句 93.85%、分支 80.12%、函数 94.24%、行 96.18% |
 | `make smoke` | 通过（`冒烟通过`：真实二进制启动、健康检查、初始化、登录、核心列表、前端首页、优雅退出） |
 | `go run ./tools/migrationcheck` | 通过；`migration-check: 通过` |
-| `go test ./internal/db -run TestMultiDB_ResaleCandidateFloor -count=1 -v` | 通过；**仅 sqlite 子测试运行**（mysql 与 postgres 因未配置 `TEST_MYSQL_URL` / `TEST_POSTGRES_URL` 而未运行） |
+| `go test ./internal/db -run TestMultiDB_ResaleCandidateFloor -count=1 -v` | 本机通过；**本机仅 sqlite 子测试运行**（未配置 `TEST_MYSQL_URL` / `TEST_POSTGRES_URL`）。mysql 与 postgres 已由 CI run 51805254186 补齐，见 §6.9 |
 | `go test ./internal/adapter -run TestResaleCandidateRepositoryUpdateResaleFloor -count=1 -v` | 通过（真实 SQLite 经适配器） |
 | `git diff --check` | 无空白错误（工作区与暂存区均 exit=0） |
 
@@ -1351,7 +1351,7 @@ needed in a foreign key constraint
    - 三方言：`TestMultiDB_ResaleCandidateFloor`。
 3. **录入与清空**：`TestResaleCandidateUpdateResaleFloorRoundTrip`（写入往返 + 清空时两列一起归零）、`TestUpdateCandidateResaleFloorRejectsNegative`（负值 400 且不触碰持久化）、`TestUpdateCandidateResaleFloorClipsSource`（超长按**字符**裁剪到 64，中文不被切成半个字符）、`TestUpdateCandidateResaleFloorClearsSourceWhenFloorZero`（`floorCents==0` 时来源强制归零，库里不留「没有底价却有来源说明」的自相矛盾记录）。
 4. **归属隔离**：`TestResaleCandidateUpdateResaleFloorNotFound`（2 个子用例：候选不存在 / 候选属于他人，一律 `ErrNotFound`，且失败的窄更新不得改写原底价）；适配器层 `crossErr` / `missingErr` 同为 `ErrCandidateNotFound`，两者不区分以免泄漏他人候选是否存在。
-5. **多方言**：`TestMultiDB_ResaleCandidateFloor`（**本轮新增，见下**）覆盖两列读写往返、覆盖写回隔离、64 字符来源说明原样往返与跨用户拒绝；`go run ./tools/migrationcheck` 通过。**mysql / postgres 实测证据须由 push 后的 `multidb` job 提供，本机只有 SQLite。**
+5. **多方言**：`TestMultiDB_ResaleCandidateFloor`（**本轮新增，见下**）覆盖两列读写往返、覆盖写回隔离、64 字符来源说明原样往返与跨用户拒绝；`go run ./tools/migrationcheck` 通过。**本机只有 SQLite；mysql / postgres 实测证据已由 CI run 51805254186 提供，见 §6.9。**
 6. **前端五类行为**：`ResaleCandidates.test.tsx` 共 25 测试，新增 8 个覆盖未录入态（显示「未录入回收底价」而非 `¥0.00`）、录入成功收起表单、留空即清空、格式非法拦截且不发起请求、取消丢弃草稿且零请求、保存失败保留草稿、切换候选不串草稿、晚到响应不覆盖更新后列表。
 7. **门禁**：见上表，`make check` / `make cover` / `make cover-frontend` / `make frontend` / `make smoke` / `git diff --check` 全部通过。
 
@@ -1382,9 +1382,52 @@ needed in a foreign key constraint
 
 **诚实声明**
 
-- 本机**无 MySQL / PostgreSQL**（无 Docker / OrbStack），三方言回归**只有 SQLite 实测证据**；`TestMultiDB_ResaleCandidateFloor` 的 `/mysql` 与 `/postgres` 子测试未运行。不得因本地全绿而宣称三方言已实测通过，须由 push 后的 `multidb` job 确认。
+- 本机**无 MySQL / PostgreSQL**（无 Docker / OrbStack），本机三方言回归**只有 SQLite 实测证据**。`TestMultiDB_ResaleCandidateFloor` 的 `/mysql` 与 `/postgres` 子测试**本机未运行**，但已在 CI 真实 MySQL 8.4 / PostgreSQL 17 上 PASS；该证据由 run 51805254186 提供，见 §6.9。本节不因本地全绿而宣称三方言已实测通过。
 - `make cover-browser`（`RUN_BROWSER_INTEGRATION=1`）本轮**未重跑**：§6.1 记录的既有环境性失败仍在，且本批次 `internal/browser` 零改动。
 - 本批**不提供**任何形式的「自动获取残值」能力：回收底价完全由使用者录入，系统不做估算、推断或跨平台抓取。路线图其他章节不得把本批描述为「系统自动算残值」。
+
+### 6.9 第七批与 §6.6 的 CI 三方言实测证据（2026-12-25）
+
+本节记录**本机无法产生的证据**：本机无 Docker / OrbStack / MySQL / psql，§6.6 与 §6.8 的三方言结论只能由 CI 提供。以下数字全部从 GitHub Actions 日志实测取到，不是推断。
+
+**证据来源**
+
+| run | head | 用途 |
+| --- | --- | --- |
+| `51743251406` | `34fcdc41`（MySQL `00067` 回滚修复） | 收口 §6.6 的 5 个曾失败 `/mysql` 子测试 |
+| `51805254186` | `13dd08cd`（第七批） | 收口 §6.8 的 `TestMultiDB_ResaleCandidateFloor` |
+
+两者 job `MySQL/PostgreSQL 多数据库回归` 均为 success。容器经日志核实为真实 `mysql:8.4` 与 `postgres:17`（含 `mysql service is healthy` / `postgres service is healthy`），不是 sqlite 替身。
+
+**第七批：run `51805254186` 的 `multidb` 步骤**
+
+```
+--- PASS: TestMultiDB_ResaleCandidateFloor (3.43s)
+    --- PASS: TestMultiDB_ResaleCandidateFloor/sqlite   (0.13s)
+    --- PASS: TestMultiDB_ResaleCandidateFloor/mysql    (0.33s)
+    --- PASS: TestMultiDB_ResaleCandidateFloor/postgres (0.14s)
+```
+
+该步骤（单一步骤日志，已排除 zip 内合并文件造成的重复计数）共 **297 PASS / 0 FAIL / 0 SKIP**，三方言各 79 个子用例 PASS；`/mysql` 与 `/postgres` 零 FAIL 零 SKIP。**这同时证明 `resale_floor_source` 的 64 字符来源说明在 MySQL `VARCHAR(64)`（按字符计）与另两方言 `TEXT` 上均原样往返。**
+
+**§6.6：5 个曾失败 `/mysql` 子测试已转绿**
+
+当年在 run `51735479877`（head `b64e0c1e`）失败的 5 个用例是 `TestMultiDB_LatestMigrationsDownUp`、`TestMultiDB_DeletedAutomationRulesUpgrade`、`TestMultiDB_DeletedAutomationRulesSharedCard`、`TestMultiDB_OrderOwnershipLookupIndexes`、`TestMultiDB_OrderAutomationGuardsBackfill` 的 `/mysql` 子测试。失败原因经日志核实**全部是同一错误**：
+
+```
+ERROR 00067_resale_candidates.sql: failed to execute SQL query
+"DROP INDEX idx_resale_candidates_user_created ON resale_candidates;":
+Error 1553 (HY000): Cannot drop index 'idx_resale_candidates_user_created':
+needed in a foreign key constraint
+```
+
+即 §6.6 记录的根因，不是其他原因。修复后 `34fcdc41` 的 run `51743251406` 与第七批 run `51805254186` 中，这 5 个用例的 `/sqlite`、`/mysql`、`/postgres` 子测试**全部 PASS、零 FAIL 零 SKIP**，且 run `51805254186` 日志中 `1553` / `Cannot drop index` 残留为 **0 行**。`internal/db/migrations/mysql/00067_resale_candidates.sql` 当前 Down 段已无独立 `DROP INDEX`，只剩 `DROP TABLE resale_candidates;`。
+
+**结论边界**
+
+- 以上仅为**三方言回归**证据。CI **不产覆盖率报告**，因此 §6.8 的 Go 90.4% / 前端 93.85% 两个数字**未由 CI 独立证实**，仍以本机 `make cover` / `make cover-frontend` 记录为准。
+- `make cover-browser`（`RUN_BROWSER_INTEGRATION=1`）仍未重跑，原因见 §6.8。
+- 本节不改变任何批次状态，也不构成对第六批（仍未开始）的任何推进。
 
 ## 7. 遗留与风险
 
