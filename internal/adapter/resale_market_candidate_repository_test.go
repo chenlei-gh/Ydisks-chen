@@ -359,6 +359,10 @@ func TestResaleCandidateRepositoryRejectsUninitializedStore(t *testing.T) {
 			if deleteErr := repository.Delete(ctx, 1, 1); deleteErr == nil {
 				t.Fatal("Delete 应拒绝")
 			}
+			// floorErr 保存窄更新回收底价的失败原因；未装配时同样不得触碰数据库。
+			if floorErr := repository.UpdateResaleFloor(ctx, 1, 1, 500, "来源", 1); floorErr == nil {
+				t.Fatal("UpdateResaleFloor 应拒绝")
+			}
 		})
 	}
 }
@@ -514,6 +518,91 @@ func TestResaleCandidateRepositoryPropagatesDatabaseErrors(t *testing.T) {
 	if deleteErr := repository.Delete(ctx, userID, id); deleteErr == nil || errors.Is(deleteErr, resaleapp.ErrCandidateNotFound) {
 		t.Fatalf("关闭后 Delete 应传播原始错误，got err=%v", deleteErr)
 	}
+	// floorErr 保存窄更新回收底价的失败原因；连接错误不得被误映射成「不存在」。
+	if floorErr := repository.UpdateResaleFloor(ctx, userID, id, 500, "来源", 1); floorErr == nil || errors.Is(floorErr, resaleapp.ErrCandidateNotFound) {
+		t.Fatalf("关闭后 UpdateResaleFloor 应传播原始错误，got err=%v", floorErr)
+	}
+}
+
+// TestResaleCandidateRepositoryUpdateResaleFloor 用真实 SQLite 经适配器验证回收底价的唯一写入路径：
+// 窄更新能写入并读回、整结构 Update 在适配器层也写不到这两列、跨用户与不存在一律映射为应用层不存在错误。
+// db 层测试直连表、应用层测试用内存替身，两者都覆盖不到适配器这一层，因此本测试是本批不可替代的证据。
+func TestResaleCandidateRepositoryUpdateResaleFloor(t *testing.T) {
+	// store、cleanup 是临时库与清理函数。
+	store, cleanup := newAdapterTestStore(t)
+	defer cleanup()
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// repository 是待测适配器。
+	repository := NewResaleCandidateRepository(store)
+	// userID 是候选归属用户。
+	userID := seedResaleAdapterUser(t, store, "resale-candidate-floor")
+	// otherUserID 是另一个用户，用于验证按用户隔离。
+	otherUserID := seedResaleAdapterUser(t, store, "resale-candidate-floor-other")
+	// id、createErr 保存候选主键与写入错误。
+	id, createErr := repository.Create(ctx, adapterSampleCandidate(userID))
+	if createErr != nil || id == 0 {
+		t.Fatalf("Create: id=%d err=%v", id, createErr)
+	}
+
+	// floorErr 保存窄更新录入回收底价的失败原因。
+	if floorErr := repository.UpdateResaleFloor(ctx, userID, id, 8800, "爱回收参考价", 1700000300); floorErr != nil {
+		t.Fatalf("UpdateResaleFloor: %v", floorErr)
+	}
+	// got、gotErr 保存录入后读回的候选与失败原因。
+	got, gotErr := repository.Get(ctx, userID, id)
+	if gotErr != nil {
+		t.Fatalf("录入后 Get: %v", gotErr)
+	}
+	if got.ResaleFloorCents != 8800 || got.ResaleFloorSource != "爱回收参考价" || got.UpdatedAtUnix != 1700000300 {
+		t.Fatalf("回收底价未原样落库: %+v", got)
+	}
+
+	// stale 是模拟应用层三条整结构覆盖写回路径的更新内容：它带着与库内不一致的底价值，
+	// 适配器与 db 层的 Update 都不允许写这两列，否则已录入的底价会被静默清零且不报错。
+	stale := adapterSampleCandidate(userID)
+	stale.ID = id
+	stale.Decision = resaleapp.DecisionWatch
+	stale.ResaleFloorCents = 1
+	stale.ResaleFloorSource = "不应被写入"
+	stale.UpdatedAtUnix = 1700000400
+	// updateErr 保存整结构覆盖写回的失败原因。
+	if updateErr := repository.Update(ctx, stale); updateErr != nil {
+		t.Fatalf("Update: %v", updateErr)
+	}
+	// afterUpdate、afterUpdateErr 保存覆盖写回后读回的候选与失败原因。
+	afterUpdate, afterUpdateErr := repository.Get(ctx, userID, id)
+	if afterUpdateErr != nil {
+		t.Fatalf("覆盖写回后 Get: %v", afterUpdateErr)
+	}
+	if afterUpdate.ResaleFloorCents != 8800 || afterUpdate.ResaleFloorSource != "爱回收参考价" {
+		t.Fatalf("整结构覆盖写回不得清空或改写回收底价: %+v", afterUpdate)
+	}
+	// 同时确认 Update 自身该写的字段确实生效，避免测试因为 Update 完全失效而假通过。
+	if afterUpdate.Decision != resaleapp.DecisionWatch || afterUpdate.UpdatedAtUnix != 1700000400 {
+		t.Fatalf("Update 自身写入未生效: %+v", afterUpdate)
+	}
+
+	// clearErr 保存清空底价的失败原因。
+	if clearErr := repository.UpdateResaleFloor(ctx, userID, id, 0, "", 1700000500); clearErr != nil {
+		t.Fatalf("清空回收底价: %v", clearErr)
+	}
+	// cleared、clearedErr 保存清空后读回的候选与失败原因。
+	cleared, clearedErr := repository.Get(ctx, userID, id)
+	if clearedErr != nil || cleared.ResaleFloorCents != 0 || cleared.ResaleFloorSource != "" {
+		t.Fatalf("清空后两列必须归零: got=%+v err=%v", cleared, clearedErr)
+	}
+
+	// crossErr 保存跨用户窄更新的失败原因；必须映射为应用层不存在错误，不泄漏候选是否存在。
+	crossErr := repository.UpdateResaleFloor(ctx, otherUserID, id, 500, "来源", 1700000600)
+	if !errors.Is(crossErr, resaleapp.ErrCandidateNotFound) {
+		t.Fatalf("跨用户窄更新应映射为 ErrCandidateNotFound，got err=%v", crossErr)
+	}
+	// missingErr 保存更新不存在主键的失败原因；必须与跨用户同为不存在错误，两者不区分。
+	missingErr := repository.UpdateResaleFloor(ctx, userID, 9999, 500, "来源", 1700000600)
+	if !errors.Is(missingErr, resaleapp.ErrCandidateNotFound) {
+		t.Fatalf("更新不存在候选应映射为 ErrCandidateNotFound，got err=%v", missingErr)
+	}
 }
 
 // TestResaleParsedCandidateCodec 验证解析结果的持久化编解码语义：零值编码为空串、损坏文本必须报错。
@@ -590,11 +679,14 @@ func TestResaleCandidateRepositoryRejectsCorruptedParsedJSON(t *testing.T) {
 }
 
 // resaleCandidateEqual 逐字段比较两条候选；解析结果含映射与切片，不能直接用 == 比较。
+// 回收底价两列也必须参与比较：本批新增列若漏比较，往返断言会恒真而失去价值。
 // got、want 是待比较的两条候选；返回值表示两者是否完全一致。
 func resaleCandidateEqual(got, want resaleapp.Candidate) bool {
 	return got.ID == want.ID && got.UserID == want.UserID && got.RawText == want.RawText &&
 		got.Decision == want.Decision && got.CreatedAtUnix == want.CreatedAtUnix &&
-		got.UpdatedAtUnix == want.UpdatedAtUnix && resaleParsedEqual(got.Parsed, want.Parsed)
+		got.UpdatedAtUnix == want.UpdatedAtUnix &&
+		got.ResaleFloorCents == want.ResaleFloorCents && got.ResaleFloorSource == want.ResaleFloorSource &&
+		resaleParsedEqual(got.Parsed, want.Parsed)
 }
 
 // resaleParsedEqual 逐字段比较两个解析结果模型。

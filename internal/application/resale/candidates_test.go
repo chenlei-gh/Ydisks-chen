@@ -20,10 +20,14 @@ type fakeCandidateRepository struct {
 	nextID int64
 	// listErr、getErr、createErr、updateErr、deleteErr 分别模拟各方法故障。
 	listErr, getErr, createErr, updateErr, deleteErr error
+	// floorErr 模拟 UpdateResaleFloor 故障。
+	floorErr error
 	// createCalls 记录 Create 被调用的次数，用于确认校验失败时不会落库。
 	createCalls int
 	// updateCalls 记录 Update 被调用的次数，用于确认结论非法时不会写库。
 	updateCalls int
+	// floorCalls 记录 UpdateResaleFloor 被调用的次数，用于确认校验失败时不会写底价。
+	floorCalls int
 }
 
 // newFakeCandidateRepository 创建空选品池仓储。
@@ -98,7 +102,33 @@ func (f *fakeCandidateRepository) Update(_ context.Context, candidate Candidate)
 	if !ok || existing.UserID != candidate.UserID {
 		return ErrCandidateNotFound
 	}
-	f.candidates[candidate.ID] = candidate
+	// 回收底价两列刻意不从入参覆盖，与 db 层 Update 的 SQL 保持一致：
+	// 整结构覆盖写回必须无法清空底价，否则替身会给出比真实实现更宽松的假象。
+	existing.RawText = candidate.RawText
+	existing.Parsed = candidate.Parsed
+	existing.Decision = candidate.Decision
+	existing.UpdatedAtUnix = candidate.UpdatedAtUnix
+	f.candidates[candidate.ID] = existing
+	return nil
+}
+
+// UpdateResaleFloor 只更新回收底价两列与更新时间；不存在或不属于该用户时返回 ErrCandidateNotFound。
+func (f *fakeCandidateRepository) UpdateResaleFloor(_ context.Context, userID, id, floorCents int64, floorSource string, updatedAtUnix int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.floorCalls++
+	if f.floorErr != nil {
+		return f.floorErr
+	}
+	// existing、ok 保存原记录及其是否存在。
+	existing, ok := f.candidates[id]
+	if !ok || existing.UserID != userID {
+		return ErrCandidateNotFound
+	}
+	existing.ResaleFloorCents = floorCents
+	existing.ResaleFloorSource = floorSource
+	existing.UpdatedAtUnix = updatedAtUnix
+	f.candidates[id] = existing
 	return nil
 }
 

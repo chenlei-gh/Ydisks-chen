@@ -27,6 +27,8 @@ export type ResaleCandidateTransport = components['schemas']['ResaleCandidate'];
 export type ResaleCandidateCreateRequestTransport = components['schemas']['ResaleCandidateCreateRequest'];
 /** ResaleCandidateDecisionRequestTransport 表示生成的候选结论请求；空串表示清空结论。 */
 export type ResaleCandidateDecisionRequestTransport = components['schemas']['ResaleCandidateDecisionRequest'];
+/** ResaleFloorRequestTransport 表示生成的回收底价录入请求；floor_cents 为 0 表示清空底价，负值由服务端拒绝。 */
+export type ResaleFloorRequestTransport = components['schemas']['ResaleFloorRequest'];
 /** ResaleScreeningLayerTransport 表示生成的单层筛选留痕响应；金额为元字符串，可为负。 */
 export type ResaleScreeningLayerTransport = components['schemas']['ResaleScreeningLayer'];
 /** ResaleScreeningResultTransport 表示生成的四层筛选完整结论响应；calibrated 为 false 时预期售价不可信。 */

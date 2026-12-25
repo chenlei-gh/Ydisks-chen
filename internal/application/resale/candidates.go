@@ -14,6 +14,9 @@ const (
 	maxCandidateRawTextRunes = 20000
 	// maxCandidateNoteRunes 是单条待人工核对提示的字符上限；解析失败原因来自外部文本，必须收敛后才能入库。
 	maxCandidateNoteRunes = 200
+	// maxCandidateResaleFloorSourceRunes 是回收底价来源说明的字符上限；与 mysql 迁移的 VARCHAR(64) 保持一致，
+	// 超长只截断不报错：来源说明是自由文本，拒绝会让使用者连正常的详细说明都写不进去。
+	maxCandidateResaleFloorSourceRunes = 64
 	// noteUnconfiguredAI 是未配置 AI 时的降级提示：候选仍然入库，结构化字段改由人工补齐。
 	noteUnconfiguredAI = "未配置 AI，需人工填写字段"
 	// noteParseFailedPrefix 是解析失败降级提示的前缀，后面拼接不含任何凭证的失败原因。
@@ -77,6 +80,11 @@ type Candidate struct {
 	Parsed ParsedCandidate
 	// Decision 是最新筛选结论，取值为 buy、watch、pass；未筛选时为空串。
 	Decision string
+	// ResaleFloorCents 是使用者人工录入的回收底价，单位为分；0 表示未录入，不等于零元。
+	// 只用于与行情中位价并列展示，不参与任何定价或筛选判定。
+	ResaleFloorCents int64
+	// ResaleFloorSource 是回收底价的来源说明（线下询价、经验值等），空串表示未录入。
+	ResaleFloorSource string
 	// CreatedAtUnix 是记录创建时间（Unix 秒）。
 	CreatedAtUnix int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
@@ -92,7 +100,11 @@ type CandidateRepository interface {
 	// Create 写入新候选并返回主键。
 	Create(ctx context.Context, candidate Candidate) (int64, error)
 	// Update 覆盖已有候选；不存在或不属于该用户时返回 ErrCandidateNotFound。
+	// 该方法**不写回收底价两列**：底价只能经 UpdateResaleFloor 写入。
 	Update(ctx context.Context, candidate Candidate) error
+	// UpdateResaleFloor 只更新用户名下候选的回收底价两列与更新时间；不存在或不属于该用户时返回 ErrCandidateNotFound。
+	// floorCents 是回收底价（分），floorSource 是来源说明，updatedAtUnix 是本次更新的 Unix 秒。
+	UpdateResaleFloor(ctx context.Context, userID, id, floorCents int64, floorSource string, updatedAtUnix int64) error
 	// Delete 删除用户名下的候选；不存在或不属于该用户时返回 ErrCandidateNotFound。
 	Delete(ctx context.Context, userID, id int64) error
 }
@@ -146,6 +158,29 @@ func (s *CandidateService) AddCandidate(ctx context.Context, userID int64, rawTe
 		return Candidate{}, fmt.Errorf("保存候选解析结果失败: %w", updateErr)
 	}
 	return candidate, nil
+}
+
+// UpdateCandidateResaleFloor 记录使用者人工录入的回收底价并返回读回的完整候选；floorCents 为 0 表示清空底价。
+// 底价与行情中位价并列展示，不参与任何定价或筛选判定（本批 screening.go 零改动）。
+// floorCents 为负时返回 ValidationError 且不触碰持久化；来源说明去除首尾空白后超长时截断而不是拒绝。
+// floorCents 为 0 时来源说明一并归零：库里不允许出现「没有底价却有来源说明」的自相矛盾记录。
+// 候选不存在或不属于该用户时返回 ErrCandidateNotFound。
+// 返回值是窄更新后重新读回的权威行（而不是本地拼装）：调用方需要拿到裁剪后的来源说明与新的更新时间，
+// 拿本地拼装的值会让响应与库内事实存在偏差。
+func (s *CandidateService) UpdateCandidateResaleFloor(ctx context.Context, userID, id, floorCents int64, floorSource string) (Candidate, error) {
+	if floorCents < 0 {
+		return Candidate{}, invalid("回收底价不能为负")
+	}
+	// normalizedSource 是去除首尾空白并裁剪到上限后的来源说明；清空底价时强制为空串，保持两列语义一致。
+	normalizedSource := clipCandidateRunes(strings.TrimSpace(floorSource), maxCandidateResaleFloorSourceRunes)
+	if floorCents == 0 {
+		normalizedSource = ""
+	}
+	// updateErr 保存窄更新的失败原因；底价是唯一写入路径，写入失败必须报错而不是静默成功。
+	if updateErr := s.repo.UpdateResaleFloor(ctx, userID, id, floorCents, normalizedSource, s.now()); updateErr != nil {
+		return Candidate{}, updateErr
+	}
+	return s.repo.Get(ctx, userID, id)
 }
 
 // ListCandidates 返回用户名下的全部候选。

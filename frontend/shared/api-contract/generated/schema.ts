@@ -1546,6 +1546,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/candidates/{candidate_id}/resale-floor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 记录候选的人工回收底价
+         * @description 全程零平台请求；底价只与行情中位价并列展示，不参与任何定价或筛选判定。floor_cents 为 0 表示清空底价，负值返回 400。
+         */
+        put: operations["putApiV1ResaleCandidatesBycandidate_idResaleFloor"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/resale/candidates/{candidate_id}/screen": {
         parameters: {
             query?: never;
@@ -4812,6 +4832,13 @@ export interface components {
             decision: string;
             /**
              * Format: int64
+             * @description 使用者人工录入的回收底价，单位为分；0 表示未录入，不等于零元。不参与任何定价或筛选判定
+             */
+            resale_floor_cents: number;
+            /** @description 回收底价的来源说明（线下询价、经验值等）；空串表示未录入 */
+            resale_floor_source: string;
+            /**
+             * Format: int64
              * @description 创建时间，Unix 秒
              */
             created_at: number;
@@ -4828,6 +4855,15 @@ export interface components {
         ResaleCandidateDecisionRequest: {
             /** @description 筛选结论，取值 buy / watch / pass；空串表示清空结论 */
             decision: string;
+        };
+        ResaleFloorRequest: {
+            /**
+             * Format: int64
+             * @description 人工录入的回收底价，单位为分；0 表示清空底价，负值返回 400
+             */
+            floor_cents: number;
+            /** @description 底价来源说明（线下询价、经验值等）；可留空，超长时由服务端截断到 64 字符 */
+            source: string;
         };
         ResaleScreeningLayer: {
             /** @description 层名：hard_filter / expected_price / max_bid / liquidity */
@@ -13337,6 +13373,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OperationResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ResaleCandidatesBycandidate_idResaleFloor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleFloorRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功，返回写入后读回的完整候选 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleCandidate"];
                 };
             };
             /** @description 统一错误响应 */

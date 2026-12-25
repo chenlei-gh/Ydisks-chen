@@ -26,6 +26,7 @@ import {
   formatPressureSuggestedPrice,
   formatProfitPerDay,
   formatProfitTruncation,
+  formatResaleFloorCents,
   formatReturnKind,
   formatReturnResponsibility,
   formatReturnSaleTarget,
@@ -39,7 +40,9 @@ import {
   formatYuan,
   fromDateTimeLocal,
   parseCostKeywordList,
+  parseResaleFloorYuanCents,
   purchaseToDraft,
+  resaleFloorInputValue,
   saleCandidateBlockReason,
   settingsToDraft,
   toDateTimeLocal,
@@ -220,6 +223,40 @@ describe('行情与候选展示格式化', /* 当前测试组验证零值与未�
     expect(formatPressureDays(0)).toBe('流动性未知');
     expect(formatProfitPerDay('3.50', 7)).toBe('¥3.50/天');
     expect(formatProfitPerDay('0.00', 0)).toBe('无法估算');
+  });
+
+  test('未录入的回收底价展示为未录入而不是零元', /* 当前回调验证库里 0 分不会被读成零元底价。 */ () => {
+    expect(formatResaleFloorCents(0)).toBe('未录入回收底价');
+    expect(formatResaleFloorCents(-1)).toBe('未录入回收底价');
+    expect(formatResaleFloorCents(1.5)).toBe('未录入回收底价');
+    expect(formatResaleFloorCents(Number.NaN)).toBe('未录入回收底价');
+    expect(resaleFloorInputValue(0)).toBe('');
+    expect(resaleFloorInputValue(-1)).toBe('');
+  });
+
+  test('已录入的回收底价用整数运算换算且不出现浮点尾数', /* 当前回调验证分到元的展示不引入舍入误差。 */ () => {
+    expect(formatResaleFloorCents(88000)).toBe('¥880.00');
+    expect(formatResaleFloorCents(1)).toBe('¥0.01');
+    expect(formatResaleFloorCents(1999)).toBe('¥19.99');
+    expect(formatResaleFloorCents(100000)).toBe('¥1000.00');
+    expect(resaleFloorInputValue(88000)).toBe('880.00');
+    expect(resaleFloorInputValue(1)).toBe('0.01');
+  });
+
+  test('回收底价录入解析与服务端口径一致且拒绝负值', /* 当前回调验证非法输入在发起请求前被拦住。 */ () => {
+    expect(parseResaleFloorYuanCents('')).toBe(0);
+    expect(parseResaleFloorYuanCents('   ')).toBe(0);
+    expect(parseResaleFloorYuanCents('880')).toBe(88000);
+    expect(parseResaleFloorYuanCents(' 880.5 ')).toBe(88050);
+    expect(parseResaleFloorYuanCents('¥880.05')).toBe(88005);
+    expect(parseResaleFloorYuanCents('￥0.01')).toBe(1);
+    expect(parseResaleFloorYuanCents('-12.34')).toBeNull();
+    expect(parseResaleFloorYuanCents('+12.34')).toBeNull();
+    expect(parseResaleFloorYuanCents('.5')).toBeNull();
+    expect(parseResaleFloorYuanCents('12.345')).toBeNull();
+    expect(parseResaleFloorYuanCents('12.3.4')).toBeNull();
+    expect(parseResaleFloorYuanCents('abc')).toBeNull();
+    expect(parseResaleFloorYuanCents('99999999999999999999')).toBeNull();
   });
 });
 

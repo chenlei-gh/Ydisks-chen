@@ -29,8 +29,10 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   ResaleLedger: 24 * 1024,
   // ResaleMarket 页面承载账号选择、关键词搜索与行情样本/统计展示，实际约 6.65 KiB，8 KiB 预算容纳该功能并保留少量余量。
   ResaleMarket: 8 * 1024,
-  // ResaleCandidates 页面承载原文录入、候选卡片、结论选择与四层筛选留痕面板，实际约 8.21 KiB，10 KiB 预算容纳该功能并保留少量余量。
-  ResaleCandidates: 10 * 1024,
+  // ResaleCandidates 页面承载原文录入、候选卡片、结论选择与四层筛选留痕面板，原实际约 8.21 KiB。
+  // 第七批新增「回收底价」展示单元格、底价来源行与录入表单（两个输入框、保存/取消按钮与语义说明文案），
+  // 实际升至约 11.63 KiB（11909 字节），12 KiB 预算容纳该功能并保留少量余量。
+  ResaleCandidates: 12 * 1024,
   // ResaleInspections 页面承载采购单选择、验货记录卡片与六字段验货编辑器，实际约 10.04 KiB，11 KiB 预算容纳该功能并保留少量余量。
   ResaleInspections: 11 * 1024,
   // ResaleDrafts 页面承载门禁读数、十五项草稿编辑器、类目推荐与发布/删除入口，实际约 20.64 KiB，22 KiB 预算容纳该功能并保留少量余量。

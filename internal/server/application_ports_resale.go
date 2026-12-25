@@ -16,7 +16,7 @@ type ResaleMarketPort interface {
 	StatsByCategory(context.Context, int64, string) (resaleapp.MarketStats, error)
 }
 
-// ResaleCandidatePort 定义选品池候选的录入、查询、结论记录与删除能力。
+// ResaleCandidatePort 定义选品池候选的录入、查询、结论记录、回收底价与删除能力。
 // 候选按用户归属而不是按账号归属：选品是人工行为，不需要任何平台凭证。
 type ResaleCandidatePort interface {
 	AddCandidate(context.Context, int64, string) (resaleapp.Candidate, error)
@@ -24,6 +24,9 @@ type ResaleCandidatePort interface {
 	GetCandidate(context.Context, int64, int64) (resaleapp.Candidate, error)
 	DeleteCandidate(context.Context, int64, int64) error
 	UpdateCandidateDecision(context.Context, int64, int64, string) error
+	// UpdateCandidateResaleFloor 记录使用者人工录入的回收底价（分）与来源说明；底价为 0 表示清空。
+	// 全程零平台请求，不参与任何定价或筛选判定。
+	UpdateCandidateResaleFloor(context.Context, int64, int64, int64, string) (resaleapp.Candidate, error)
 }
 
 // ResaleScreeningPort 定义单条候选的四层筛选能力。

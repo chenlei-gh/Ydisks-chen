@@ -34,6 +34,8 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Get("/api/v1/resale/candidates", s.listResaleCandidates)
 		r.Get("/api/v1/resale/candidates/{candidate_id}", s.getResaleCandidate)
 		r.Put("/api/v1/resale/candidates/{candidate_id}/decision", s.updateResaleCandidateDecision)
+		// 回收底价：人工录入的残值，与行情中位价并列展示，全程零平台请求。
+		r.Put("/api/v1/resale/candidates/{candidate_id}/resale-floor", s.updateResaleCandidateResaleFloor)
 		r.Delete("/api/v1/resale/candidates/{candidate_id}", s.deleteResaleCandidate)
 		r.Post("/api/v1/resale/candidates/{candidate_id}/screen", s.screenResaleCandidate)
 		// 候选 → 采购单：按候选解析结果预填并建单，全程零平台请求。

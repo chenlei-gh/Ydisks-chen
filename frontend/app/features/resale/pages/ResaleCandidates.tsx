@@ -9,15 +9,19 @@ import {
   formatParsedFreeShipping,
   formatPressureDays,
   formatProfitPerDay,
+  formatResaleFloorCents,
   formatScreeningLayerLabel,
   formatScreeningValue,
   formatSignedYuan,
   formatYuan,
+  parseResaleFloorYuanCents,
+  resaleFloorInputValue,
 } from '../format';
 import { useResaleCandidates } from '../hooks';
 import {
   RESALE_DECISION_LABELS,
   RESALE_DECISION_OPTIONS,
+  RESALE_FLOOR_SOURCE_MAX_CHARS,
   RESALE_RAW_TEXT_MAX_CHARS,
   type ResaleCandidate,
   type ResaleCandidateDecision,
@@ -31,6 +35,12 @@ const RESALE_DECISION_BADGES: Readonly<Record<ResaleCandidateDecision, string>> 
   pass: 'bg-rose-50 text-rose-700',
   '': 'bg-slate-100 text-slate-500',
 };
+
+/** RESALE_CARD_ACTION_CLASS 是候选卡片内次要操作按钮（四层筛选、转采购、录入底价、取消录入）的统一样式。
+ * 四处完全相同的类名只保留一份：页面分片有硬字节预算，按钮每多一个就多一份重复字符串会直接吃掉预算余量。 */
+const RESALE_CARD_ACTION_CLASS = 'inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50';
+/** RESALE_CARD_PRIMARY_ACTION_CLASS 是卡片内主操作（保存回收底价）按钮的样式，与次要操作在视觉上区分。 */
+const RESALE_CARD_PRIMARY_ACTION_CLASS = 'inline-flex items-center gap-1.5 rounded-lg bg-slate-950 px-3 py-2 font-bold text-white disabled:opacity-50';
 
 /** ScreeningPanel 展示单条候选最近一次四层筛选的完整留痕；未校准的预期售价必须显式标记，不能当成真实定价。 */
 const ScreeningPanel: React.FC<{
@@ -81,9 +91,49 @@ const CandidateCard: React.FC<{
   onCreatePurchase: (id: number) => void;
   /** onRemove 请求删除该候选；真正的删除由父组件在二次确认后执行。 */
   onRemove: (id: number) => void;
-}> = ({ candidate, screening, saving, onDecisionChange, onScreen, onCreatePurchase, onRemove }) => {
+  /** onSaveFloor 保存人工录入的回收底价；floorCents 为 0 表示清空底价，成功后 resolve、失败后 reject 由父组件统一提示。 */
+  onSaveFloor: (id: number, floorCents: number, source: string) => Promise<void>;
+  /** onFloorInvalid 在金额格式非法时由父组件写入页内提示；卡片内不自己渲染提示，避免出现第二个 role="status"。 */
+  onFloorInvalid: (message: string) => void;
+}> = ({ candidate, screening, saving, onDecisionChange, onScreen, onCreatePurchase, onRemove, onSaveFloor, onFloorInvalid }) => {
   // confidenceLabels 是解析字段置信标记的可读标签；尚未解析时为空列表。
   const confidenceLabels = formatConfidence(candidate.parsed.confidence);
+  // editingFloor 表示当前卡片是否展开回收底价录入表单；每个候选各自持有，切换候选不会带走另一个候选的草稿。
+  const [editingFloor, setEditingFloor] = useState(false);
+  // floorYuan 是用户正在编辑的回收底价元字符串；未录入时初值为空串，绝不预填 0。
+  const [floorYuan, setFloorYuan] = useState('');
+  // floorSource 是用户正在编辑的底价来源说明；超长由输入框上限与服务端截断双重约束。
+  const [floorSource, setFloorSource] = useState('');
+  // hasFloor 表示该候选是否已录入回收底价；库里 0 表示未录入，按钮文案据此区分录入与修改。
+  const hasFloor = candidate.resaleFloorCents > 0;
+
+  // openFloorEditor 用服务端当前值初始化录入表单；每次展开都重新取服务端值，避免上一轮残留草稿被误提交。
+  const openFloorEditor = (): void => {
+    setFloorYuan(resaleFloorInputValue(candidate.resaleFloorCents));
+    setFloorSource(candidate.resaleFloorSource);
+    setEditingFloor(true);
+  };
+
+  // cancelFloorEditor 丢弃本次草稿并收起表单；取消不发起任何请求，也不改写服务端值。
+  const cancelFloorEditor = (): void => {
+    setFloorYuan('');
+    setFloorSource('');
+    setEditingFloor(false);
+  };
+
+  // submitFloor 校验金额后提交回收底价；格式非法时只写页内提示，保存失败时保留用户输入以便改正后重试。
+  const submitFloor = async (): Promise<void> => {
+    // floorCents 是解析出的回收底价（分）；null 表示格式非法，必须在发起请求前拦住。
+    const floorCents = parseResaleFloorYuanCents(floorYuan);
+    if (floorCents === null) {
+      onFloorInvalid('回收底价格式不正确：请填写非负金额，最多两位小数');
+      return;
+    }
+    // 成功后收起表单；失败时父组件已写入页内提示，这里保留草稿不收起，方便用户改正后重试。
+    await onSaveFloor(candidate.id, floorCents, floorSource)
+      .then(/* floorSaved 底价保存成功，收起录入表单并丢弃草稿。 */ () => setEditingFloor(false))
+      .catch(/* floorRejected 底价保存失败，父组件已写入提示；不收起表单以便改正后重试。 */ () => undefined);
+  };
 
   return (
     <article className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -94,11 +144,13 @@ const CandidateCard: React.FC<{
         </div>
         <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${RESALE_DECISION_BADGES[candidate.decision]}`}>{RESALE_DECISION_LABELS[candidate.decision]}</span>
       </div>
-      <dl className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-slate-50 p-3 text-xs md:grid-cols-3">
+      <dl className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-slate-50 p-3 text-xs md:grid-cols-4">
         <div><dt className="text-slate-500">卖家要价</dt><dd className="mt-0.5 font-black text-slate-900">{formatAskPrice(candidate.parsed.askPrice)}</dd></div>
         <div><dt className="text-slate-500">卖家运费</dt><dd className="mt-0.5 font-bold text-slate-700">{formatYuan(candidate.parsed.askShipping)}</dd></div>
         <div><dt className="text-slate-500">包邮</dt><dd className="mt-0.5 font-bold text-slate-700">{formatParsedFreeShipping(candidate.parsed.freeShipping)}</dd></div>
+        <div><dt className="text-slate-500">回收底价</dt><dd className="mt-0.5 font-bold text-slate-700">{formatResaleFloorCents(candidate.resaleFloorCents)}</dd></div>
       </dl>
+      {hasFloor && candidate.resaleFloorSource && <p className="mt-2 text-xs text-slate-500">回收底价来源：{candidate.resaleFloorSource}</p>}
       {candidate.parsed.accessories && <p className="mt-3 text-xs text-slate-600">配件：{candidate.parsed.accessories}</p>}
       {confidenceLabels.length > 0 && <p className="mt-2 text-xs text-slate-500">解析置信：{confidenceLabels.join('、')}</p>}
       {candidate.parsed.notes.length > 0 && (
@@ -115,10 +167,30 @@ const CandidateCard: React.FC<{
         <select id={`resale-candidate-decision-${candidate.id}`} value={candidate.decision} disabled={saving} onChange={/* callback 记录用户选择的结论。 */ event => onDecisionChange(candidate.id, event.target.value as ResaleCandidateDecision)} className="ios-input rounded-xl px-3 py-2 text-xs">
           {RESALE_DECISION_OPTIONS.map(/* decision 是结论下拉中的单个可选项。 */ decision => <option key={decision} value={decision}>{RESALE_DECISION_LABELS[decision]}</option>)}
         </select>
-        <button type="button" disabled={saving} onClick={/* callback 触发一次本地四层筛选。 */ () => onScreen(candidate.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50"><ScanSearch className="h-3.5 w-3.5" />四层筛选</button>
-        <button type="button" disabled={saving} onClick={/* callback 由该候选预填并创建采购单。 */ () => onCreatePurchase(candidate.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">转采购</button>
+        <button type="button" disabled={saving} onClick={/* callback 触发一次本地四层筛选。 */ () => onScreen(candidate.id)} className={RESALE_CARD_ACTION_CLASS}><ScanSearch className="h-3.5 w-3.5" />四层筛选</button>
+        <button type="button" disabled={saving} onClick={/* callback 由该候选预填并创建采购单。 */ () => onCreatePurchase(candidate.id)} className={RESALE_CARD_ACTION_CLASS}>转采购</button>
+        <button type="button" disabled={saving} onClick={/* callback 展开回收底价录入表单并用服务端当前值初始化。 */ () => openFloorEditor()} className={RESALE_CARD_ACTION_CLASS}>{hasFloor ? '修改回收底价' : '录入回收底价'}</button>
         <button type="button" disabled={saving} onClick={/* callback 请求删除当前候选，由父组件二次确认。 */ () => onRemove(candidate.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" />删除</button>
       </div>
+      {editingFloor && (
+        <section className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs" aria-label={`回收底价录入 ${candidate.id}`}>
+          <p className="text-slate-500">回收底价只与行情中位价并列展示，不参与任何定价或筛选判定；留空金额保存即清空底价。</p>
+          <div className="mt-3 grid gap-2 md:grid-cols-2">
+            <div>
+              <label htmlFor={`resale-candidate-floor-yuan-${candidate.id}`} className="block font-bold text-slate-700">回收底价（元）</label>
+              <input id={`resale-candidate-floor-yuan-${candidate.id}`} value={floorYuan} disabled={saving} onChange={/* callback 记录金额输入，输入本身不发起请求。 */ event => setFloorYuan(event.target.value)} placeholder="例如 880.00" className="ios-input mt-1 w-full rounded-xl px-3 py-2" />
+            </div>
+            <div>
+              <label htmlFor={`resale-candidate-floor-source-${candidate.id}`} className="block font-bold text-slate-700">底价来源说明</label>
+              <input id={`resale-candidate-floor-source-${candidate.id}`} value={floorSource} maxLength={RESALE_FLOOR_SOURCE_MAX_CHARS} disabled={saving} onChange={/* callback 记录来源说明输入，输入本身不发起请求。 */ event => setFloorSource(event.target.value)} placeholder="例如 转转询价" className="ios-input mt-1 w-full rounded-xl px-3 py-2" />
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button type="button" disabled={saving} onClick={/* callback 校验金额并提交回收底价。 */ () => void submitFloor()} className={RESALE_CARD_PRIMARY_ACTION_CLASS}>保存回收底价</button>
+            <button type="button" disabled={saving} onClick={/* callback 丢弃草稿并收起表单，不发起任何请求。 */ () => cancelFloorEditor()} className={RESALE_CARD_ACTION_CLASS}>取消录入</button>
+          </div>
+        </section>
+      )}
       {screening && <ScreeningPanel screening={screening} />}
     </article>
   );
@@ -127,7 +199,7 @@ const CandidateCard: React.FC<{
 /** 选品池页面；候选原文是唯一事实来源，AI 只做结构化解析，筛选全程本地计算、不发起任何平台请求。 */
 const ResaleCandidates: React.FC = () => {
   // pool 是候选列表、筛选留痕、变更状态与竞态保护。
-  const { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, createPurchaseFromCandidate } = useResaleCandidates();
+  const { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, createPurchaseFromCandidate, saveResaleFloor } = useResaleCandidates();
   // rawText 保存用户粘贴的整段原文；只在用户明确提交时发给服务端解析。
   const [rawText, setRawText] = useState('');
   // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与候选列表混存。
@@ -189,6 +261,17 @@ const ResaleCandidates: React.FC = () => {
       });
   };
 
+  // saveFloorFor 保存人工录入的回收底价；失败时写入页内提示并继续向卡片抛错，卡片据此保留草稿而不收起表单。
+  const saveFloorFor = async (id: number, floorCents: number, source: string): Promise<void> => {
+    try {
+      await saveResaleFloor(id, floorCents, source);
+      showNotice(floorCents > 0 ? `已保存候选 #${id} 的回收底价` : `已清空候选 #${id} 的回收底价`, 'success');
+    } catch (/* floorError 是回收底价保存失败原因，Hook 已保存用户可见错误。 */ floorError) {
+      showNotice(`保存回收底价失败：${(floorError as Error).message}`, 'warning');
+      throw floorError;
+    }
+  };
+
   // requestCandidateRemoval 只记录待确认的主键；真正的删除必须等用户在确认框里再次确认。
   const requestCandidateRemoval = (id: number): void => {
     setPendingRemovalId(id);
@@ -237,6 +320,8 @@ const ResaleCandidates: React.FC = () => {
             onScreen={screenCandidateFor}
             onCreatePurchase={createPurchaseFor}
             onRemove={requestCandidateRemoval}
+            onSaveFloor={saveFloorFor}
+            onFloorInvalid={/* floorInvalidNotice 把金额格式拦截统一写入页内提示，避免卡片自己渲染第二个 role="status"。 */ floorInvalidMessage => showNotice(floorInvalidMessage, 'warning')}
           />
         ))}
         {!loading && candidates.length === 0 && <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500">选品池还是空的，先粘贴一条卖家原文试试。</div>}

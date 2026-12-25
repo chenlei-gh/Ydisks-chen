@@ -44,6 +44,10 @@ type resaleCandidateResponse struct {
 	Parsed resaleParsedCandidateResponse `json:"parsed"`
 	// Decision 是最新筛选结论，取值 buy / watch / pass；未筛选时为空串。
 	Decision string `json:"decision"`
+	// ResaleFloorCents 是使用者人工录入的回收底价，单位为分；0 表示未录入，不等于零元。
+	ResaleFloorCents int64 `json:"resale_floor_cents"`
+	// ResaleFloorSource 是回收底价的来源说明；空串表示未录入。
+	ResaleFloorSource string `json:"resale_floor_source"`
 	// CreatedAt 是记录创建时间（Unix 秒）。
 	CreatedAt int64 `json:"created_at"`
 	// UpdatedAt 是最近更新时间（Unix 秒）。
@@ -62,6 +66,15 @@ type resaleCandidateCreateRequest struct {
 type resaleCandidateDecisionRequest struct {
 	// Decision 是筛选结论，取值 buy / watch / pass；空串表示清空结论。
 	Decision string `json:"decision"`
+}
+
+// resaleFloorRequest 是记录回收底价的请求 DTO。
+// 金额以分为单位的整数提交，避免浮点解析带来的舍入歧义；非负与长度上限由应用层校验。
+type resaleFloorRequest struct {
+	// FloorCents 是人工录入的回收底价，单位为分；0 表示清空底价。
+	FloorCents int64 `json:"floor_cents"`
+	// Source 是底价来源说明（线下询价、经验值等）；可留空，超长时由应用层截断。
+	Source string `json:"source"`
 }
 
 // resaleScreeningLayerResponse 是四层筛选中单层留痕的响应 DTO。
@@ -125,7 +138,10 @@ func newResaleParsedCandidateResponse(parsed resaleapp.ParsedCandidate) resalePa
 func newResaleCandidateResponse(candidate resaleapp.Candidate) resaleCandidateResponse {
 	return resaleCandidateResponse{
 		ID: candidate.ID, RawText: candidate.RawText, Parsed: newResaleParsedCandidateResponse(candidate.Parsed),
-		Decision: candidate.Decision, CreatedAt: candidate.CreatedAtUnix, UpdatedAt: candidate.UpdatedAtUnix,
+		Decision:          candidate.Decision,
+		ResaleFloorCents:  candidate.ResaleFloorCents,
+		ResaleFloorSource: candidate.ResaleFloorSource,
+		CreatedAt:         candidate.CreatedAtUnix, UpdatedAt: candidate.UpdatedAtUnix,
 	}
 }
 

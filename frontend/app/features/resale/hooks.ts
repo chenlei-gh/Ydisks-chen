@@ -29,6 +29,7 @@ import {
   searchResaleMarket,
   summarizeResaleProfits,
   updateResaleCandidateDecision,
+  updateResaleCandidateResaleFloor,
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
@@ -152,6 +153,8 @@ export type ResaleCandidatesHookResult = {
   screenCandidate: (id: number) => Promise<void>;
   /** createPurchaseFromCandidate 由候选解析结果预填并创建采购单；全程零平台请求，底价由服务端冻结。 */
   createPurchaseFromCandidate: (id: number) => Promise<void>;
+  /** saveResaleFloor 记录候选的人工回收底价并刷新列表；floorCents 为 0 表示清空底价，全程零平台请求。 */
+  saveResaleFloor: (id: number, floorCents: number, source: string) => Promise<void>;
 };
 
 // useResaleLedger 集中管理采购台账请求的取消、最新代次和变更后唯一刷新。
@@ -626,6 +629,13 @@ export const useResaleCandidates = (): ResaleCandidatesHookResult => {
     }, '结论已保存');
   }, [runCandidateAction]);
 
+  // saveResaleFloor 记录候选的人工回收底价并刷新列表；底价不参与任何定价或筛选判定，录入后筛选结论保持不变。
+  const saveResaleFloor = useCallback(/* saveResaleFloorCallback 记录回收底价并刷新列表。 */ async (id: number, floorCents: number, source: string): Promise<void> => {
+    await runCandidateAction(/* floorAction 按候选主键提交回收底价与来源说明；服务端会裁剪超长来源说明，列表刷新呈现最终值。 */ async signal => {
+      await updateResaleCandidateResaleFloor(id, floorCents, source, { signal });
+    }, '回收底价已保存');
+  }, [runCandidateAction]);
+
   // removeCandidate 删除候选并清除其筛选留痕，避免已删除候选的留痕残留。
   const removeCandidate = useCallback(/* removeCandidateCallback 删除候选、清除留痕并刷新列表。 */ async (id: number): Promise<void> => {
     await runCandidateAction(/* removeAction 按候选主键发起删除请求。 */ async signal => {
@@ -670,7 +680,7 @@ export const useResaleCandidates = (): ResaleCandidatesHookResult => {
     };
   }, []);
 
-  return { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, createPurchaseFromCandidate: createPurchaseFromCandidateAction };
+  return { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, createPurchaseFromCandidate: createPurchaseFromCandidateAction, saveResaleFloor };
 };
 
 // ResaleInspectionsHookResult 描述验货页面需要的采购单选择、记录列表、追加与竞态状态。

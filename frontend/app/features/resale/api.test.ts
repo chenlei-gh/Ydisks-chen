@@ -72,6 +72,7 @@ import {
   toScreeningLayer,
   toScreeningResult,
   updateResaleCandidateDecision,
+  updateResaleCandidateResaleFloor,
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
@@ -227,8 +228,8 @@ const parsedCandidateTransport = {
   confidence: { brand: 'high' }, notes: ['需人工核对成色'],
 };
 
-// candidateTransport 是候选转换测试使用的完整传输对象。
-const candidateTransport = { id: 8, raw_text: 'iPad Pro 11 几乎全新 120 包邮', parsed: parsedCandidateTransport, decision: 'buy', created_at: 7, updated_at: 8 };
+// candidateTransport 是候选转换测试使用的完整传输对象；回收底价两列是契约必填字段，未录入时为 0 与空串。
+const candidateTransport = { id: 8, raw_text: 'iPad Pro 11 几乎全新 120 包邮', parsed: parsedCandidateTransport, decision: 'buy', resale_floor_cents: 0, resale_floor_source: '', created_at: 7, updated_at: 8 };
 
 // screeningLayerTransport 是单层留痕转换测试使用的传输对象，金额为负表示无法覆盖成本。
 const screeningLayerTransport = { layer: 'max_bid', passed: false, reason: '最高可出价无法覆盖成本', value: '-12.50' };
@@ -318,6 +319,39 @@ describe('行情搜索与选品池 API 适配器', /* 行情与候选测试覆�
     expect(toCandidate(candidateTransport).decision).toBe('buy');
     expect(toCandidate({ ...candidateTransport, decision: 'unknown' }).decision).toBe('');
     expect(toCandidate({ ...candidateTransport, decision: '' }).decision).toBe('');
+  });
+
+  test('候选回收底价两列原样映射为 UI 字段', /* 当前回调验证响应字段名与 UI 字段名的映射不丢不换算。 */ () => {
+    expect(toCandidate(candidateTransport)).toEqual({
+      id: 8, rawText: 'iPad Pro 11 几乎全新 120 包邮', parsed: toParsedCandidate(parsedCandidateTransport), decision: 'buy',
+      resaleFloorCents: 0, resaleFloorSource: '', createdAt: 7, updatedAt: 8,
+    });
+    // flooredCandidate 是已录入底价的传输对象；分值与来源说明必须原样带入，不做元分换算。
+    const flooredCandidate = toCandidate({ ...candidateTransport, resale_floor_cents: 88000, resale_floor_source: '转转询价' });
+    expect(flooredCandidate.resaleFloorCents).toBe(88000);
+    expect(flooredCandidate.resaleFloorSource).toBe('转转询价');
+  });
+
+  test('回收底价按候选主键提交分值与来源说明并返回读回的候选', /* 当前回调验证请求字段名与响应字段名不同但适配层各自映射正确。 */ async () => {
+    putMock.mockResolvedValue({ data: { ...candidateTransport, resale_floor_cents: 66050, resale_floor_source: '线下询价' } });
+    // floored 是底价写入后服务端读回的完整候选；响应字段名是 resale_floor_cents 而不是请求的 floor_cents。
+    const floored = await updateResaleCandidateResaleFloor(8, 66050, '线下询价');
+    expect(putMock).toHaveBeenCalledWith('/api/v1/resale/candidates/{candidate_id}/resale-floor', expect.objectContaining({ params: { path: { candidate_id: 8 } }, body: { floor_cents: 66050, source: '线下询价' } }));
+    expect(floored.resaleFloorCents).toBe(66050);
+    expect(floored.resaleFloorSource).toBe('线下询价');
+  });
+
+  test('清空回收底价时提交零分与空来源', /* 当前回调验证清空语义不依赖省略字段。 */ async () => {
+    putMock.mockResolvedValue({ data: candidateTransport });
+    await updateResaleCandidateResaleFloor(8, 0, '');
+    expect(putMock).toHaveBeenCalledWith('/api/v1/resale/candidates/{candidate_id}/resale-floor', expect.objectContaining({ body: { floor_cents: 0, source: '' } }));
+  });
+
+  test('回收底价被服务端拒绝时 400 原样传播', /* 当前回调验证负值等校验失败不会被适配层吞成成功。 */ async () => {
+    // validationFailure 是服务端对负底价返回的统一错误实例。
+    const validationFailure = new ApiError(400, { code: 'validation_error', message: '回收底价不能为负' });
+    putMock.mockRejectedValue(validationFailure);
+    await expect(updateResaleCandidateResaleFloor(8, -1, '询价')).rejects.toBe(validationFailure);
   });
 
   test('候选录入只提交原文而不提交结构化字段', /* 当前回调验证结构化字段只能由服务端解析产出。 */ async () => {

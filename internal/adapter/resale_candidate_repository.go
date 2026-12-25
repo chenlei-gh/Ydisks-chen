@@ -123,7 +123,10 @@ func resaleCandidateModel(row db.ResaleCandidate) (resaleapp.Candidate, error) {
 	}
 	return resaleapp.Candidate{
 		ID: row.ID, UserID: row.UserID, RawText: row.RawText, Parsed: parsed,
-		Decision: row.Decision, CreatedAtUnix: row.CreatedAtUnix, UpdatedAtUnix: row.UpdatedAtUnix,
+		Decision:          row.Decision,
+		ResaleFloorCents:  row.ResaleFloorCents,
+		ResaleFloorSource: row.ResaleFloorSource,
+		CreatedAtUnix:     row.CreatedAtUnix, UpdatedAtUnix: row.UpdatedAtUnix,
 	}, nil
 }
 
@@ -192,12 +195,14 @@ func (r *ResaleCandidateRepository) Create(ctx context.Context, candidate resale
 	}
 	return r.store.ResaleCandidates.Create(ctx, db.ResaleCandidate{
 		UserID: candidate.UserID, RawText: candidate.RawText, ParsedJSON: parsedJSON, Decision: candidate.Decision,
+		ResaleFloorCents: candidate.ResaleFloorCents, ResaleFloorSource: candidate.ResaleFloorSource,
 		CreatedAtUnix: candidate.CreatedAtUnix, UpdatedAtUnix: candidate.UpdatedAtUnix,
 	})
 }
 
 // Update 覆盖用户名下的候选；不存在或不属于该用户时返回应用层 ErrCandidateNotFound。
 // 创建时间与归属用户由 db 层排除在可写字段之外，因此这里不需要也不允许重写它们。
+// 回收底价两列同样不在 db 层 Update 的可写字段内：应用层三条整结构覆盖写回路径因此不会清空底价。
 func (r *ResaleCandidateRepository) Update(ctx context.Context, candidate resaleapp.Candidate) error {
 	// err 保存装配校验的失败原因。
 	if err := r.validate(); err != nil {
@@ -212,6 +217,16 @@ func (r *ResaleCandidateRepository) Update(ctx context.Context, candidate resale
 		ID: candidate.ID, UserID: candidate.UserID, RawText: candidate.RawText, ParsedJSON: parsedJSON,
 		Decision: candidate.Decision, UpdatedAtUnix: candidate.UpdatedAtUnix,
 	}))
+}
+
+// UpdateResaleFloor 只更新用户名下候选的回收底价两列与更新时间；不存在或不属于该用户时返回应用层 ErrCandidateNotFound。
+// 本方法是回收底价的唯一写入路径，与 Update 分开正是为了让三条整结构覆盖写回路径无法清空底价。
+func (r *ResaleCandidateRepository) UpdateResaleFloor(ctx context.Context, userID, id, floorCents int64, floorSource string, updatedAtUnix int64) error {
+	// err 保存装配校验的失败原因。
+	if err := r.validate(); err != nil {
+		return err
+	}
+	return mapResaleCandidateError(r.store.ResaleCandidates.UpdateResaleFloor(ctx, userID, id, floorCents, floorSource, updatedAtUnix))
 }
 
 // Delete 删除用户名下的候选；不存在或不属于该用户时返回应用层 ErrCandidateNotFound。

@@ -8,6 +8,7 @@ import {
   listResaleCandidates,
   screenResaleCandidate,
   updateResaleCandidateDecision,
+  updateResaleCandidateResaleFloor,
 } from '../api';
 import type { ResaleCandidate, ResalePurchase, ResaleScreeningResult } from '../types';
 import ResaleCandidates from './ResaleCandidates';
@@ -19,6 +20,7 @@ vi.mock('../api', /* resaleCandidatesApiMockFactory 提供选品池页面所需�
   listResaleCandidates: vi.fn(),
   screenResaleCandidate: vi.fn(),
   updateResaleCandidateDecision: vi.fn(),
+  updateResaleCandidateResaleFloor: vi.fn(),
 }));
 
 // listMock 是候选列表请求的可控替身。
@@ -33,8 +35,10 @@ const removeMock = vi.mocked(deleteResaleCandidate);
 const screenMock = vi.mocked(screenResaleCandidate);
 // createPurchaseMock 是候选转采购请求的可控替身。
 const createPurchaseMock = vi.mocked(createPurchaseFromCandidate);
+// floorMock 是回收底价保存请求的可控替身。
+const floorMock = vi.mocked(updateResaleCandidateResaleFloor);
 
-// parsedCandidate 是解析完整且置信标记齐全的候选。
+// parsedCandidate 是解析完整且置信标记齐全的候选；已人工录入回收底价 880 元，来源为转转询价。
 const parsedCandidate: ResaleCandidate = {
   id: 8, rawText: 'iPad Pro 11 256G 几乎全新 原装充电器 1200 包邮',
   parsed: {
@@ -42,10 +46,10 @@ const parsedCandidate: ResaleCandidate = {
     freeShipping: true, askPrice: '1200.00', askShipping: '0.00', sourceItemId: 'src-9', sourceUrl: 'https://example.invalid/item/9',
     confidence: { brand: 'high', askPriceYuan: 'medium' }, notes: ['需人工核对成色'],
   },
-  decision: '', createdAt: 1, updatedAt: 2,
+  decision: '', resaleFloorCents: 88000, resaleFloorSource: '转转询价', createdAt: 1, updatedAt: 2,
 };
 
-// degradedCandidate 是解析降级的候选：要价无法识别、置信为空、notes 标注降级原因。
+// degradedCandidate 是解析降级的候选：要价无法识别、置信为空、notes 标注降级原因；回收底价未录入。
 const degradedCandidate: ResaleCandidate = {
   id: 9, rawText: '一段无法解析的原文',
   parsed: {
@@ -53,7 +57,7 @@ const degradedCandidate: ResaleCandidate = {
     freeShipping: false, askPrice: '0.00', askShipping: '0.00', sourceItemId: '', sourceUrl: '',
     confidence: {}, notes: ['AI 解析失败：模型不可用', '未配置 AI，需人工填写字段'],
   },
-  decision: '', createdAt: 1, updatedAt: 2,
+  decision: '', resaleFloorCents: 0, resaleFloorSource: '', createdAt: 1, updatedAt: 2,
 };
 
 // screening 是校准成功且结论为建议买的四层留痕。
@@ -96,6 +100,7 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     removeMock.mockResolvedValue();
     screenMock.mockResolvedValue(screening);
     createPurchaseMock.mockResolvedValue(createdPurchase);
+    floorMock.mockResolvedValue(parsedCandidate);
     alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
     confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(/* confirmStub 禁止页面使用原生确认框，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生确认框'); });
   });
@@ -330,5 +335,135 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
 
     await waitFor(/* errorAssertion 等待错误横幅出现。 */ () => expect(screen.getByRole('alert').textContent).toContain('网络错误'));
     expect(screen.getByText('选品池还是空的，先粘贴一条卖家原文试试。')).toBeTruthy();
+  });
+
+  test('未录入回收底价的候选展示未录入而不是零元', /* 当前回调验证库里 0 分不会被渲染成零元底价。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    // floorCells 是两张卡片各一个的回收底价展示单元格（字段名节点的下一个兄弟），按 DOM 顺序对应候选 #8 与 #9。
+    // 只断言该单元格而不做全页断言：降级候选的卖家运费本身就是 ¥0.00，全页查 ¥0.00 会误命中无关字段。
+    const floorCells = screen.getAllByText('回收底价').map(/* label 是其中一个回收底价字段名节点。 */ label => label.nextElementSibling?.textContent);
+    expect(floorCells).toEqual(['¥880.00', '未录入回收底价']);
+    expect(screen.getByText('回收底价来源：转转询价')).toBeTruthy();
+  });
+
+  test('录入回收底价按元换算成分提交并在成功后收起表单', /* 当前回调验证金额换算与请求参数。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    // openButtons 是两张卡片各一个的底价录入入口；第二个对应未录入的降级候选。
+    const openButtons = screen.getAllByRole('button', { name: '录入回收底价' });
+    expect(openButtons).toHaveLength(1);
+    fireEvent.click(openButtons[0]);
+
+    fireEvent.change(screen.getByLabelText('回收底价（元）'), { target: { value: ' ¥660.5 ' } });
+    fireEvent.change(screen.getByLabelText('底价来源说明'), { target: { value: '  线下询价  ' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存回收底价' }));
+
+    // floorAssertion 等待底价保存请求完成；660.5 元必须换算成 66050 分，来源说明原样提交由服务端裁剪。
+    await waitFor(/* floorAssertion 等待底价保存请求完成。 */ () => expect(floorMock).toHaveBeenCalledWith(9, 66050, '  线下询价  ', expect.anything()));
+    await waitFor(/* collapseAssertion 等待表单收起。 */ () => expect(screen.queryByLabelText('回收底价（元）')).toBeNull());
+    expect(screen.getByRole('status').textContent).toContain('已保存候选 #9 的回收底价');
+    expect(listMock).toHaveBeenCalledTimes(2);
+  });
+
+  test('留空金额保存即清空底价与来源说明', /* 当前回调验证清空语义与文案。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '修改回收底价' }));
+    fireEvent.change(screen.getByLabelText('回收底价（元）'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存回收底价' }));
+
+    await waitFor(/* clearAssertion 等待清空请求完成。 */ () => expect(floorMock).toHaveBeenCalledWith(8, 0, '转转询价', expect.anything()));
+    expect(screen.getByRole('status').textContent).toContain('已清空候选 #8 的回收底价');
+  });
+
+  test('金额格式非法时拦截提交并提示而不发起请求', /* 当前回调验证非法输入不会发出必然被拒的请求。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '录入回收底价' }));
+    fireEvent.change(screen.getByLabelText('回收底价（元）'), { target: { value: '-12.34' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存回收底价' }));
+
+    expect(screen.getByRole('status').textContent).toContain('回收底价格式不正确：请填写非负金额，最多两位小数');
+    expect(floorMock).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('回收底价（元）')).toBeTruthy();
+  });
+
+  test('取消录入丢弃草稿且不发起任何请求', /* 当前回调验证取消不改变服务端事实。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '录入回收底价' }));
+    fireEvent.change(screen.getByLabelText('回收底价（元）'), { target: { value: '999' } });
+    fireEvent.click(screen.getByRole('button', { name: '取消录入' }));
+
+    expect(screen.queryByLabelText('回收底价（元）')).toBeNull();
+    expect(floorMock).not.toHaveBeenCalled();
+    expect(screen.getAllByText('未录入回收底价')).toHaveLength(1);
+  });
+
+  test('保存失败时提示原因并保留草稿以便改正后重试', /* 当前回调验证失败不会静默丢弃用户输入。 */ async () => {
+    floorMock.mockRejectedValueOnce(new Error('回收底价不能为负'));
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '录入回收底价' }));
+    fireEvent.change(screen.getByLabelText('回收底价（元）'), { target: { value: '660' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存回收底价' }));
+
+    await waitFor(/* failureAssertion 等待失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('保存回收底价失败：回收底价不能为负'));
+    expect((screen.getByLabelText('回收底价（元）') as HTMLInputElement).value).toBe('660');
+    expect(listMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('展开另一条候选的录入表单不影响已展开候选的草稿', /* 当前回调验证切换候选不会串草稿。 */ async () => {
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '录入回收底价' }));
+    fireEvent.change(screen.getByLabelText('回收底价（元）'), { target: { value: '111' } });
+    fireEvent.click(screen.getByRole('button', { name: '修改回收底价' }));
+
+    // amountInputs 是两张卡片同时展开的金额输入框，按 DOM 顺序对应候选 #8 与 #9；
+    // 新表单必须用服务端值 880.00 初始化，已展开的 #9 草稿必须仍是 111。
+    const amountInputs = screen.getAllByLabelText('回收底价（元）') as HTMLInputElement[];
+    expect(amountInputs.map(/* input 是其中一张卡片的金额输入框。 */ input => input.value)).toEqual(['880.00', '111']);
+    expect(floorMock).not.toHaveBeenCalled();
+  });
+
+  test('底价保存进行中时晚到响应不会覆盖更新后的列表', /* 当前回调验证变更期间不刷新列表、落地后才刷新一次。 */ async () => {
+    // resolveFloor 控制底价保存请求的完成时机。
+    let resolveFloor: (value: ResaleCandidate) => void = () => undefined;
+    // pendingFloor 是挂起中的底价保存请求。
+    const pendingFloor = new Promise<ResaleCandidate>(/* promiseExecutor 把完成回调交给测试控制，用于制造在飞窗口。 */ resolve => { resolveFloor = resolve; });
+    floorMock.mockReturnValueOnce(pendingFloor);
+    // updatedCandidate 是刷新后列表返回的新事实：底价已被服务端改写为 700 元。
+    const updatedCandidate: ResaleCandidate = { ...parsedCandidate, resaleFloorCents: 70000, resaleFloorSource: '新询价' };
+    // 首屏与变更后的唯一刷新各消费一个 once；不得依赖 beforeEach 的默认列表，否则首屏就会读到变更后的事实。
+    listMock.mockResolvedValueOnce([parsedCandidate, degradedCandidate]).mockResolvedValueOnce([updatedCandidate, degradedCandidate]);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '修改回收底价' }));
+    fireEvent.change(screen.getByLabelText('回收底价（元）'), { target: { value: '700' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存回收底价' }));
+
+    // busyButtons 是在飞期间全部卡片的保存入口；进行中状态是页面级的，所有入口都应同时禁用。
+    const busyButtons = screen.getAllByRole('button', { name: '保存回收底价' }) as HTMLButtonElement[];
+    expect(busyButtons.every(/* button 是其中一个保存入口，用于核对是否已全部禁用。 */ button => button.disabled)).toBe(true);
+    expect(listMock).toHaveBeenCalledTimes(1);
+
+    await waitFor(/* settleAssertion 等待底价请求落地。 */ async () => {
+      resolveFloor(updatedCandidate);
+      await pendingFloor;
+    });
+    // lateAssertion 等待落地后的唯一一次刷新把新事实写入页面；旧值 ¥880.00 必须被替换。
+    await waitFor(/* lateAssertion 等待落地后的唯一一次刷新写入新事实。 */ () => expect(screen.getByText('¥700.00')).toBeTruthy());
+    expect(screen.queryByText('¥880.00')).toBeNull();
+    expect(listMock).toHaveBeenCalledTimes(2);
   });
 });

@@ -33,6 +33,7 @@ import {
   searchResaleMarket,
   summarizeResaleProfits,
   updateResaleCandidateDecision,
+  updateResaleCandidateResaleFloor,
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
@@ -90,6 +91,7 @@ vi.mock('./api', () => ({
   searchResaleMarket: vi.fn(),
   summarizeResaleProfits: vi.fn(),
   updateResaleCandidateDecision: vi.fn(),
+  updateResaleCandidateResaleFloor: vi.fn(),
   updateResaleDraft: vi.fn(),
   updateResalePurchase: vi.fn(),
 }));
@@ -116,6 +118,8 @@ const candidateListMock = vi.mocked(listResaleCandidates);
 const addCandidateMock = vi.mocked(addResaleCandidate);
 // decisionMock 是候选结论保存请求的可控测试替身。
 const decisionMock = vi.mocked(updateResaleCandidateDecision);
+// floorMock 是候选回收底价保存请求的可控测试替身。
+const floorMock = vi.mocked(updateResaleCandidateResaleFloor);
 // removeCandidateMock 是候选删除请求的可控测试替身。
 const removeCandidateMock = vi.mocked(deleteResaleCandidate);
 // screenMock 是四层筛选请求的可控测试替身。
@@ -426,7 +430,7 @@ const marketResult: ResaleMarketSearchResult = {
 // staleMarketResult 是应当被丢弃的过期搜索结果，关键词与统计均不同。
 const staleMarketResult: ResaleMarketSearchResult = { ...marketResult, keyword: '旧关键词', totalCount: 99 };
 
-// candidate 是候选列表测试使用的最小候选模型。
+// candidate 是候选列表测试使用的最小候选模型；回收底价未录入时为 0 分与空来源。
 const candidate: ResaleCandidate = {
   id: 8, rawText: 'iPad Pro 11 几乎全新 120 包邮',
   parsed: {
@@ -434,7 +438,7 @@ const candidate: ResaleCandidate = {
     freeShipping: true, askPrice: '120.00', askShipping: '0.00', sourceItemId: '', sourceUrl: '',
     confidence: {}, notes: [],
   },
-  decision: '', createdAt: 1, updatedAt: 2,
+  decision: '', resaleFloorCents: 0, resaleFloorSource: '', createdAt: 1, updatedAt: 2,
 };
 
 // screening 是四层筛选测试使用的服务端留痕。
@@ -669,7 +673,7 @@ describe('useResaleMarket', /* 当前测试组验证手动行情搜索的账号�
   });
 });
 
-describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入、结论、筛选、删除、转采购与竞态保护。 */ () => {
+describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入、结论、筛选、删除、转采购、回收底价与竞态保护。 */ () => {
   beforeEach(/* 当前回调彻底重置选品池 API 替身，避免 once 队列跨用例残留。 */ () => {
     vi.resetAllMocks();
     candidateListMock.mockResolvedValue([candidate]);
@@ -678,6 +682,7 @@ describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入
     removeCandidateMock.mockResolvedValue();
     screenMock.mockResolvedValue(screening);
     createFromCandidateMock.mockResolvedValue(purchase);
+    floorMock.mockResolvedValue(candidate);
   });
 
   test('首屏列表加载成功后写入候选', /* 当前回调验证列表只读本地数据。 */ async () => {
@@ -873,6 +878,76 @@ describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入
     await act(/* settlePurchaseAction 让第一次转采购落地并等待刷新。 */ async () => {
       resolvePurchase(purchase);
       await firstPurchase;
+    });
+    hook.unmount();
+  });
+
+  test('回收底价按下推分值与来源提交并刷新列表', /* 当前回调验证底价不被本地改写且刷新一次。 */ async () => {
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    await act(/* floorAction 保存一次回收底价。 */ async () => {
+      await hook.result.current.saveResaleFloor(8, 88000, '转转询价');
+    });
+    expect(floorMock).toHaveBeenCalledWith(8, 88000, '转转询价', expect.anything());
+    expect(candidateListMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('清空回收底价时提交零分与空来源并刷新列表', /* 当前回调验证清空语义由服务端执行。 */ async () => {
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    await act(/* clearAction 清空回收底价。 */ async () => {
+      await hook.result.current.saveResaleFloor(8, 0, '');
+    });
+    expect(floorMock).toHaveBeenCalledWith(8, 0, '', expect.anything());
+    expect(candidateListMock).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+
+  test('回收底价保存失败时不刷新列表并继续抛出错误', /* 当前回调验证负值等校验失败不会被当成保存成功。 */ async () => {
+    floorMock.mockRejectedValueOnce(new ApiError(400, { code: 'validation_error', message: '回收底价不能为负' }));
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* floorAction 执行一次失败的底价保存并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.saveResaleFloor(8, -1, '询价')).rejects.toThrow('回收底价不能为负');
+    });
+    expect(candidateListMock).not.toHaveBeenCalled();
+    expect(hook.result.current.error).toBe('回收底价不能为负');
+    expect(hook.result.current.saving).toBe(false);
+    hook.unmount();
+  });
+
+  test('回收底价保存成功但刷新失败时保持保存成功语义', /* 当前回调验证刷新失败不会被当成底价保存失败。 */ async () => {
+    candidateListMock.mockRejectedValueOnce(new Error('刷新失败'));
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    await act(/* floorAction 保存底价并等待列表刷新失败。 */ async () => {
+      await hook.result.current.saveResaleFloor(8, 88000, '转转询价');
+    });
+    expect(floorMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.error).toContain('回收底价已保存');
+    hook.unmount();
+  });
+
+  test('回收底价保存进行中时重复提交被忽略', /* 当前回调验证变更期间不会发出第二个底价请求。 */ async () => {
+    // resolveFloor 控制底价请求的完成时机。
+    let resolveFloor: (value: ResaleCandidate) => void = () => undefined;
+    // floorPromise 是挂起中的底价请求。
+    const floorPromise = new Promise<ResaleCandidate>(/* promiseExecutor 把完成回调交给测试控制，用于制造并发窗口。 */ resolve => { resolveFloor = resolve; });
+    floorMock.mockReturnValueOnce(floorPromise);
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    // firstFloor 是第一次底价保存，尚未完成。
+    const firstFloor = hook.result.current.saveResaleFloor(8, 88000, '转转询价');
+    await act(/* secondFloorAction 在第一次未完成时发起第二次底价保存。 */ async () => {
+      await hook.result.current.saveResaleFloor(8, 66000, '其他询价');
+    });
+    expect(floorMock).toHaveBeenCalledTimes(1);
+    await act(/* settleFloorAction 让第一次底价保存落地并等待刷新。 */ async () => {
+      resolveFloor(candidate);
+      await firstFloor;
     });
     hook.unmount();
   });

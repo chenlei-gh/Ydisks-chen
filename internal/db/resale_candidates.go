@@ -22,6 +22,12 @@ type ResaleCandidate struct {
 	// Decision 是最新筛选结论，取值为 buy、watch、pass；未筛选时为空串。
 	// 取值合法性由应用层校验，本层不解释也不拒绝陌生取值。
 	Decision string
+	// ResaleFloorCents 是使用者人工录入的回收底价，单位为分；0 表示未录入，不等于零元。
+	// 系统不做任何估算或抓取，该值只能由 UpdateResaleFloor 写入。
+	ResaleFloorCents int64
+	// ResaleFloorSource 是回收底价的来源说明（线下询价、经验值等），空串表示未录入。
+	// 内容来自使用者自由输入，长度上限由应用层裁剪到 64 字符，绝不含任何账号凭证。
+	ResaleFloorSource string
 	// CreatedAtUnix 是记录创建时间（Unix 秒）。
 	CreatedAtUnix int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
@@ -37,7 +43,10 @@ type ResaleCandidates struct {
 }
 
 // resaleCandidateColumns 是读取选品池候选时统一使用的列清单。
-const resaleCandidateColumns = `id,user_id,raw_text,parsed_json,decision,created_at_unix,updated_at_unix`
+// 新增列必须同时改本常量、scanResaleCandidate 的 Scan 顺序与 Create 的 INSERT 列/占位符/绑定参数。
+// **刻意不改 Update 的 SET 子句**：Update 是整结构覆盖写回，若把新列加进 SET，
+// 任何一处 Get/Update 配对漏字段都会让该列被静默清零；新列只允许经 UpdateResaleFloor 窄更新写入。
+const resaleCandidateColumns = `id,user_id,raw_text,parsed_json,decision,resale_floor_cents,resale_floor_source,created_at_unix,updated_at_unix`
 
 // resaleCandidateMaxLimit 是单次列表查询允许返回的硬上限，防止一次拉取过多候选撑爆内存。
 // 取值与行情样本的硬上限同量级但更小：候选原文可达两万字符，远长于行情样本行。
@@ -51,8 +60,10 @@ func scanResaleCandidate(scanner interface{ Scan(...any) error }) (ResaleCandida
 	// candidate 保存当前扫描出的候选记录。
 	var candidate ResaleCandidate
 	// err 保存扫描该行时遇到的列类型或空值错误。
+	// 参数顺序必须与 resaleCandidateColumns 逐位一致，否则会把后一列的值读进前一列且不会报错。
 	err := scanner.Scan(&candidate.ID, &candidate.UserID, &candidate.RawText, &candidate.ParsedJSON,
-		&candidate.Decision, &candidate.CreatedAtUnix, &candidate.UpdatedAtUnix)
+		&candidate.Decision, &candidate.ResaleFloorCents, &candidate.ResaleFloorSource,
+		&candidate.CreatedAtUnix, &candidate.UpdatedAtUnix)
 	return candidate, err
 }
 
@@ -103,10 +114,13 @@ func (r *ResaleCandidates) Get(ctx context.Context, userID, id int64) (*ResaleCa
 // Create 写入新候选并返回主键；字段校验与解析结果编码由调用方在写入前完成。
 func (r *ResaleCandidates) Create(ctx context.Context, candidate ResaleCandidate) (int64, error) {
 	// id、err 保存新记录主键及写入错误。
+	// 回收底价两列在新建时一并落库（调用方通常传零值）：应用层先落原文再回写解析结果，
+	// 若 Create 不写这两列，首段写入就会留下「列存在但为 NULL」的中间态，与 NOT NULL 约束冲突。
 	id, err := insertReturningID(ctx, r.DB, r.Dialect,
-		`INSERT INTO resale_candidates (user_id, raw_text, parsed_json, decision, created_at_unix, updated_at_unix)
-		 VALUES (?,?,?,?,?,?)`,
+		`INSERT INTO resale_candidates (user_id, raw_text, parsed_json, decision, resale_floor_cents, resale_floor_source, created_at_unix, updated_at_unix)
+		 VALUES (?,?,?,?,?,?,?,?)`,
 		candidate.UserID, candidate.RawText, candidate.ParsedJSON, candidate.Decision,
+		candidate.ResaleFloorCents, candidate.ResaleFloorSource,
 		candidate.CreatedAtUnix, candidate.UpdatedAtUnix)
 	if err != nil {
 		return 0, err
@@ -117,6 +131,11 @@ func (r *ResaleCandidates) Create(ctx context.Context, candidate ResaleCandidate
 // Update 覆盖用户名下的候选内容；记录不存在或不属于该用户时返回 ErrNotFound。
 // 只覆盖 raw_text、parsed_json、decision 与 updated_at_unix：创建时间与归属用户是不可变事实，
 // 允许改写它们会让历史记录可被伪造归属。
+//
+// **回收底价两列（resale_floor_cents / resale_floor_source）刻意不在 SET 子句内**：
+// 应用层有三条「Get 完整候选 → 只改几个字段 → 整结构 Update」路径（筛选写回结论、记录结论、录入回写解析结果），
+// 一旦把这两列加进 SET，底价是否被保留就退化成「每处 Get/Update 都不漏字段」的约定，
+// 任何一处漏读漏写都会让已录入的底价静默清零且不报错。底价只能经 UpdateResaleFloor 写入。
 func (r *ResaleCandidates) Update(ctx context.Context, candidate ResaleCandidate) error {
 	// res、err 保存更新结果。
 	res, err := r.DB.ExecContext(ctx,
@@ -124,6 +143,26 @@ func (r *ResaleCandidates) Update(ctx context.Context, candidate ResaleCandidate
 		 WHERE id=? AND user_id=?`,
 		candidate.RawText, candidate.ParsedJSON, candidate.Decision, candidate.UpdatedAtUnix,
 		candidate.ID, candidate.UserID)
+	if err != nil {
+		return err
+	}
+	// affected 保存受影响行数，用于识别不存在或不属于该用户的记录。
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateResaleFloor 只更新用户名下候选的回收底价两列与更新时间；记录不存在或不属于该用户时返回 ErrNotFound。
+// 这是回收底价的**唯一**写入路径：它与 Update 分开，使三条整结构覆盖写回路径在 SQL 层面就不可能清空底价。
+// 不区分「不存在」与「存在但不属于该用户」，统一返回 ErrNotFound，避免泄漏他人候选是否存在。
+// floorCents 是回收底价（分），非负由应用层校验；floorSource 是来源说明，长度由应用层裁剪。
+func (r *ResaleCandidates) UpdateResaleFloor(ctx context.Context, userID, id, floorCents int64, floorSource string, updatedAtUnix int64) error {
+	// res、err 保存更新结果。
+	res, err := r.DB.ExecContext(ctx,
+		`UPDATE resale_candidates SET resale_floor_cents=?, resale_floor_source=?, updated_at_unix=?
+		 WHERE id=? AND user_id=?`,
+		floorCents, floorSource, updatedAtUnix, id, userID)
 	if err != nil {
 		return err
 	}

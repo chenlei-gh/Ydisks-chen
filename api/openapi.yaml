@@ -5525,6 +5525,56 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/candidates/{candidate_id}/resale-floor":
+    put:
+      operationId: putApiV1ResaleCandidatesBycandidate_idResaleFloor
+      summary: 记录候选的人工回收底价
+      description: 全程零平台请求；底价只与行情中位价并列展示，不参与任何定价或筛选判定。floor_cents 为 0 表示清空底价，负值返回 400。
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: candidate_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleFloorRequest'
+      responses:
+        '200':
+          description: 成功，返回写入后读回的完整候选
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleCandidate'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   "/api/v1/resale/candidates/{candidate_id}/screen":
     post:
       operationId: postApiV1ResaleCandidatesBycandidate_idScreen
@@ -12463,12 +12513,14 @@ components:
           items: {type: string}
     ResaleCandidate:
       type: object
-      required: [id, raw_text, parsed, decision, created_at, updated_at]
+      required: [id, raw_text, parsed, decision, resale_floor_cents, resale_floor_source, created_at, updated_at]
       properties:
         id: {type: integer, format: int64}
         raw_text: {type: string, description: 使用者粘贴的整段原文，是候选的唯一事实来源}
         parsed: {$ref: '#/components/schemas/ResaleParsedCandidate'}
         decision: {type: string, description: 最新筛选结论，取值 buy / watch / pass；未筛选时为空串}
+        resale_floor_cents: {type: integer, format: int64, minimum: 0, description: 使用者人工录入的回收底价，单位为分；0 表示未录入，不等于零元。不参与任何定价或筛选判定}
+        resale_floor_source: {type: string, maxLength: 64, description: 回收底价的来源说明（线下询价、经验值等）；空串表示未录入}
         created_at: {type: integer, format: int64, description: 创建时间，Unix 秒}
         updated_at: {type: integer, format: int64, description: 最近更新时间，Unix 秒}
     ResaleCandidateCreateRequest:
@@ -12481,6 +12533,12 @@ components:
       required: [decision]
       properties:
         decision: {type: string, description: 筛选结论，取值 buy / watch / pass；空串表示清空结论}
+    ResaleFloorRequest:
+      type: object
+      required: [floor_cents, source]
+      properties:
+        floor_cents: {type: integer, format: int64, minimum: 0, description: 人工录入的回收底价，单位为分；0 表示清空底价，负值返回 400}
+        source: {type: string, description: 底价来源说明（线下询价、经验值等）；可留空，超长时由服务端截断到 64 字符}
     ResaleScreeningLayer:
       type: object
       required: [layer, passed, reason, value]

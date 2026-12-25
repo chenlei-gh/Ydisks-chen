@@ -12,6 +12,7 @@ import type {
   ResaleDraftLocationTransport,
   ResaleDraftRequestTransport,
   ResaleDraftTransport,
+  ResaleFloorRequestTransport,
   ResaleInspectionRequestTransport,
   ResaleInspectionTransport,
   ResaleMarketSampleTransport,
@@ -263,6 +264,8 @@ export const toCandidate = (dto: ResaleCandidateTransport): ResaleCandidate => (
   rawText: dto.raw_text,
   parsed: toParsedCandidate(dto.parsed),
   decision: toCandidateDecision(dto.decision),
+  resaleFloorCents: dto.resale_floor_cents,
+  resaleFloorSource: dto.resale_floor_source,
   createdAt: dto.created_at,
   updatedAt: dto.updated_at,
 });
@@ -382,6 +385,15 @@ export const updateResaleCandidateDecision = async (id: number, decision: Resale
   // request 是结论请求体；结论取值由服务端校验，非法值返回 400。
   const request: ResaleCandidateDecisionRequestTransport = { decision };
   await runContractRequest(/* signal 控制结论保存请求的取消和超时。 */ signal => contractClient.PUT('/api/v1/resale/candidates/{candidate_id}/decision', { params: { path: { candidate_id: id } }, body: request, signal }), options);
+};
+
+/** updateResaleCandidateResaleFloor 记录候选的人工回收底价并返回服务端读回的完整候选；floorCents 为 0 表示清空底价。 */
+export const updateResaleCandidateResaleFloor = async (id: number, floorCents: number, source: string, options?: RequestControlOptions): Promise<ResaleCandidate> => {
+  // request 是回收底价请求体；金额以分为单位的整数提交，负值由服务端拒绝，来源说明超长由服务端截断。
+  const request: ResaleFloorRequestTransport = { floor_cents: floorCents, source };
+  // response 是底价写入后服务端读回的完整候选传输对象；响应字段名与请求不同（resale_floor_cents / resale_floor_source）。
+  const response = await runContractRequest(/* signal 控制回收底价保存请求的取消和超时。 */ signal => contractClient.PUT('/api/v1/resale/candidates/{candidate_id}/resale-floor', { params: { path: { candidate_id: id } }, body: request, signal }), options);
+  return toCandidate(response);
 };
 
 /** deleteResaleCandidate 删除单条候选；服务端不存在或不属于当前用户时返回 404。 */

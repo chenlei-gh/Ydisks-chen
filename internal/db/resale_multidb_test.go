@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -841,6 +842,105 @@ func TestMultiDB_ResaleCandidates(t *testing.T) {
 			// _, goneErr 保存删除后的读取失败原因；必须命中 ErrNotFound。
 			if _, goneErr := target.store.ResaleCandidates.Get(ctx, ownerID, ids[1]); !errors.Is(goneErr, ErrNotFound) {
 				t.Fatalf("删除后必须不可读: %v", goneErr)
+			}
+		})
+	}
+}
+
+// TestMultiDB_ResaleCandidateFloor 在可用方言上验证回收底价两列（迁移 00071）的读写往返、
+// 窄更新与整结构覆盖写回的隔离、跨用户拒绝，以及 MySQL VARCHAR(64) 与另两方言 TEXT 的长度口径一致。
+// MySQL/PostgreSQL 目标由环境变量提供；未提供时只跑 SQLite，不能据此宣称外部方言实测通过。
+func TestMultiDB_ResaleCandidateFloor(t *testing.T) {
+	// target 是当前方言的隔离测试目标。
+	for _, target := range allTestTargets(t) {
+		// target 保存当前子测试闭包独占的目标副本。
+		target := target
+		t.Run(target.name, func(t *testing.T) {
+			defer target.cleanup()
+			// ctx 是测试上下文。
+			ctx := context.Background()
+			// ownerID、otherID 是候选归属用户与另一个用户。
+			ownerID, otherID := seedTargetUser(t, target.store, "floor-owner"), seedTargetUser(t, target.store, "floor-other")
+			// candidate 是尚未录入回收底价的新候选。
+			candidate := sampleResaleCandidate(ownerID, 100, `{"category":"耳机"}`)
+			// id、createErr 保存候选主键与写入失败原因。
+			id, createErr := target.store.ResaleCandidates.Create(ctx, candidate)
+			if createErr != nil || id <= 0 {
+				t.Fatalf("写入候选: id=%d err=%v", id, createErr)
+			}
+			// fresh、freshErr 保存新建后读回的候选与失败原因。
+			fresh, freshErr := target.store.ResaleCandidates.Get(ctx, ownerID, id)
+			if freshErr != nil {
+				t.Fatalf("读取新候选: %v", freshErr)
+			}
+			// 未录入必须读成零值而不是报错：两列都是 NOT NULL DEFAULT，MySQL 的 VARCHAR(64) 默认值也必须归一化为空串。
+			if fresh.ResaleFloorCents != 0 || fresh.ResaleFloorSource != "" {
+				t.Fatalf("未录入回收底价必须为零值: %+v", *fresh)
+			}
+
+			// floorErr 保存窄更新录入回收底价的失败原因。
+			if floorErr := target.store.ResaleCandidates.UpdateResaleFloor(ctx, ownerID, id, 8800, "爱回收参考价", 200); floorErr != nil {
+				t.Fatalf("录入回收底价: %v", floorErr)
+			}
+			// got、gotErr 保存录入后读回的候选与失败原因。
+			got, gotErr := target.store.ResaleCandidates.Get(ctx, ownerID, id)
+			if gotErr != nil || got.ResaleFloorCents != 8800 || got.ResaleFloorSource != "爱回收参考价" || got.UpdatedAtUnix != 200 {
+				t.Fatalf("回收底价未原样落库: got=%+v err=%v", got, gotErr)
+			}
+
+			// stale 是模拟「读到底价之后、覆盖写回之前底价已被别处改掉」的整结构写回：
+			// 故意带着与库内不一致的底价值，Update 必须完全忽略这两列，否则底价会被静默清零或改写。
+			stale := candidate
+			stale.ID = id
+			stale.Decision = "watch"
+			stale.ResaleFloorCents = 1
+			stale.ResaleFloorSource = "不应被写入"
+			stale.UpdatedAtUnix = 300
+			// updateErr 保存整结构覆盖写回的失败原因。
+			if updateErr := target.store.ResaleCandidates.Update(ctx, stale); updateErr != nil {
+				t.Fatalf("整结构覆盖写回: %v", updateErr)
+			}
+			// afterUpdate、afterUpdateErr 保存覆盖写回后读回的候选与失败原因。
+			afterUpdate, afterUpdateErr := target.store.ResaleCandidates.Get(ctx, ownerID, id)
+			if afterUpdateErr != nil {
+				t.Fatalf("覆盖写回后读取: %v", afterUpdateErr)
+			}
+			// 底价两列必须原样保留；Update 自身该写的字段也必须生效，避免测试因 Update 完全失效而假通过。
+			if afterUpdate.ResaleFloorCents != 8800 || afterUpdate.ResaleFloorSource != "爱回收参考价" {
+				t.Fatalf("整结构覆盖写回不得清空或改写回收底价: %+v", *afterUpdate)
+			}
+			if afterUpdate.Decision != "watch" || afterUpdate.UpdatedAtUnix != 300 || afterUpdate.CreatedAtUnix != 100 {
+				t.Fatalf("Update 自身写入未生效: %+v", *afterUpdate)
+			}
+
+			// longSource 是恰好 64 个字符的来源说明；三方言长度口径必须一致，应用层裁剪上限必须能原样落库。
+			longSource := strings.Repeat("源", 64)
+			// longErr 保存写入 64 字符来源说明的失败原因。
+			if longErr := target.store.ResaleCandidates.UpdateResaleFloor(ctx, ownerID, id, 9900, longSource, 400); longErr != nil {
+				t.Fatalf("写入 64 字符来源说明: %v", longErr)
+			}
+			// longGot、longGetErr 保存写入后读回的候选与失败原因。
+			longGot, longGetErr := target.store.ResaleCandidates.Get(ctx, ownerID, id)
+			if longGetErr != nil || longGot.ResaleFloorSource != longSource {
+				t.Fatalf("64 字符来源说明必须原样往返（MySQL VARCHAR(64) 与 TEXT 口径必须一致）: got=%+v err=%v", longGot, longGetErr)
+			}
+
+			// clearErr 保存清空底价的失败原因。
+			if clearErr := target.store.ResaleCandidates.UpdateResaleFloor(ctx, ownerID, id, 0, "", 500); clearErr != nil {
+				t.Fatalf("清空回收底价: %v", clearErr)
+			}
+			// cleared、clearedErr 保存清空后读回的候选与失败原因。
+			cleared, clearedErr := target.store.ResaleCandidates.Get(ctx, ownerID, id)
+			if clearedErr != nil || cleared.ResaleFloorCents != 0 || cleared.ResaleFloorSource != "" {
+				t.Fatalf("清空后两列必须归零: got=%+v err=%v", cleared, clearedErr)
+			}
+
+			// foreignErr 保存跨用户窄更新的失败原因；必须为 ErrNotFound，避免泄漏他人候选是否存在。
+			foreignErr := target.store.ResaleCandidates.UpdateResaleFloor(ctx, otherID, id, 500, "来源", 600)
+			// missingErr 保存更新不存在候选的失败原因；必须与跨用户同为 ErrNotFound，两者不区分。
+			missingErr := target.store.ResaleCandidates.UpdateResaleFloor(ctx, ownerID, 999999, 500, "来源", 600)
+			if !errors.Is(foreignErr, ErrNotFound) || !errors.Is(missingErr, ErrNotFound) {
+				t.Fatalf("跨用户与不存在必须同为 ErrNotFound: foreign=%v missing=%v", foreignErr, missingErr)
 			}
 		})
 	}

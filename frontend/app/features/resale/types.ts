@@ -294,6 +294,10 @@ export interface ResaleCandidate {
   parsed: ResaleParsedCandidate;
   /** decision 是最新筛选结论；未筛选时为空串。 */
   decision: ResaleCandidateDecision;
+  /** resaleFloorCents 是使用者人工录入的回收底价，单位为分；0 表示未录入，不等于零元，也不参与任何定价或筛选判定。 */
+  resaleFloorCents: number;
+  /** resaleFloorSource 是回收底价的来源说明（线下询价、经验值等）；空串表示未录入。 */
+  resaleFloorSource: string;
   /** createdAt 是记录创建时间（Unix 秒）。 */
   createdAt: number;
   /** updatedAt 是最近更新时间（Unix 秒）。 */
@@ -390,6 +394,9 @@ export const RESALE_CONFIDENCE_LEVEL_LABELS: Readonly<Record<string, string>> = 
 
 /** RESALE_RAW_TEXT_MAX_CHARS 是候选原文的字符上限，与服务端校验一致，用于在提交前给出可理解的提示。 */
 export const RESALE_RAW_TEXT_MAX_CHARS = 20000;
+
+/** RESALE_FLOOR_SOURCE_MAX_CHARS 是回收底价来源说明的字符上限，与服务端截断长度和 mysql 迁移的 VARCHAR(64) 保持一致。 */
+export const RESALE_FLOOR_SOURCE_MAX_CHARS = 64;
 
 /** ResaleInspectionResult 是验货结论；只有 pass 允许生成与发布上架草稿，不存在「未知即通过」的第三种取值。 */
 export type ResaleInspectionResult = 'pass' | 'fail';

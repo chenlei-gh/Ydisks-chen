@@ -157,6 +157,65 @@ export const formatMarketStats = (stats: ResaleMarketStats): {
 /** formatAskPrice 把候选卖家要价转换为展示文本；"0.00" 表示无法识别，不代表免费。 */
 export const formatAskPrice = (askPrice: string): string => (askPrice.trim() === '' || askPrice.trim() === '0.00' ? '未能识别' : formatYuan(askPrice));
 
+/**
+ * resaleFloorYuanText 把回收底价（分）换算成不带货币符号的元字符串。
+ * 只用整数运算拼字符串，避免除以 100 引入浮点误差（例如 1999 分不能被渲染成 19.990000000000002）。
+ * 0、负值与非整数一律返回空串：库里 0 表示未录入，调用方据此区分「未录入」与「零元」。
+ */
+const resaleFloorYuanText = (floorCents: number): string => {
+  if (!Number.isSafeInteger(floorCents) || floorCents <= 0) return '';
+  // wholeYuan 是底价的整数元部分；安全整数除以 100 后向下取整不会跨过整数边界。
+  const wholeYuan = Math.floor(floorCents / 100);
+  // remainderCents 是不足一元的分部分；补齐两位后与整数元拼成服务端口径的元字符串。
+  const remainderCents = floorCents % 100;
+  return `${wholeYuan}.${String(remainderCents).padStart(2, '0')}`;
+};
+
+/**
+ * formatResaleFloorCents 把人工录入的回收底价（分）转换为展示文本。
+ * 库里 0 表示未录入，因此未录入一律展示「未录入回收底价」，绝不能渲染成 ¥0.00 被读成零元底价。
+ * 底价只做展示，不参与任何定价或筛选判定。
+ */
+export const formatResaleFloorCents = (floorCents: number): string => {
+  // yuanText 是换算后的元字符串；空串表示未录入或数值非法。
+  const yuanText = resaleFloorYuanText(floorCents);
+  return yuanText === '' ? '未录入回收底价' : formatYuan(yuanText);
+};
+
+/**
+ * resaleFloorInputValue 把回收底价（分）转换为录入框初值；未录入时返回空串，绝不预填 0。
+ * 用户必须能一眼看出「没填过」与「填了零元」的区别，因此不能用 formatResaleFloorCents 的展示文本。
+ */
+export const resaleFloorInputValue = (floorCents: number): string => resaleFloorYuanText(floorCents);
+
+/**
+ * parseResaleFloorYuanCents 把用户输入的元字符串解析为回收底价（分），解析失败返回 null。
+ * 口径与服务端金额解析逐条对齐：允许 ¥/￥ 前缀、整数部分必须非空且全为数字、小数最多两位。
+ * 与草稿金额解析的差异是刻意为之：回收底价不允许负号，负值一律按非法输入拦在发起请求之前。
+ * 空串返回 0 表示清空底价；超出安全整数范围的输入返回 null，服务端同样无法接收。
+ */
+export const parseResaleFloorYuanCents = (raw: string): number | null => {
+  // trimmed 是去除首尾空白后的金额文本；空串表示清空底价，按 0 分处理。
+  const trimmed = raw.trim();
+  if (trimmed === '') return 0;
+  // withoutSymbol 是剥掉货币符号后的金额文本；页面允许用户带 ¥ 或 ￥ 输入。
+  const withoutSymbol = trimmed.replace(/^[¥￥]/u, '');
+  // parts 是按小数点切分后的整数部分与小数部分；超过一段说明出现了多个小数点。
+  const parts = withoutSymbol.split('.');
+  if (parts.length > 2) return null;
+  // yuanText 是整数部分文本；必须非空且全为数字，负号与非数字都会在这里被拦下。
+  const yuanText = parts[0].trim();
+  if (!/^\d+$/u.test(yuanText)) return null;
+  // fracText 是小数部分文本；缺省为空串，随后补齐到两位。
+  const fracText = parts.length === 2 ? parts[1].trim() : '';
+  if (fracText.length > 2 || !/^\d*$/u.test(fracText)) return null;
+  // cents 是解析出的回收底价，单位为分；小数部分不足两位时按补零处理。
+  const cents = Number.parseInt(yuanText, 10) * 100 + Number.parseInt(fracText.padEnd(2, '0'), 10);
+  // isSafe 表示解析结果仍在安全整数范围内；超出范围时服务端同样无法接收，必须提前拦住而不是发出必然被拒的请求。
+  const isSafe = Number.isSafeInteger(cents);
+  return isSafe ? cents : null;
+};
+
 /** formatParsedFreeShipping 把候选解析出的包邮结论转换为展示文本；false 可能只是无法识别，必须提示人工核对。 */
 export const formatParsedFreeShipping = (freeShipping: boolean): string => (freeShipping ? '卖家标注包邮' : '未标注包邮（需人工核对）');
 

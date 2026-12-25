@@ -57,7 +57,7 @@
 
 ## 3. 批次划分
 
-七个批次（第一至第五批已完成；第六批与第七批为 2026-12-24 深度校核与社区调研后新增的规划批次），每批一条最终中文提交。批次内不得创建中间提交、切片交付或提前更新状态。
+七个批次（第一至第五批与第七批已完成；第六批为 2026-12-24 深度校核与社区调研后新增的规划批次，状态仍为 `未开始`），每批一条最终中文提交。批次内不得创建中间提交、切片交付或提前更新状态。
 
 **2026-12-25 批次结构修订（先于第七批开工，必须先读）**
 
@@ -66,7 +66,7 @@
 按本节「不得切片交付」的约束，**不能**只交付原第六批的残值区间部分并宣称第六批完成。因此本轮**先正式修订批次结构**，再按新结构交付完整批次：
 
 - **第六批收窄**为「受控单品下架」，状态保持 `未开始`，阻塞项明确为「待真实账号低频实测 `downshelf` 契约」。
-- **新增第七批**「双向残值区间」，零平台请求、零风控，**可立即开工**。
+- **新增第七批**「双向残值区间」，零平台请求、零风控，**可立即开工**（已于 2026-12-25 完成，证据见 §6.8）。
 - 迁移编号按开工顺序分配：第七批用 `00071_resale_candidate_floor.sql`，第六批（未来）用 `00072_resale_item_lifecycle.sql`。**编号按实际开工顺序而非批次序号**，避免为未开工的第六批预留编号造成空洞。
 
 本修订只改本文件的批次划分，**不触碰 `refactoring-master-plan.md`**（六阶段已完成且不再开启新阶段入口，见本文开头声明）。
@@ -774,7 +774,7 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 - 第五节列出的全部第三方线索均为**未验证**，不得写入代码注释或错误信息当作事实。
 - 覆盖率声明必须包含：命令、是否使用 `RUN_BROWSER_INTEGRATION=1`、Go 与前端语句百分比，以及真实账号/外部平台例外。
 
-### 3.7 第七批：双向残值区间（规划，2026-12-25）
+### 3.7 第七批：双向残值区间（规划，2026-12-25；已于 2026-12-25 交付，证据见 §6.8）
 
 定位：给选品池候选补一个**人工录入的回收底价**，与行情中位价**并列展示**，让使用者在决策时同时看到「卖出侧预期」与「最坏情况残值」两个方向。本批**零平台请求、零风控、不依赖任何未验证契约**，是全部七批里唯一可以无条件开工的一批。
 
@@ -1019,7 +1019,7 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 第四批 毛利核算、压货提醒与退货对账 | 已完成 | 第四批：毛利核算、压货提醒与退货对账 | 见 §6.4 |
 | 第五批 断点打通与多方言加固 | 已完成 | 第五批：断点打通与多方言加固 | 见 §6.5 |
 | 第六批 受控单品下架 | 未开始 | — | 见 §3.6.1（设计定稿已完成，**待真实账号低频实测 `downshelf` 契约后**才能开工；原「残值区间」已移入第七批） |
-| 第七批 双向残值区间 | 未开始 | — | 见 §3.7（零平台请求、不依赖任何未验证契约，可立即开工） |
+| 第七批 双向残值区间 | 已完成 | 第七批：候选回收底价与双向残值区间 | 见 §6.8（零平台请求；三方言证据待 push 后 `multidb` job） |
 
 状态只能由「未开始」变为「已完成」，且必须同时写入最终提交与验证证据。不得标记部分完成。
 
@@ -1305,6 +1305,86 @@ needed in a foreign key constraint
 | `git diff --check` | exit=0 |
 
 **诚实声明**：MySQL 修复效果**本机未验证**（无 MySQL 环境），须由 push 后的 `multidb` job 确认 5 个 `/mysql` 子测试转绿。不得因本地全绿而宣称 MySQL 已修复。
+
+### 6.8 第七批验证证据（2026-12-25 实测）
+
+以下命令全部在 macOS arm64、`go1.26.4`、`node v24.24.0`、`npm 11.21.3` 上实际执行并通过。
+
+| 命令 | 结果 |
+| --- | --- |
+| `make check` | 全绿，exit=0：fmt、architecture、api-check、docs-check、migration-check、vet、golangci-lint 0 issues、`go test ./...` 全部 ok、commentlint（Go + 前端）双通过 |
+| `npm --prefix frontend run typecheck` | 通过；`tsc --noEmit` 零报错 |
+| `npm --prefix frontend run comments:check` | 通过；`commentlint: 通过（无缺少中文注释或模板化注释）` |
+| `npm --prefix frontend run api:check` | 通过；exit=0，`generated/schema.ts` 无额外漂移 |
+| `make frontend` | 通过；已重建 `internal/webui/static` 嵌入产物 |
+| `make cover` | 通过；Go 语句总覆盖率 90.4% |
+| `make cover-frontend` | 通过；149 文件 / 1189 测试；语句 93.85%、分支 80.12%、函数 94.24%、行 96.18% |
+| `make smoke` | 通过（`冒烟通过`：真实二进制启动、健康检查、初始化、登录、核心列表、前端首页、优雅退出） |
+| `go run ./tools/migrationcheck` | 通过；`migration-check: 通过` |
+| `go test ./internal/db -run TestMultiDB_ResaleCandidateFloor -count=1 -v` | 通过；**仅 sqlite 子测试运行**（mysql 与 postgres 因未配置 `TEST_MYSQL_URL` / `TEST_POSTGRES_URL` 而未运行） |
+| `go test ./internal/adapter -run TestResaleCandidateRepositoryUpdateResaleFloor -count=1 -v` | 通过（真实 SQLite 经适配器） |
+| `git diff --check` | 无空白错误（工作区与暂存区均 exit=0） |
+
+覆盖率声明：Go 语句 90.4%（`make cover`，**未使用** `RUN_BROWSER_INTEGRATION=1`），前端语句 93.85%（`make cover-frontend`）。真实账号/外部平台例外：**空**——本批零平台请求，回收底价完全由使用者录入，不新增任何 MTOP 出站、循环、定时器或并发 worker，§4.8 的三项约束对本批不适用。
+
+**本批新增/修改生产代码的聚焦覆盖率（`go tool cover -func=cover.out` 实测）**
+
+| 位置 | 函数 | 语句覆盖率 |
+| --- | --- | --- |
+| `internal/db/resale_candidates.go` | `UpdateResaleFloor` | 100.0% |
+| `internal/db/resale_candidates.go` | `Update`（SET 刻意不含两列） | 100.0% |
+| `internal/db/resale_candidates.go` | `Create` / `Get` / `scanResaleCandidate` / `Delete` | 100.0% |
+| `internal/adapter/resale_candidate_repository.go` | `UpdateResaleFloor` | 100.0% |
+| `internal/application/resale/candidates.go` | `UpdateCandidateResaleFloor` | 100.0% |
+| `internal/application/resale/market.go` | `ScreenCandidate`（结论未受底价影响） | 100.0% |
+| `internal/server/resale_candidate_handlers.go` | `updateResaleCandidateResaleFloor` | 86.7% |
+| `internal/server/resale_candidate_dto.go` | `newResaleCandidateResponse` | 100.0% |
+
+前端 `app/features/resale`（语句 / 分支 / 函数 / 行）：`api.ts` 100% / 97.7% / 100% / 100%、`format.ts` 99.37% / 99.26% / 100% / 100%、`hooks.ts` 97% / 77.99% / 100% / 97.12%、`types.ts` 100%。
+
+**§3.7 六回归清单逐项对照**
+
+1. **筛选结论不变（`screening.go` 零改动）**：`git status --porcelain -- internal/application/resale/screening.go` **输出为空**；`TestResaleFloorDoesNotChangeScreening` 断言录入底价后四层留痕、`ExpectedPriceCents`、`MaxBidCents`、`Decision` 逐字段与录入前一致。
+2. **整结构覆盖写回不清空底价（本批最关键回归）**：三层各有一份证据——
+   - db 层直连真实 SQLite：`TestResaleCandidateUpdatePreservesResaleFloor` 传入与库内不一致的底价值调用 `Update`，断言底价原样保留，且同时确认 `Update` 自身该写的字段确实生效（避免测试因 `Update` 完全失效而假通过）；
+   - **经适配器**（§3.7 六.2 明确要求，**实现阶段发现原本缺失**）：`TestResaleCandidateRepositoryUpdateResaleFloor`；
+   - 三方言：`TestMultiDB_ResaleCandidateFloor`。
+3. **录入与清空**：`TestResaleCandidateUpdateResaleFloorRoundTrip`（写入往返 + 清空时两列一起归零）、`TestUpdateCandidateResaleFloorRejectsNegative`（负值 400 且不触碰持久化）、`TestUpdateCandidateResaleFloorClipsSource`（超长按**字符**裁剪到 64，中文不被切成半个字符）、`TestUpdateCandidateResaleFloorClearsSourceWhenFloorZero`（`floorCents==0` 时来源强制归零，库里不留「没有底价却有来源说明」的自相矛盾记录）。
+4. **归属隔离**：`TestResaleCandidateUpdateResaleFloorNotFound`（2 个子用例：候选不存在 / 候选属于他人，一律 `ErrNotFound`，且失败的窄更新不得改写原底价）；适配器层 `crossErr` / `missingErr` 同为 `ErrCandidateNotFound`，两者不区分以免泄漏他人候选是否存在。
+5. **多方言**：`TestMultiDB_ResaleCandidateFloor`（**本轮新增，见下**）覆盖两列读写往返、覆盖写回隔离、64 字符来源说明原样往返与跨用户拒绝；`go run ./tools/migrationcheck` 通过。**mysql / postgres 实测证据须由 push 后的 `multidb` job 提供，本机只有 SQLite。**
+6. **前端五类行为**：`ResaleCandidates.test.tsx` 共 25 测试，新增 8 个覆盖未录入态（显示「未录入回收底价」而非 `¥0.00`）、录入成功收起表单、留空即清空、格式非法拦截且不发起请求、取消丢弃草稿且零请求、保存失败保留草稿、切换候选不串草稿、晚到响应不覆盖更新后列表。
+7. **门禁**：见上表，`make check` / `make cover` / `make cover-frontend` / `make frontend` / `make smoke` / `git diff --check` 全部通过。
+
+**本轮实现阶段发现并补齐的三个缺口（均为实读/实测发现）**
+
+1. **§3.7 六.5 要求的三方言回归原本缺失**：`internal/db/resale_multidb_test.go` 只覆盖到 `00070`，`00071` 的两列没有任何 `TestMultiDB_*` 覆盖。已新增 `TestMultiDB_ResaleCandidateFloor`。MySQL 用 `VARCHAR(64)`、另两方言用 `TEXT`，正是最需要实跑核验的类型分叉点，因此该测试显式断言 64 个中文字符原样往返（MySQL `VARCHAR` 按字符计，不按字节）。
+2. **适配器层 `UpdateResaleFloor` 覆盖率原本为 0.0%**：db 层测试直连表、应用层测试用内存替身，**两者都覆盖不到 `internal/adapter/resale_candidate_repository.go`**，而 §3.7 六.2 明确要求「必须用真实 SQLite（经 adapter）验证」。已新增 `TestResaleCandidateRepositoryUpdateResaleFloor`，覆盖率 0.0% → 100.0%；同时在「未装配仓储」与「关闭数据库」两个既有测试里补了该方法的拒绝 / 原始错误传播断言。
+3. **`resaleCandidateEqual` 原本不比较回收底价两列**：本批新增列若漏比较，`ResaleCandidateRepositoryRoundTrip` 的往返断言会**恒真**而失去价值。已补进比较并在注释写明理由。
+
+**`ResaleCandidates` 分片预算调整（显式记录）**
+
+本批给选品池页新增了回收底价展示单元格、底价来源行与录入表单（两个输入框 + 保存/取消按钮 + 语义说明文案）。生产构建实测：
+
+| 阶段 | 字节 | 预算 |
+| --- | --- | --- |
+| HEAD（`5aba3b04`） | 9364 | 10240（10 KiB） |
+| 本批初版 | 12249 | **超预算 2009** |
+| 抽取 4 处重复按钮类名为两个常量后 | 11909 | **仍超预算 1669** |
+| 最终 | 11909 | 12288（12 KiB） |
+
+`bundleBoundary.test.ts` 的 `ResaleCandidates` 预算由 `10 * 1024` 改为 `12 * 1024`，注释写明原实测值、本批新增内容与新实测值。
+
+这是**真实功能新增导致的预算上调**，不是放宽既有门禁来掩盖回归：`AccountList`（71 KiB）、`CardList`（60 KiB）、`ItemList`（70 KiB）、`Settings`（32 KiB）、`Rules`（81 KiB）五处预算同样是在页面新增功能时按「实测值 + 少量余量」更新的，本处沿用同一口径。上调前已先做零风险瘦身（`RESALE_CARD_ACTION_CLASS` / `RESALE_CARD_PRIMARY_ACTION_CLASS` 两个常量消除 4 处重复类名字符串，省 340 字节）；剩余 1669 字节是无法再压缩的必需 UI。未新增白名单、baseline、忽略路径或 warning-only 旁路。
+
+**冻结项与范围复核**
+
+`git status --porcelain -- internal/browser internal/automation internal/xianyu internal/engine docs/architecture/refactoring-master-plan.md internal/application/resale/screening.go` **输出为空**：七个冻结滑块文件、全部 MTOP 代码、自动化与引擎包、`refactoring-master-plan.md` 与 `screening.go` 在本批次零改动。`cover.out` 与 `frontend/coverage/` 由 `.gitignore` 排除（`*.out` 与 `/frontend/coverage/`），未进入提交。
+
+**诚实声明**
+
+- 本机**无 MySQL / PostgreSQL**（无 Docker / OrbStack），三方言回归**只有 SQLite 实测证据**；`TestMultiDB_ResaleCandidateFloor` 的 `/mysql` 与 `/postgres` 子测试未运行。不得因本地全绿而宣称三方言已实测通过，须由 push 后的 `multidb` job 确认。
+- `make cover-browser`（`RUN_BROWSER_INTEGRATION=1`）本轮**未重跑**：§6.1 记录的既有环境性失败仍在，且本批次 `internal/browser` 零改动。
+- 本批**不提供**任何形式的「自动获取残值」能力：回收底价完全由使用者录入，系统不做估算、推断或跨平台抓取。路线图其他章节不得把本批描述为「系统自动算残值」。
 
 ## 7. 遗留与风险
 

@@ -54,6 +54,7 @@ const emptyResult: ResaleMarketSearchResult = {
 };
 
 // promotedCandidate 是样本转候选成功后服务端返回的候选；解析降级不属于失败，降级原因写在 notes 里。
+// 回收底价两列是契约必填字段；样本转候选不录入底价，因此为 0 分与空来源。
 const promotedCandidate: ResaleCandidate = {
   id: 12, rawText: 'iPad Pro 11 256G',
   parsed: {
@@ -61,7 +62,7 @@ const promotedCandidate: ResaleCandidate = {
     freeShipping: false, askPrice: '199.00', askShipping: '12.00', sourceItemId: 'item-1', sourceUrl: 'https://example.invalid/item/1',
     confidence: {}, notes: [],
   },
-  decision: '', createdAt: 3, updatedAt: 4,
+  decision: '', resaleFloorCents: 0, resaleFloorSource: '', createdAt: 3, updatedAt: 4,
 };
 
 // alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。

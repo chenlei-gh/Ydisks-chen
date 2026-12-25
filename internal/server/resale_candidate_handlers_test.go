@@ -57,6 +57,23 @@ func TestResaleCandidateHandlersContract(t *testing.T) {
 	// candidatePath 是目标候选路径。
 	candidatePath := "/api/v1/resale/candidates/" + itoa(candidate.ID)
 
+	// 录入回收底价：成功返回 200 与写入后读回的完整候选，来源说明必须去除首尾空白。
+	// floored 保存录入回收底价的响应。
+	floored := resaleRequest(t, handler, session, http.MethodPut, candidatePath+"/resale-floor",
+		[]byte(`{"floor_cents":8800,"source":"  转转询价  "}`))
+	// flooredCandidate 保存录入底价后读回的完整候选。
+	var flooredCandidate resaleCandidateResponse
+	// err 保存 Unmarshal 调用的失败原因。
+	if err := json.Unmarshal(floored.Body.Bytes(), &flooredCandidate); err != nil || floored.Code != http.StatusOK {
+		t.Fatalf("录入回收底价 status=%d body=%s", floored.Code, floored.Body.String())
+	}
+	if flooredCandidate.ResaleFloorCents != 8800 || flooredCandidate.ResaleFloorSource != "转转询价" {
+		t.Fatalf("回收底价与来源说明必须落库且来源去除首尾空白: %+v", flooredCandidate)
+	}
+	if flooredCandidate.RawText != candidate.RawText || flooredCandidate.ID != candidate.ID {
+		t.Fatalf("录入底价不得改写原文与主键: %+v", flooredCandidate)
+	}
+
 	// 列表与单条读取。
 	// rec 保存 resaleRequest 的返回结果。
 	if rec := resaleRequest(t, handler, session, http.MethodGet, "/api/v1/resale/candidates", nil); rec.Code != http.StatusOK ||
@@ -106,6 +123,10 @@ func TestResaleCandidateHandlersContract(t *testing.T) {
 	if afterScreen.Decision != "watch" || afterScreen.RawText != candidate.RawText || len(afterScreen.Parsed.Notes) != 1 {
 		t.Fatalf("筛选必须写回结论且保留原文与解析结果: %+v", afterScreen)
 	}
+	// 筛选走的是整结构覆盖写回，回收底价必须不被清空：这是本批次最关键的回归点。
+	if afterScreen.ResaleFloorCents != 8800 || afterScreen.ResaleFloorSource != "转转询价" {
+		t.Fatalf("筛选不得清空回收底价: %+v", afterScreen)
+	}
 
 	// 人工覆盖结论：使用者可以推翻筛选建议，结论取值由应用层校验。
 	// rec 保存 resaleRequest 的返回结果。
@@ -123,6 +144,9 @@ func TestResaleCandidateHandlersContract(t *testing.T) {
 	}
 	if overridden.Decision != "pass" {
 		t.Fatalf("人工结论必须持久化: %+v", overridden)
+	}
+	if overridden.ResaleFloorCents != 8800 || overridden.ResaleFloorSource != "转转询价" {
+		t.Fatalf("人工改结论不得清空回收底价: %+v", overridden)
 	}
 
 	// 校验失败与不存在：非法输入一律在触碰持久化之前被拒绝。
@@ -145,6 +169,22 @@ func TestResaleCandidateHandlersContract(t *testing.T) {
 	if rec := resaleRequest(t, handler, session, http.MethodGet, "/api/v1/resale/candidates/999999", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("不存在的候选 status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	// 回收底价：负值必须 400 且不触碰持久化；不存在的候选必须 404；坏 JSON 必须 400。
+	// rec 保存 resaleRequest 的返回结果。
+	if rec := resaleRequest(t, handler, session, http.MethodPut, candidatePath+"/resale-floor",
+		[]byte(`{"floor_cents":-1,"source":"转转询价"}`)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("负回收底价 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// rec 保存 resaleRequest 的返回结果。
+	if rec := resaleRequest(t, handler, session, http.MethodPut, "/api/v1/resale/candidates/999999/resale-floor",
+		[]byte(`{"floor_cents":100,"source":"转转询价"}`)); rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在的候选录入底价 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// rec 保存 resaleRequest 的返回结果。
+	if rec := resaleRequest(t, handler, session, http.MethodPut, candidatePath+"/resale-floor",
+		[]byte(`{`)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("回收底价坏 JSON status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	// rec 保存 resaleRequest 的返回结果。
 	if rec := resaleRequest(t, handler, session, http.MethodGet, "/api/v1/resale/candidates/abc", nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("非法候选主键 status=%d body=%s", rec.Code, rec.Body.String())
@@ -164,6 +204,23 @@ func TestResaleCandidateHandlersContract(t *testing.T) {
 	}
 	if unchanged.Decision != "pass" {
 		t.Fatalf("非法结论请求不得改写持久化结论: %+v", unchanged)
+	}
+	if unchanged.ResaleFloorCents != 8800 || unchanged.ResaleFloorSource != "转转询价" {
+		t.Fatalf("非法请求不得改写回收底价: %+v", unchanged)
+	}
+
+	// 清空回收底价：floor_cents 为 0 时来源说明一并归零，库里不允许「没有底价却有来源说明」。
+	// cleared 保存清空底价后读回的候选。
+	var cleared resaleCandidateResponse
+	// rec 保存 resaleRequest 的返回结果。
+	rec = resaleRequest(t, handler, session, http.MethodPut, candidatePath+"/resale-floor",
+		[]byte(`{"floor_cents":0,"source":"仍带着来源说明"}`))
+	// err 是读回候选响应体的反序列化结果，用于确认响应可被前端契约解析。
+	if err := json.Unmarshal(rec.Body.Bytes(), &cleared); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("清空回收底价 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if cleared.ResaleFloorCents != 0 || cleared.ResaleFloorSource != "" {
+		t.Fatalf("清空底价时来源说明必须一并归零: %+v", cleared)
 	}
 
 	// 删除后不再存在：重复删除必须返回 404 而不是静默成功。
@@ -200,6 +257,8 @@ func TestResaleCandidateEndpointsRequireAuth(t *testing.T) {
 		{http.MethodPost, "/api/v1/resale/candidates"},
 		{http.MethodGet, "/api/v1/resale/candidates/1"},
 		{http.MethodPut, "/api/v1/resale/candidates/1/decision"},
+		// 回收底价：未登录必须先 401，不得落到 404 泄露「候选是否存在」。
+		{http.MethodPut, "/api/v1/resale/candidates/1/resale-floor"},
 		{http.MethodDelete, "/api/v1/resale/candidates/1"},
 		{http.MethodPost, "/api/v1/resale/candidates/1/screen"},
 		// 候选 → 采购单：未登录必须先 401，不得落到 404 泄露「候选是否存在」。
