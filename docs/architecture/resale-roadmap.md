@@ -1697,9 +1697,9 @@ needed in a foreign key constraint
 
 **诚实声明**
 
-- 本机**无 MySQL / PostgreSQL**（无 Docker / OrbStack / MySQL / psql），本机三方言回归**只有 SQLite 实测证据**。`TestMultiDB_ResaleRepriceEvents` 的 `/mysql` 与 `/postgres` 子测试**本机未运行**；`00073` 的 PostgreSQL `RETURNING` 分支与原生 `BOOLEAN` 绑定**零实测覆盖**。**本节不因本地全绿而宣称三方言已实测通过**，也**未**取得 CI 证据（见下）。
+- 本机**无 MySQL / PostgreSQL**（无 Docker / OrbStack / MySQL / psql），本机三方言回归**只有 SQLite 实测证据**。`TestMultiDB_ResaleRepriceEvents` 的 `/mysql` 与 `/postgres` 子测试**本机未运行**；`00073` 的 PostgreSQL `RETURNING` 分支与原生 `BOOLEAN` 绑定**本机零实测覆盖**。**本节不因本地全绿而宣称三方言本机已实测通过**；三方言证据由 push 后的 CI 提供，见 §6.11。
 - `make cover-frontend` / `make frontend` / `make cover-browser` / `make test-server-race` 本轮**未跑**：本批前端只追加 3 个类型别名（`frontend/shared/api-contract/resale.ts` L78-83）并重新生成 `generated/schema.ts`，无页面、无 Hook、无 service 改动；`internal/browser` 零改动且 §6.1 记录的既有环境性失败仍在。
-- **CI 状态未查**：`gh` 2.108.0 可用但未登录，本批未取得任何 CI run 证据。§6.9 的三方言证据**不覆盖本批**。
+- **CI 证据已取得（2026-12-26 push 后）**：本批已推送，run `51942799761` 五个 job 全部 success，含 `MySQL/PostgreSQL 多数据库回归`。详见 §6.11；§6.9 的三方言证据**不覆盖本批**。
 - **前端无 reprice UI**：`grep -rln "reprice" frontend/app/` **输出为空**。本批只做后端，使用者当前只能通过 API 调用改价与读取审计。
 - **压货调度自动触发未做**：本批只交付人工单件改价（带二次确认）。路线图其他章节**不得**把本批描述为「系统自动降价」。
 - **虚拟类目 / 多规格 / 写频率阈值仍未实测**：虚拟类目改价在平台层被**默认拒绝**（`itemEditIsVirtualCategory`），这是「证据不足即拒绝」的保守设计，**不代表已验证虚拟类目不可改价**；120 秒间隔与日上限 10 次均为**未验证的保守初值**，验证后由维护者单独调整。
@@ -1708,6 +1708,39 @@ needed in a foreign key constraint
 - `itemResellDO` 保守误拒风险仍在：需要第二件不同实物类目的商品实测才能判定是否放宽。
 - `internal/xianyu/mtop/downshelf_live_probe_test.go` 保持**未跟踪、不提交、不删除**（见 §6.7）。
 - `docs/wiki/` 仍无转卖专题页（见 §7 文档缺口），本批未补。
+
+### 6.11 第八批的 CI 实测证据（2026-12-26 push 后）
+
+本节记录**本机无法产生的证据**：本机无 Docker / OrbStack / MySQL / psql，§6.10 的三方言结论只能由 CI 提供。
+
+**证据来源**
+
+| 项 | 值 |
+| --- | --- |
+| run | `51942799761`（`Pull Request 质量门禁`） |
+| head | `5a0490a1`（第八批：受控在售改价） |
+| 触发方式 | push 到 `main`；`changes` job 判定 `internal/db/**` 有改动，multidb job 因此被激活 |
+| 总体结论 | `completed` / **success** |
+
+**五个 job 全部 success（从 GitHub API 实测取到）**
+
+| job | 结论 | 完成时间（UTC） |
+| --- | --- | --- |
+| 判断改动范围 | success | 11:43:29 |
+| MySQL/PostgreSQL 多数据库回归 | success | 11:46:51 |
+| React 前端检查 | success | 11:44:42 |
+| 冒烟测试 | success | 11:44:35 |
+| Go 检查 | success | 11:51:44 |
+
+**multidb job 的 `执行三方言实测回归` 步骤**（`make test-multidb`，即 `REQUIRE_MULTIDB=1 go test ./internal/db -run '^TestMultiDB_' -v -count=1`）为 success。`REQUIRE_MULTIDB=1` 的强制语义已核实（`internal/db/multidb_test.go:61-69`）：`TestMultiDB_TargetMatrix` 在 `TEST_MYSQL_URL` 或 `TEST_POSTGRES_URL` 未配置时 `t.Fatalf` 而非 `t.Skipf`，因此**该步骤 success 意味着 mysql 与 postgres 两个子测试确实都跑了**；容器按 workflow 定义为真实 `mysql:8.4` 与 `postgres:17`（含 `mysqladmin ping` / `pg_isready` 健康检查），不是 SQLite 替身。
+
+**证据等级与边界（不得越级解读）**
+
+- 本节证据是**job 与 step 级 success**（GitHub REST API 免认证可达）。**步骤日志下载需认证，本次返回 403**，因此本节**不声称**具体的 PASS / FAIL / SKIP 行数或 `TestMultiDB_ResaleRepriceEvents` 的子测试名称清单。§6.9 那种逐行 PASS 证据（297 PASS / 0 FAIL / 0 SKIP）**本节没有**，两者不可等同。
+- 能确定的是：`00073_resale_reprice_events.sql` 在真实 MySQL 8.4 与 PostgreSQL 17 上完成了迁移与全部 `TestMultiDB_*` 回归（含 `TestMultiDB_ResaleRepriceEvents`），**无任何失败**。
+- CI **不产覆盖率报告**：§6.10 的 Go 90.5% 数字**未由 CI 独立证实**，仍以本机 `make cover` 为准。
+- CI **不跑** `make cover-browser` / `make cover-frontend` / `make test-server-race`：这些仍只有 §6.10 的本机声明（其中前两项本轮未跑）。
+- 本节不改变任何批次状态。
 
 ## 7. 遗留与风险
 
@@ -1741,7 +1774,7 @@ needed in a foreign key constraint
 | 第八批（2026-12-26）：压货调度自动改价未做 | 本批只交付人工单件改价。压货天数 + 底价保护的**自动降价触发**留待后续批次；理由是 §8.1 永久红线第 3 条「不做高频全站爬取或批量扇出请求」。路线图其他章节**不得**把本批描述为「系统自动降价」。详见 §6.10 |
 | 第八批（2026-12-26）：前端无改价界面 | `grep -rln "reprice" frontend/app/` **输出为空**；本批只做后端 + `frontend/shared/api-contract/resale.ts` 的 3 个类型别名。使用者当前只能通过 API 调用改价与读取审计 |
 | 第八批（2026-12-26）：平台层载荷辅助函数覆盖率偏低 | `internal/xianyu/mtop/item_edit_payload.go`：`itemEditLikeType` 33.3%、`itemEditBoolLike` 50.0%、`itemEditCloneValue` 71.4%；`internal/xianyu/mtop/item_edit.go`：`itemEditSnapshotPriceCents` 70.0%、`itemEditInt64` 75.0%、`editItemPriceOnce` 75.0%。均为真实平台响应形态驱动的分支，本机无对应真实样本，**未补**（补齐需真实账号多种类目/多形态响应证据） |
-| 第八批（2026-12-26）：三方言本机未实测 | 本机无 Docker / OrbStack / MySQL / psql。`TestMultiDB_ResaleRepriceEvents` 的 `/mysql` 与 `/postgres` 子测试**本机未运行**；`00073_resale_reprice_events.sql` 的 PostgreSQL `RETURNING` 分支与原生 `BOOLEAN` 绑定**零实测覆盖**。本批**未**取得 CI 证据（`gh` 未登录）。详见 §6.10 诚实声明 |
+| 第八批（2026-12-26）：三方言本机未实测 | 本机无 Docker / OrbStack / MySQL / psql。`TestMultiDB_ResaleRepriceEvents` 的 `/mysql` 与 `/postgres` 子测试**本机未运行**；`00073_resale_reprice_events.sql` 的 PostgreSQL `RETURNING` 分支与原生 `BOOLEAN` 绑定**本机零实测覆盖**。**已由 push 后的 CI run `51942799761` 收口**（multidb job success；job 级证据，步骤日志需认证故未逐行核实）。详见 §6.10 诚实声明与 §6.11 |
 
 ### 7.1 已收口的历史校核项（2026-12-26 核实代码归档）
 
