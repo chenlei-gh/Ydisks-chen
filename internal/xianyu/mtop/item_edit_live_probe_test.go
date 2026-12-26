@@ -71,6 +71,10 @@ const (
 	// itemEditProbeSourceIDEnv 是可选的 sourceId 覆盖环境变量。
 	// 已知两种实现取值不一致：上游（真机验证过全流程）用 itemId，goofish-cli 用 pcMainPublish；实测时按需覆盖。
 	itemEditProbeSourceIDEnv = "TEST_XIANYU_EDIT_SOURCE_ID"
+	// itemEditProbeFingerprintMaxDepth 是形状指纹的最大递归深度；取值以覆盖两层嵌套对象（如运费与服务承诺）。
+	itemEditProbeFingerprintMaxDepth = 3
+	// itemEditProbeFingerprintMaxItems 是形状指纹对单个数组最多展开的元素数；超出部分只记长度。
+	itemEditProbeFingerprintMaxItems = 3
 )
 
 // itemEditProbeExcludedKeys 是不允许回填到 edit 载荷的 editDetail 字段名。
@@ -533,6 +537,92 @@ func itemEditProbePrintNested(t *testing.T, data map[string]any) {
 	}
 }
 
+// itemEditProbeShapeFingerprint 把快照压成「字段路径→形状」的指纹，用于写前写后逐项比对。
+//
+// 形状只记录 JSON 类型与容器长度（数组元素数、对象字段数），不记录任何字段取值，
+// 因此既能暴露图片被清空、发货信息字段丢失这类静默损毁，也不会泄露商品正文或凭证。
+func itemEditProbeShapeFingerprint(data map[string]any) map[string]string {
+	// shape 保存每个字段路径到形状描述的映射；key 是从根出发的点分路径。
+	shape := map[string]string{}
+	// walk 递归记录一个值的形状；path 是当前节点路径，depth 是剩余递归深度。
+	var walk func(path string, value any, depth int)
+	walk = func(path string, value any, depth int) {
+		// typed 是当前值按 JSON 类型断言后的结果；仅用于分派形状记录方式，不向外透出取值。
+		switch typed := value.(type) {
+		case map[string]any:
+			shape[path] = fmt.Sprintf("object(%d)", len(typed))
+			// childName 是该对象的子字段名。
+			for childName, childValue := range typed {
+				walk(path+"."+childName, childValue, depth-1)
+			}
+		case []any:
+			shape[path] = fmt.Sprintf("array(%d)", len(typed))
+			// index 是数组元素下标；只记录前几个，避免大数组把日志撑爆。
+			for index, childValue := range typed {
+				if index >= itemEditProbeFingerprintMaxItems {
+					break
+				}
+				walk(fmt.Sprintf("%s[%d]", path, index), childValue, depth-1)
+			}
+		default:
+			shape[path] = itemEditProbeKindOf(value)
+		}
+	}
+	// name 是快照顶层字段名。
+	for name, value := range data {
+		walk(name, value, itemEditProbeFingerprintMaxDepth)
+	}
+	return shape
+}
+
+// itemEditProbeDiffShapes 比对两份形状指纹，返回「路径→（写前形状，写后形状）」的差异表。
+//
+// 差异表按路径排序后逐行输出；返回值仅用于日志与断言，不参与任何平台请求。
+func itemEditProbeDiffShapes(before, after map[string]string) []string {
+	// paths 保存两份指纹中出现过的全部路径。
+	paths := make([]string, 0, len(before)+len(after))
+	// seen 用于去重，避免同一路径被记录两次。
+	seen := map[string]bool{}
+	// path 是当前遍历到的路径。
+	for path := range before {
+		if !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	// path 是写后指纹中出现的路径；与写前重合的路径已由 seen 去重。
+	for path := range after {
+		if !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	sort.Strings(paths)
+	// diffs 保存排序后的差异行。
+	diffs := make([]string, 0, len(paths))
+	// path 是当前比对的路径。
+	for _, path := range paths {
+		// beforeShape、hasBefore 分别是写前的形状与存在标记；缺失时用占位符标记。
+		beforeShape, hasBefore := before[path]
+		// afterShape、hasAfter 分别是写后的形状与存在标记；缺失时用占位符标记。
+		afterShape, hasAfter := after[path]
+		if hasBefore && hasAfter && beforeShape == afterShape {
+			continue
+		}
+		diffs = append(diffs, fmt.Sprintf("%s：%s -> %s", path,
+			itemEditProbeShapeLabel(beforeShape, hasBefore), itemEditProbeShapeLabel(afterShape, hasAfter)))
+	}
+	return diffs
+}
+
+// itemEditProbeShapeLabel 把形状与存在标记渲染成可读文本；缺失形状用「缺失」标记。
+func itemEditProbeShapeLabel(shape string, exists bool) string {
+	if !exists {
+		return "缺失"
+	}
+	return shape
+}
+
 // itemEditProbeFetchDetail 读取一次商品编辑详情并输出脱敏结构。
 //
 // 返回值依次为 data 对象、失败原因；失败时调用方必须中止，不得继续写入。
@@ -675,6 +765,8 @@ func TestLiveItemEditWriteProbe(t *testing.T) {
 	if detailErr != nil {
 		t.Fatalf("提交前读取编辑详情失败；不发出任何写请求")
 	}
+	// beforeShape 是写前的形状指纹；写后与它逐项比对，用于暴露静默清空图片或发货信息。
+	beforeShape := itemEditProbeShapeFingerprint(detail)
 	// status 是平台原样返回的商品状态文本。
 	status := mtopString(detail["itemStatus"])
 	// 在售闸门：编辑请求带发布语义，对已下架商品提交会把它重新上架，因此非在售一律拒绝写入。
@@ -776,6 +868,15 @@ func TestLiveItemEditWriteProbe(t *testing.T) {
 	afterStatus := mtopString(after["itemStatus"])
 	t.Logf(">>> 回读核对：itemStatus=%q（期望仍为 %q）", afterStatus, itemEditProbeOnSaleStatus)
 	t.Logf(">>> 回读核对：priceInCent=%q（本次写入目标=%s）", afterPrice, targetPrice)
+	// afterShape 是写后的形状指纹。
+	afterShape := itemEditProbeShapeFingerprint(after)
+	// shapeDiffs 是写前写后的形状差异行；非空即说明全量覆盖改动了商品结构。
+	shapeDiffs := itemEditProbeDiffShapes(beforeShape, afterShape)
+	t.Logf(">>> 形状差异（共 %d 项；图片、属性、发货信息被清空会体现在这里）", len(shapeDiffs))
+	// diffLine 是单条形状差异。
+	for _, diffLine := range shapeDiffs {
+		t.Logf("    %s", diffLine)
+	}
 	t.Logf("=== 写探针完成；请把以上输出整段贴回，不要贴 Cookie/Token ===")
 }
 
@@ -975,5 +1076,100 @@ func TestItemEditProbeBuildPayloadKeepsItemTypeStrFromSnapshot(t *testing.T) {
 	}
 	if fallbackPayload["itemTypeStr"] != "b" {
 		t.Errorf("itemTypeStr 缺失时应补 \"b\"，实际=%v", fallbackPayload["itemTypeStr"])
+	}
+}
+
+// TestItemEditProbeShapeFingerprintRecordsTypesAndLengths 验证形状指纹只记录类型与容器长度，不记录取值。
+func TestItemEditProbeShapeFingerprintRecordsTypesAndLengths(t *testing.T) {
+	// detail 是贴近实测形态的快照。
+	detail := itemEditProbeFixtureDetail()
+	// shape 是该快照的形状指纹。
+	shape := itemEditProbeShapeFingerprint(detail)
+	// cases 是必须成立的形状断言：路径到期望形状。
+	cases := map[string]string{
+		"itemId":                         "string",
+		"itemPriceDTO":                   "object(2)",
+		"itemPriceDTO.priceInCent":       "string",
+		"imageInfoDOList":                "array(1)",
+		"imageInfoDOList[0]":             "object(1)",
+		"imageInfoDOList[0].url":         "string",
+		"userRightsProtocols":            "array(1)",
+		"userRightsProtocols[0].enable":  "string",
+		"itemPostFeeDTO.canFreeShipping": "string",
+	}
+	// path 是断言中的字段路径；want 是该路径的期望形状。
+	for path, want := range cases {
+		// got 是该路径的实际形状；与期望不符即说明指纹规则写错了。
+		if got := shape[path]; got != want {
+			t.Errorf("形状 %s 应为 %q，实际=%q", path, want, got)
+		}
+	}
+	// 不存在的路径不得凭空出现在指纹里。
+	if _, exists := shape["itemSkuList"]; exists {
+		t.Error("快照未返回 itemSkuList，指纹不得包含该路径")
+	}
+}
+
+// TestItemEditProbeShapeFingerprintNeverLeaksValues 验证形状指纹不包含任何字段取值。
+func TestItemEditProbeShapeFingerprintNeverLeaksValues(t *testing.T) {
+	// detail 是贴近实测形态的快照；给它一个人为的敏感取值。
+	detail := itemEditProbeFixtureDetail()
+	detail["itemTextDTO"] = map[string]any{"title": "机密标题不得出现", "desc": "机密描述不得出现"}
+	// shape 是该快照的形状指纹；serialized 是把指纹平铺成单条文本后的结果。
+	shape := itemEditProbeShapeFingerprint(detail)
+	// parts 保存平铺后的「路径=形状」文本。
+	parts := make([]string, 0, len(shape))
+	// path 是指纹中的路径；shapeText 是该路径的形状描述。
+	for path, shapeText := range shape {
+		parts = append(parts, path+"="+shapeText)
+	}
+	sort.Strings(parts)
+	// serialized 是排序后的完整指纹文本。
+	serialized := strings.Join(parts, " ")
+	// secret 是不得出现在指纹里的敏感取值样本；标题正文、价格与图片地址均在禁止之列。
+	for _, secret := range []string{"机密标题不得出现", "机密描述不得出现", "占位标题", "19800", "example.invalid"} {
+		if strings.Contains(serialized, secret) {
+			t.Errorf("形状指纹泄露了字段取值 %q；实际指纹=%s", secret, serialized)
+		}
+	}
+}
+
+// TestItemEditProbeDiffShapesDetectsClearedImages 验证图片被清空、发货字段丢失与类型变化都能被差异表捕获。
+func TestItemEditProbeDiffShapesDetectsClearedImages(t *testing.T) {
+	// before 是写前的快照形状。
+	before := itemEditProbeShapeFingerprint(itemEditProbeFixtureDetail())
+	// afterDetail 是写后的快照：图片被清空、运费节点整个丢失、标题描述标志类型变了。
+	afterDetail := itemEditProbeFixtureDetail()
+	afterDetail["imageInfoDOList"] = []any{}
+	delete(afterDetail, "itemPostFeeDTO")
+	afterDetail["itemTextDTO"] = map[string]any{"titleDescSeparate": false}
+	// after 是写后的快照形状。
+	after := itemEditProbeShapeFingerprint(afterDetail)
+	// diffs 是排序后的差异行。
+	diffs := itemEditProbeDiffShapes(before, after)
+	// joined 是把差异行连成单条文本，便于整体断言。
+	joined := strings.Join(diffs, "\n")
+	// mustContain 是必须出现在差异里的关键线索。
+	for _, clue := range []string{
+		"imageInfoDOList：array(1) -> array(0)",
+		"itemPostFeeDTO：object(3) -> 缺失",
+		"itemPostFeeDTO.canFreeShipping：string -> 缺失",
+		"itemTextDTO.titleDescSeparate：string -> bool",
+	} {
+		if !strings.Contains(joined, clue) {
+			t.Errorf("差异表应包含 %q，实际差异=\n%s", clue, joined)
+		}
+	}
+}
+
+// TestItemEditProbeDiffShapesEmptyForIdentical 验证结构完全一致时差异表为空，不产生噪声。
+func TestItemEditProbeDiffShapesEmptyForIdentical(t *testing.T) {
+	// before 是同一快照的第一次指纹。
+	before := itemEditProbeShapeFingerprint(itemEditProbeFixtureDetail())
+	// after 是同一快照的第二次指纹；两次取自独立对象，结构必须完全一致。
+	after := itemEditProbeShapeFingerprint(itemEditProbeFixtureDetail())
+	// diffs 是排序后的差异行；一致时必须为空。
+	if diffs := itemEditProbeDiffShapes(before, after); len(diffs) != 0 {
+		t.Errorf("结构一致时差异表应为空，实际=%v", diffs)
 	}
 }
