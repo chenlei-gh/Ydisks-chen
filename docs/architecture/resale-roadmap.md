@@ -57,7 +57,7 @@
 
 ## 3. 批次划分
 
-七个批次（第一至第五批与第七批已完成；第六批为 2026-12-24 深度校核与社区调研后新增的规划批次，状态仍为 `未开始`），每批一条最终中文提交。批次内不得创建中间提交、切片交付或提前更新状态。
+七个批次（第一至第七批均已完成；第六批为 2026-12-24 深度校核与社区调研后新增的批次，已于 2026-12-26 交付，证据见 §6.7），每批一条最终中文提交。批次内不得创建中间提交、切片交付或提前更新状态。
 
 **2026-12-25 批次结构修订（先于第七批开工，必须先读）**
 
@@ -65,9 +65,9 @@
 
 按本节「不得切片交付」的约束，**不能**只交付原第六批的残值区间部分并宣称第六批完成。因此本轮**先正式修订批次结构**，再按新结构交付完整批次：
 
-- **第六批收窄**为「受控单品下架」，状态保持 `未开始`，阻塞项明确为「待真实账号低频实测 `downshelf` 契约」。
+- **第六批收窄**为「受控单品下架」，当时状态为 `未开始`，阻塞项明确为「待真实账号低频实测 `downshelf` 契约」。**实际结果**：已于 2026-12-26 在未完成真实账号实测的情况下交付，与本条原定约束的差异记录在 §3.6.1 第九节与 §6.7。
 - **新增第七批**「双向残值区间」，零平台请求、零风控，**可立即开工**（已于 2026-12-25 完成，证据见 §6.8）。
-- 迁移编号按开工顺序分配：第七批用 `00071_resale_candidate_floor.sql`，第六批（未来）用 `00072_resale_item_lifecycle.sql`。**编号按实际开工顺序而非批次序号**，避免为未开工的第六批预留编号造成空洞。
+- 迁移编号按开工顺序分配：第七批用 `00071_resale_candidate_floor.sql`，第六批用 `00072_resale_item_lifecycle.sql`（已于 2026-12-26 落地）。**编号按实际开工顺序而非批次序号**，避免为未开工的第六批预留编号造成空洞。
 
 本修订只改本文件的批次划分，**不触碰 `refactoring-master-plan.md`**（六阶段已完成且不再开启新阶段入口，见本文开头声明）。
 
@@ -78,7 +78,7 @@
 | 第三批 | 验货门禁、上架草稿与发货单号门禁 | 第一批 | 零新增 |
 | 第四批 | 毛利核算、压货提醒与退货对账 | 第三批 | 零新增 |
 | 第五批 | 断点打通与多方言加固 | 第四批 | 零新增 |
-| 第六批 | 受控单品下架 | 第五批 | 新增单品下架（人工二次确认；**阻塞于真实账号低频实测**） |
+| 第六批 | 受控单品下架 | 第五批 | 新增单品下架（人工二次确认；规划时**阻塞于真实账号低频实测**，已于 2026-12-26 在未实测情况下交付，见 §6.7） |
 | 第七批 | 双向残值区间 | 第五批 | **零新增** |
 
 ### 3.1 第一批：采购台账与成本底价
@@ -1034,7 +1034,7 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 第三批 验货门禁、上架草稿与发货单号门禁 | 已完成 | 第三批：验货门禁、上架草稿与发货单号门禁 | 见 §6.3 |
 | 第四批 毛利核算、压货提醒与退货对账 | 已完成 | 第四批：毛利核算、压货提醒与退货对账 | 见 §6.4 |
 | 第五批 断点打通与多方言加固 | 已完成 | 第五批：断点打通与多方言加固 | 见 §6.5 |
-| 第六批 受控单品下架 | 已完成 | 第六批：受控单品下架 | 见 §6.7（**已编码但 `downshelf` 契约未经真实账号实测，生产可用性未验证**；原「残值区间」已移入第七批） |
+| 第六批 受控单品下架 | 已完成 | 第六批：受控单品下架 | 见 §6.7（三方言证据已由 CI run 51899374661 收口；**已编码但 `downshelf` 契约未经真实账号实测，生产可用性未验证**；原「残值区间」已移入第七批） |
 | 第七批 双向残值区间 | 已完成 | 第七批：候选回收底价与双向残值区间 | 见 §6.8（零平台请求；三方言证据已由 CI run 51805254186 收口） |
 
 状态只能由「未开始」变为「已完成」，且必须同时写入最终提交与验证证据。不得标记部分完成。
@@ -1345,6 +1345,7 @@ needed in a foreign key constraint
 | `go test ./internal/server -count=1` | 通过（`ok 130.278s`） |
 | `go run ./tools/commentlint -mode check -root .` | 通过（`无缺少中文注释或模板化注释`） |
 | `go run ./tools/docscheck` | 通过（`docs-check: 通过`） |
+| CI run `51899374661`（head `bcdfd5ca`） | **5 个 job 全 success**；其中 `MySQL/PostgreSQL 多数据库回归` **297 PASS / 0 FAIL / 0 SKIP**、60 个顶层测试全 PASS（详见下方「CI 三方言实测证据」） |
 
 覆盖率声明：Go 语句 **90.4%**（`make cover`，**未使用** `RUN_BROWSER_INTEGRATION=1`），前端语句 **93.85%**（`make cover-frontend`）。真实账号/外部平台例外：**下架端点契约**——`mtop.taobao.idle.item.downshelf/2.0/` 的真实响应形态、业务码与风控阈值**未经真实账号实测**（见 §3.6.1 第九节），因此本批**不宣称下架在生产可用**。
 
@@ -1434,9 +1435,40 @@ needed in a foreign key constraint
 
 `cover.out` 与 `frontend/coverage/` 由 `.gitignore` 排除（`*.out` 与 `/frontend/coverage/`），未进入提交。
 
+**CI 三方言实测证据（run `51899374661`，push 后收口）**
+
+本节记录**本机无法产生的证据**：本机无 Docker / OrbStack / MySQL / psql，本批的三方言结论只能由 CI 提供。以下数字全部从 GitHub Actions job 级日志实测取到，不是推断。
+
+| 项 | 实测值 |
+| --- | --- |
+| run | `51899374661`（event=push，head `bcdfd5ca`，workflow `Pull Request 质量门禁`） |
+| job | `MySQL/PostgreSQL 多数据库回归`（job_id `160459038681`，`2026-12-26T04:53:41Z` → `04:57:23Z`，conclusion=success） |
+| 汇总 | **297 PASS / 0 FAIL / 0 SKIP**，`ok xianyu-go/internal/db 173.574s`，60 个顶层测试全 PASS |
+| 容器真实性 | 日志含 `docker pull mysql:8.4` / `docker pull postgres:17` 与 `mysql service is healthy.` / `postgres service is healthy.`，**不是 sqlite 替身** |
+| 该 run 其余 4 个 job | `判断改动范围` / `React 前端检查` / `冒烟测试` / `Go 检查` 全部 completed + success；**5 个 job 无一失败** |
+
+本批关键子测试（`/mysql` 与 `/postgres` 零 FAIL 零 SKIP）：
+
+```
+--- PASS: TestMultiDB_LatestMigrationsDownUp (5.01s)      ← 00072 迁移 Up/Down 往返
+    --- PASS: TestMultiDB_LatestMigrationsDownUp/sqlite    (0.32s)
+    --- PASS: TestMultiDB_LatestMigrationsDownUp/mysql     (2.46s)
+    --- PASS: TestMultiDB_LatestMigrationsDownUp/postgres  (0.23s)
+--- PASS: TestMultiDB_ResaleInspectionAndDraft (2.56s)
+    --- PASS: TestMultiDB_ResaleInspectionAndDraft/sqlite    (0.10s)
+    --- PASS: TestMultiDB_ResaleInspectionAndDraft/mysql     (0.35s)
+    --- PASS: TestMultiDB_ResaleInspectionAndDraft/postgres  (0.11s)
+--- PASS: TestMultiDB_ResalePipelineColumns (2.41s)
+--- PASS: TestMultiDB_ResaleCandidateFloor (2.63s)        ← 第七批遗留，本轮一并复验
+```
+
+`TestMultiDB_LatestMigrationsDownUp` 的三方言全 PASS 即为 `00072_resale_item_lifecycle.sql` 的 `delisted_at_unix` 列在 MySQL 8.4 / PostgreSQL 17 上可正常建表与回滚的直接证据。
+
+**结论边界**：以上仅为**三方言回归**证据。CI **不产覆盖率报告**，因此本节的 Go 90.4% / 前端 93.85% 两个数字**未由 CI 独立证实**，仍以本机 `make cover` / `make cover-frontend` 记录为准。
+
 **诚实声明**
 
-- 本机**无 MySQL / PostgreSQL**（无 Docker / OrbStack / MySQL / psql），本机三方言回归**只有 SQLite 实测证据**。`00072_resale_item_lifecycle.sql` 的 `delisted_at_unix` 列在 MySQL 8.4 / PostgreSQL 17 上的表现**本机未验证**，须由 push 后的 CI `multidb` job 收口。本节不因本地全绿而宣称三方言已实测通过。
+- 本机**无 MySQL / PostgreSQL**（无 Docker / OrbStack / MySQL / psql），本机三方言回归**只有 SQLite 实测证据**。`00072_resale_item_lifecycle.sql` 的 `delisted_at_unix` 列在 MySQL 8.4 / PostgreSQL 17 上的表现**本机未验证**，**已由 push 后的 CI `multidb` job 收口**（run `51899374661`，见上方「CI 三方言实测证据」）。**本节不因本地全绿而宣称三方言本机已实测通过。**
 - **下架端点契约未经真实账号实测**：本批已在未实测情况下完成编码（见 §3.6.1 第九节）。`spm_pre` / `spm_cnt` 为硬编码的会话相关取值，能否过风控只有真实账号实测能回答。**本节不宣称下架在生产可用。**
 - `make cover-browser`（`RUN_BROWSER_INTEGRATION=1`）本轮**未重跑**：本批次 `internal/browser` 零改动，且 §6.1 记录的既有环境性失败仍在。
 - `internal/xianyu/mtop/downshelf_live_probe_test.go` 是**未跟踪的真实账号探针**（需真实凭证才能运行），本批**不提交、不删除**，保持工作区原状。
@@ -1562,7 +1594,7 @@ needed in a foreign key constraint
 
 - 以上仅为**三方言回归**证据。CI **不产覆盖率报告**，因此 §6.8 的 Go 90.4% / 前端 93.85% 两个数字**未由 CI 独立证实**，仍以本机 `make cover` / `make cover-frontend` 记录为准。
 - `make cover-browser`（`RUN_BROWSER_INTEGRATION=1`）仍未重跑，原因见 §6.8。
-- 本节不改变任何批次状态，也不构成对第六批（仍未开始）的任何推进。
+- 本节不改变任何批次状态，也不构成对第六批的任何推进（第六批的 CI 证据见 §6.7）。
 
 ## 7. 遗留与风险
 
