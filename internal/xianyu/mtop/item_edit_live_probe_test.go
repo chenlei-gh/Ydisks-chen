@@ -24,6 +24,12 @@ import (
 // mtop.idle.pc.idleitem.edit 在售改价的请求字段、响应码与类目限制，为是否立项提供实测依据。
 // 本文件不是生产代码：不接入任何业务链路、不写业务表，结论未经实测前不得宣称可用。
 //
+// 2026-12-26 小号实测已确认的事实（商品 836143955627，懒人沙发，实物类目）：
+//   - editDetail 成功返回 50 个字段；itemStatus="0" 表示在售；itemPriceDTO.priceInCent 单位是分。
+//   - 布尔字段（如 itemTextDTO.titleDescSeparate）以字符串形态返回，写前必须归一为真 bool。
+//   - 另一件虚拟类目商品（1104794589295）返回 FAIL_BIZ_USER_NOT_AUTH::用户非当前宝贝所有者，
+//     属商品归属问题，非风控、未触发验证码。
+//
 // 安全边界（不可放宽）：
 //   - 默认跳过，必须同时设置 TEST_XIANYU_LIVE=1 与账号、商品参数才会发出真实请求。
 //   - 写阶段必须额外提供与 itemEditProbeWriteConfirm 完全一致的确认口令。
@@ -31,6 +37,8 @@ import (
 //   - 只对在售（itemStatus="0"）商品发起写请求：编辑请求带发布语义，对已下架商品提交会把它重新上架
 //     （外部实测 itemStatus 1→0、quantity 0→1），因此非在售一律拒绝写入。
 //   - 多规格商品（itemSkuList 非空）一律拒绝：探针不逐行改 SKU 价格，避免部分改写损坏挂牌。
+//   - 写载荷默认回填快照中的全部字段（排除清单见 itemEditProbeExcludedKeys），因为 edit 是全量覆盖语义，
+//     漏回填的字段可能被平台清空。
 //   - 只输出字段名、类型、布尔值、业务码与白名单内的安全标量；绝不输出 Cookie、Token、sign、t，
 //     也不输出商品标题与描述正文（只输出字符数）。
 
@@ -65,21 +73,24 @@ const (
 	itemEditProbeSourceIDEnv = "TEST_XIANYU_EDIT_SOURCE_ID"
 )
 
-// itemEditProbeScalarKeys、itemEditProbeObjectKeys、itemEditProbeListKeys 是回填到 edit 载荷的
-// editDetail 字段白名单，取自 PC 编辑页提交时的字段集合与上游真机验证过的实现。
-// 不在名单内的运行时字段（redirectUrl、jumpUrl 等）不提交，避免把页面跳转信息当作商品属性回写。
-var (
-	// itemEditProbeScalarKeys 是需要原样回填的标量字段名。
-	itemEditProbeScalarKeys = []string{"attribute_biz_line", "bizcode", "bucketId", "canBargain", "defaultPrice",
-		"errorTipsMsg", "freebies", "itemStatus", "itemTypeStr", "quantity", "scene", "simpleItem",
-		"supportBargainPrice", "topics"}
-	// itemEditProbeObjectKeys 是需要原样回填的对象字段名。
-	itemEditProbeObjectKeys = []string{"asyncSecurityInfo", "baseParams", "itemAddrDTO", "itemCatDTO", "itemGroupDTO",
-		"itemPostFeeDTO", "itemPriceDTO", "itemTextDTO", "itemTopicParams", "yhbItemInfoDTO"}
-	// itemEditProbeListKeys 是需要原样回填的数组字段名。
-	itemEditProbeListKeys = []string{"imageInfoDOList", "itemLabelExtList", "itemProperties", "itemSkuList",
-		"propertyImageList", "userRightsProtocols"}
-)
+// itemEditProbeExcludedKeys 是不允许回填到 edit 载荷的 editDetail 字段名。
+//
+// 2026-12-26 小号实测（商品 836143955627）证实 editDetail 返回 50 个字段，远多于早期调研的白名单（29 个）；
+// 而 edit 是全量覆盖语义，漏回填的字段可能被平台清空（图片、属性、标签、发货信息等）。
+// 因此改为「排除清单」模式：默认回填快照中的全部字段，只排除下列字段，避免平台新增字段时再次遗漏。
+var itemEditProbeExcludedKeys = map[string]string{
+	// redirectUrl 与 jumpUrl 是编辑页的跳转地址，属于运行时页面信息，不是商品属性。
+	"redirectUrl": "编辑页跳转地址，非商品属性",
+	"jumpUrl":     "编辑页跳转地址，非商品属性",
+	// uniqueCode 由探针按提交时刻重新生成，回填快照值会与平台幂等校验冲突。
+	"uniqueCode": "探针每次提交重新生成",
+}
+
+// itemEditProbeKnownUnbackedKeys 是本仓库调研过、但本次小号实测未出现在响应里的字段名。
+// 它们不影响回填（快照里不存在就跳过），仅用于在输出里提示「白名单字段未命中」以便核对平台差异。
+var itemEditProbeKnownUnbackedKeys = []string{"asyncSecurityInfo", "baseParams", "bizcode", "bucketId",
+	"errorTipsMsg", "itemGroupDTO", "itemProperties", "itemSkuList", "propertyImageList", "scene", "topics",
+	"yhbItemInfoDTO"}
 
 // itemEditProbeSafeTopScalars 是允许原样输出的顶层标量字段名：它们是平台状态枚举、计数或场景标识，
 // 不含凭证，也不含商品标题与描述正文。
@@ -285,13 +296,21 @@ func itemEditProbeNormalizeBooleans(payload map[string]any) {
 func itemEditProbeBuildPayload(detail map[string]any, itemID, newPriceCents, sourceID string) (map[string]any, string, error) {
 	// payload 是回填后的载荷；深拷贝避免修改快照原文。
 	payload := map[string]any{}
+	// keys 保存排序后的快照字段名，保证回填顺序与日志输出稳定可复现。
+	keys := make([]string, 0, len(detail))
+	// name 是当前遍历到的快照字段名。
+	for name := range detail {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
 	// key 是当前回填的字段名。
-	for _, key := range append(append(append([]string{}, itemEditProbeScalarKeys...), itemEditProbeObjectKeys...), itemEditProbeListKeys...) {
-		// value、exists 是快照中该字段的原值与存在标记。
-		value, exists := detail[key]
-		if !exists {
+	for _, key := range keys {
+		// reason 是该字段被排除回填的原因；非空表示本字段不得进入写载荷。
+		if reason := itemEditProbeExcludedKeys[key]; reason != "" {
 			continue
 		}
+		// value 是快照中该字段的原值。
+		value := detail[key]
 		// cloned 是深拷贝后的字段值；cloneErr 是拷贝失败原因。
 		cloned, cloneErr := itemEditProbeClone(value)
 		if cloneErr != nil {
@@ -689,6 +708,27 @@ func TestLiveItemEditWriteProbe(t *testing.T) {
 	t.Logf("写探针开始：api=%s v=%s itemID=%s sourceId=%s 目标价（分）=%s（留空环境变量表示同价 no-op）",
 		itemEditProbeEditAPI, itemEditProbeVersion, itemID, sourceID, targetPrice)
 	t.Logf("提交载荷字段名（不含取值）：%s", strings.Join(payloadKeys, ", "))
+	// excludedNames 保存本次被排除回填的字段名；写前必须可见，避免静默丢字段。
+	excludedNames := make([]string, 0, len(itemEditProbeExcludedKeys))
+	// excludedName 是当前遍历到的被排除字段名。
+	for excludedName := range itemEditProbeExcludedKeys {
+		// present 表示快照中确实存在该字段；只有存在时才有必要报告排除。
+		if _, present := detail[excludedName]; present {
+			excludedNames = append(excludedNames, excludedName)
+		}
+	}
+	sort.Strings(excludedNames)
+	t.Logf("快照中已排除回填的字段（%d 个）：%s", len(excludedNames), strings.Join(excludedNames, ", "))
+	// unbackedNames 保存调研过但本次快照未返回的字段名；仅用于核对平台差异，不影响写入。
+	unbackedNames := make([]string, 0, len(itemEditProbeKnownUnbackedKeys))
+	// unbackedName 是当前遍历到的未命中字段名。
+	for _, unbackedName := range itemEditProbeKnownUnbackedKeys {
+		// present 表示快照中存在该字段；不存在时才计入未命中名单。
+		if _, present := detail[unbackedName]; !present {
+			unbackedNames = append(unbackedNames, unbackedName)
+		}
+	}
+	t.Logf("调研过但本次快照未返回的字段（%d 个，不影响写入）：%s", len(unbackedNames), strings.Join(unbackedNames, ", "))
 
 	// referer 是触发写请求的编辑页地址。
 	referer := itemEditProbePublishPagePrefix + url.QueryEscape(itemID)
@@ -737,4 +777,203 @@ func TestLiveItemEditWriteProbe(t *testing.T) {
 	t.Logf(">>> 回读核对：itemStatus=%q（期望仍为 %q）", afterStatus, itemEditProbeOnSaleStatus)
 	t.Logf(">>> 回读核对：priceInCent=%q（本次写入目标=%s）", afterPrice, targetPrice)
 	t.Logf("=== 写探针完成；请把以上输出整段贴回，不要贴 Cookie/Token ===")
+}
+
+// itemEditProbeFixtureDetail 构造一个贴近 2026-12-26 小号实测形态的 editDetail 快照，供确定性测试使用。
+//
+// 快照刻意包含：字符串形态的布尔字段、分/字符串价格、嵌套对象、数组、跳转地址与快照自带 uniqueCode，
+// 以覆盖回填、排除、布尔归一与深拷贝隔离四条路径；不包含任何真实凭证或真实商品正文。
+func itemEditProbeFixtureDetail() map[string]any {
+	return map[string]any{
+		"itemId":      "836143955627",
+		"itemStatus":  "0",
+		"quantity":    "1",
+		"simpleItem":  "true",
+		"itemTypeStr": "b",
+		"canBargain":  "true",
+		"itemPriceDTO": map[string]any{
+			"priceInCent":     "19800",
+			"origPriceInCent": "0",
+		},
+		"itemTextDTO": map[string]any{
+			"titleDescSeparate": "false",
+			"title":             "占位标题",
+			"desc":              "占位描述",
+		},
+		"itemPostFeeDTO": map[string]any{
+			"canFreeShipping": "true",
+			"supportFreight":  "false",
+			"onlyTakeSelf":    "false",
+		},
+		"userRightsProtocols": []any{
+			map[string]any{"enable": "true"},
+		},
+		"imageInfoDOList": []any{map[string]any{"url": "https://example.invalid/a.jpg"}},
+		"itemCatDTO":      map[string]any{"catId": "50025401", "catName": "懒人沙发"},
+		"redirectUrl":     "https://example.invalid/redirect",
+		"jumpUrl":         "https://example.invalid/jump",
+		"uniqueCode":      "1700000000000000",
+	}
+}
+
+// TestItemEditProbeBuildPayloadBackfillsAllExceptExcluded 验证全量回填与排除清单：除跳转地址与快照 uniqueCode 外，
+// 快照中的每个字段都必须进入写载荷，否则全量覆盖语义会静默清空图片、属性与发货信息。
+func TestItemEditProbeBuildPayloadBackfillsAllExceptExcluded(t *testing.T) {
+	// detail 是贴近实测形态的快照。
+	detail := itemEditProbeFixtureDetail()
+	// payload 是同价 no-op 载荷；target 是实际写入的价格文本；buildErr 是失败原因。
+	payload, target, buildErr := itemEditProbeBuildPayload(detail, "836143955627", "", "836143955627")
+	if buildErr != nil {
+		t.Fatalf("构造载荷失败: %v", buildErr)
+	}
+	if target != "19800" {
+		t.Fatalf("no-op 目标价应沿用快照当前价 19800，实际=%q", target)
+	}
+	// name 是快照中的每个字段名。
+	for name := range detail {
+		// reason 是该字段被排除回填的原因。
+		if reason := itemEditProbeExcludedKeys[name]; reason != "" {
+			// uniqueCode 是唯一被排除后由探针重新生成的字段；其余被排除字段不得出现在载荷里。
+			if name == "uniqueCode" {
+				if payload["uniqueCode"] == detail["uniqueCode"] {
+					t.Errorf("uniqueCode 必须重新生成，不得沿用快照原值 %v", detail["uniqueCode"])
+				}
+				continue
+			}
+			// present 表示该被排除字段是否仍出现在载荷中；出现即说明排除清单失效。
+			if _, present := payload[name]; present {
+				t.Errorf("字段 %s 应被排除回填（%s），但出现在载荷中", name, reason)
+			}
+			continue
+		}
+		// present 表示该字段是否已进入载荷；缺失即说明回填遗漏，全量覆盖下会被平台清空。
+		if _, present := payload[name]; !present {
+			t.Errorf("字段 %s 未回填；全量覆盖下可能被平台清空", name)
+		}
+	}
+	if payload["bizcode"] != "pcMainPublish" || payload["publishScene"] != "pcMainPublish" {
+		t.Errorf("bizcode/publishScene 应固定为 pcMainPublish，实际=%v/%v", payload["bizcode"], payload["publishScene"])
+	}
+}
+
+// TestItemEditProbeBuildPayloadNormalizesBooleans 验证字符串布尔被归一为真 bool，避免类型不符被平台拒绝或改变语义。
+func TestItemEditProbeBuildPayloadNormalizesBooleans(t *testing.T) {
+	// detail 是贴近实测形态的快照。
+	detail := itemEditProbeFixtureDetail()
+	// payload 是同价 no-op 载荷；buildErr 是失败原因。
+	payload, _, buildErr := itemEditProbeBuildPayload(detail, "836143955627", "", "836143955627")
+	if buildErr != nil {
+		t.Fatalf("构造载荷失败: %v", buildErr)
+	}
+	// text 是载荷里的标题描述节点；titleDescSeparate 必须是真 bool。
+	text := mapFromAny(payload["itemTextDTO"])
+	// separate 是标题描述分离开关的归一结果；isBool 表示该字段是否已是真 bool 而非字符串。
+	if separate, isBool := text["titleDescSeparate"].(bool); !isBool || separate {
+		t.Errorf("titleDescSeparate 应归一为 bool false，实际=%v（类型 %T）", text["titleDescSeparate"], text["titleDescSeparate"])
+	}
+	// fee 是载荷里的运费节点。
+	fee := mapFromAny(payload["itemPostFeeDTO"])
+	// free 是包邮开关的归一结果；isBool 表示该字段是否已是真 bool 而非字符串。
+	if free, isBool := fee["canFreeShipping"].(bool); !isBool || !free {
+		t.Errorf("canFreeShipping 应归一为 bool true，实际=%v（类型 %T）", fee["canFreeShipping"], fee["canFreeShipping"])
+	}
+	// protocols 是载荷里的服务承诺列表。
+	protocols, _ := payload["userRightsProtocols"].([]any)
+	if len(protocols) != 1 {
+		t.Fatalf("服务承诺列表应保留 1 项，实际=%d", len(protocols))
+	}
+	// firstProtocol 是第一项承诺的字段集合。
+	firstProtocol := mapFromAny(protocols[0])
+	// enabled 是该服务承诺是否启用的归一结果；isBool 表示该字段是否已是真 bool 而非字符串。
+	if enabled, isBool := firstProtocol["enable"].(bool); !isBool || !enabled {
+		t.Errorf("enable 应归一为 bool true，实际=%v（类型 %T）", firstProtocol["enable"], firstProtocol["enable"])
+	}
+}
+
+// TestItemEditProbeBuildPayloadPriceAndIsolation 验证改价写入与深拷贝隔离：改价不得污染快照原文，
+// 且目标价必须是不小于 1 的整数（分）。
+func TestItemEditProbeBuildPayloadPriceAndIsolation(t *testing.T) {
+	// detail 是贴近实测形态的快照。
+	detail := itemEditProbeFixtureDetail()
+	// payload 是改价后的载荷；target 是实际写入的价格文本；buildErr 是失败原因。
+	payload, target, buildErr := itemEditProbeBuildPayload(detail, "836143955627", "15000", "836143955627")
+	if buildErr != nil {
+		t.Fatalf("构造载荷失败: %v", buildErr)
+	}
+	if target != "15000" {
+		t.Fatalf("目标价应为 15000，实际=%q", target)
+	}
+	// price 是载荷里的价格节点；写入值必须保留快照原类型（string）。
+	price := mapFromAny(payload["itemPriceDTO"])
+	if price["priceInCent"] != "15000" {
+		t.Errorf("priceInCent 应写为 \"15000\"（保留 string 类型），实际=%v（类型 %T）", price["priceInCent"], price["priceInCent"])
+	}
+	// snapshotPrice 是快照原文价格；深拷贝必须保证它不被改写。
+	snapshotPrice := mapFromAny(detail["itemPriceDTO"])
+	if snapshotPrice["priceInCent"] != "19800" {
+		t.Errorf("快照原文被污染：priceInCent 应仍为 19800，实际=%v", snapshotPrice["priceInCent"])
+	}
+	// snapshotText 是快照原文标题描述节点；布尔归一也不得回写快照。
+	snapshotText := mapFromAny(detail["itemTextDTO"])
+	if snapshotText["titleDescSeparate"] != "false" {
+		t.Errorf("快照原文被污染：titleDescSeparate 应仍为字符串 \"false\"，实际=%v", snapshotText["titleDescSeparate"])
+	}
+}
+
+// TestItemEditProbeBuildPayloadRejectsUnsafePrice 验证非法目标价在任何写请求之前就被拒绝。
+func TestItemEditProbeBuildPayloadRejectsUnsafePrice(t *testing.T) {
+	// detail 是贴近实测形态的快照。
+	detail := itemEditProbeFixtureDetail()
+	// badPrices 是必须被拒绝的目标价文本（分）：非数字、零、负数、小数。
+	for _, badPrice := range []string{"abc", "0", "-100", "12.5"} {
+		// payload 是本次应为空的结果；buildErr 是拒绝原因。
+		payload, _, buildErr := itemEditProbeBuildPayload(detail, "836143955627", badPrice, "836143955627")
+		if buildErr == nil {
+			t.Errorf("目标价 %q 应被拒绝，实际返回了载荷（字段数 %d）", badPrice, len(payload))
+		}
+	}
+}
+
+// TestItemEditProbeBuildPayloadRejectsMissingPriceNode 验证快照缺少价格节点或价格字段时拒绝构造，不凭空补值。
+func TestItemEditProbeBuildPayloadRejectsMissingPriceNode(t *testing.T) {
+	// withoutNode 是缺少 itemPriceDTO 的快照。
+	withoutNode := itemEditProbeFixtureDetail()
+	delete(withoutNode, "itemPriceDTO")
+	// buildErr 是缺少价格节点时的构造结果；为空即说明探针凭空补值，属于不安全行为。
+	if _, _, buildErr := itemEditProbeBuildPayload(withoutNode, "836143955627", "", "836143955627"); buildErr == nil {
+		t.Error("缺少 itemPriceDTO 时应拒绝构造载荷")
+	}
+	// withoutField 是 itemPriceDTO 缺少 priceInCent 的快照。
+	withoutField := itemEditProbeFixtureDetail()
+	withoutField["itemPriceDTO"] = map[string]any{"origPriceInCent": "0"}
+	// buildErr 是缺少价格字段时的构造结果；为空即说明探针凭空补值，属于不安全行为。
+	if _, _, buildErr := itemEditProbeBuildPayload(withoutField, "836143955627", "", "836143955627"); buildErr == nil {
+		t.Error("itemPriceDTO 缺少 priceInCent 时应拒绝构造载荷")
+	}
+}
+
+// TestItemEditProbeBuildPayloadKeepsItemTypeStrFromSnapshot 验证快照已返回 itemTypeStr 时不覆盖平台取值。
+func TestItemEditProbeBuildPayloadKeepsItemTypeStrFromSnapshot(t *testing.T) {
+	// detail 是贴近实测形态的快照；把 itemTypeStr 改成平台返回的其他取值。
+	detail := itemEditProbeFixtureDetail()
+	detail["itemTypeStr"] = "c"
+	// payload 是同价 no-op 载荷；buildErr 是失败原因。
+	payload, _, buildErr := itemEditProbeBuildPayload(detail, "836143955627", "", "836143955627")
+	if buildErr != nil {
+		t.Fatalf("构造载荷失败: %v", buildErr)
+	}
+	if payload["itemTypeStr"] != "c" {
+		t.Errorf("itemTypeStr 应保留平台返回值 \"c\"，实际=%v", payload["itemTypeStr"])
+	}
+	// missingType 是缺少 itemTypeStr 的快照；此时才按上游实现补 "b"。
+	missingType := itemEditProbeFixtureDetail()
+	delete(missingType, "itemTypeStr")
+	// fallbackPayload 是补值后的载荷；fallbackErr 是失败原因。
+	fallbackPayload, _, fallbackErr := itemEditProbeBuildPayload(missingType, "836143955627", "", "836143955627")
+	if fallbackErr != nil {
+		t.Fatalf("构造载荷失败: %v", fallbackErr)
+	}
+	if fallbackPayload["itemTypeStr"] != "b" {
+		t.Errorf("itemTypeStr 缺失时应补 \"b\"，实际=%v", fallbackPayload["itemTypeStr"])
+	}
 }
