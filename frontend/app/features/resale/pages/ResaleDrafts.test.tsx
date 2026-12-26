@@ -11,8 +11,10 @@ import {
   listResaleAccountOptions,
   listResaleDrafts,
   listResalePurchases,
+  listResaleRepriceEvents,
   publishResaleDraft,
   recommendDraftCategory,
+  repriceResaleDraft,
   updateResaleDraft,
 } from '../api';
 import type {
@@ -22,6 +24,8 @@ import type {
   ResaleDraftLocation,
   ResaleInspection,
   ResalePurchase,
+  ResaleRepriceEvent,
+  ResaleRepriceResult,
 } from '../types';
 import { formatUnixSeconds } from '../format';
 import ResaleDrafts from './ResaleDrafts';
@@ -34,8 +38,10 @@ vi.mock('../api', /* resaleDraftsApiMockFactory 提供上架草稿页面所需�
   listResaleAccountOptions: vi.fn(),
   listResaleDrafts: vi.fn(),
   listResalePurchases: vi.fn(),
+  listResaleRepriceEvents: vi.fn(),
   publishResaleDraft: vi.fn(),
   recommendDraftCategory: vi.fn(),
+  repriceResaleDraft: vi.fn(),
   updateResaleDraft: vi.fn(),
 }));
 
@@ -59,6 +65,10 @@ const publishMock = vi.mocked(publishResaleDraft);
 const delistMock = vi.mocked(delistResaleDraft);
 // recommendMock 是类目推荐平台请求的可控替身；只有用户明确点击才会调用一次。
 const recommendMock = vi.mocked(recommendDraftCategory);
+// repriceMock 是受控改价平台请求的可控替身；一次点击恰好对应一次平台改价请求，失败绝不自动重放。
+const repriceMock = vi.mocked(repriceResaleDraft);
+// repriceEventsMock 是改价审计列表读取的可控替身；该端点只读本地数据，不产生任何平台请求。
+const repriceEventsMock = vi.mocked(listResaleRepriceEvents);
 
 // draftLocation 是草稿与发货地选择器共用的完整发货地；八个字段全部非空以通过发布门禁。
 const draftLocation: ResaleDraftLocation = {
@@ -126,6 +136,38 @@ const uncertainDraft: ResaleDraft = { ...readyDraft, id: 24, title: '结果不�
 // degradedDraft 是写稿降级的可编辑草稿；标题与描述来自确定性模板而不是 AI 写稿，发布前必须人工逐字审核。
 const degradedDraft: ResaleDraft = { ...readyDraft, id: 25, title: '降级文案的 AirPods Pro 2', writeDegradedReason: 'AI 写稿不可用，已按验货事实生成模板文案' };
 
+// secondPublishedDraft 是第二条已上架草稿，用于验证改价面板在两条草稿之间切换时不会同时展开两个面板。
+const secondPublishedDraft: ResaleDraft = { ...publishedDraft, id: 28, purchaseId: 8, title: '另一件已上架的 AirPods Pro 2', publishedItemId: 'item-9002' };
+
+// repriceFailure 构造一次带 HTTP 状态码的改价失败错误；页面按鸭子类型读 status 而不导入具体错误类，因此这里也不绑定实现。
+const repriceFailure = (status: number, message: string): Error => Object.assign(new Error(message), { status });
+
+// repriceResult 是一次成功受控降价的直接结论；改前价与生效价都是平台事实，页面不重算。
+const repriceResult: ResaleRepriceResult = {
+  draftId: 23, beforePrice: '899.00', appliedPrice: '799.00', floorPrice: '700.00', skipped: false,
+  reason: '已向平台发出恰好一次改价请求并取得成功回执',
+};
+
+// skippedRepriceResult 是平台零请求的改价结论；两个价格都不是新平台事实，页面绝不能据此展示价格变动。
+const skippedRepriceResult: ResaleRepriceResult = {
+  draftId: 23, beforePrice: '0.00', appliedPrice: '0.00', floorPrice: '700.00', skipped: true,
+  reason: '距上次平台改价不足最小间隔，未发起平台改价',
+};
+
+// appliedRepriceEvent 是已生效的改价审计行；平台零请求的行与它必须被使用者一眼区分。
+const appliedRepriceEvent: ResaleRepriceEvent = {
+  id: 301, purchaseId: 7, draftId: 23, cookieId: 'cookie-a', itemId: 'item-9001',
+  beforePrice: '899.00', afterPrice: '799.00', floorPrice: '700.00', status: 'applied', platformContacted: true,
+  reason: '已向平台发出恰好一次改价请求并取得成功回执', createdAt: 1700000500,
+};
+
+// skippedRepriceEvent 是被本地闸门拦下的改价审计行；platformContacted 为 false 表示平台零请求，价格没有变动。
+const skippedRepriceEvent: ResaleRepriceEvent = {
+  id: 302, purchaseId: 7, draftId: 23, cookieId: 'cookie-a', itemId: 'item-9001',
+  beforePrice: '0.00', afterPrice: '799.00', floorPrice: '700.00', status: 'skipped', platformContacted: false,
+  reason: '距上次改价不足 120 秒，本次尝试被本地频率闸门拦下', createdAt: 1700000600,
+};
+
 // LibraryImageIDPickerStub 是注入草稿页的多选图片库选择器替身；未打开时不渲染，打开后提供回传固定主键的入口。
 const LibraryImageIDPickerStub: LibraryImageIDPickerComponent = ({ open, onClose, onSelect }) => (
   open ? (
@@ -188,6 +230,8 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     publishMock.mockResolvedValue(publishedDraft);
     delistMock.mockResolvedValue(delistedDraft);
     recommendMock.mockResolvedValue({ catId: 'cat-9', catName: '平板电脑', channelCatId: 'chan-9', tbCatId: 'tb-9' });
+    repriceMock.mockResolvedValue(repriceResult);
+    repriceEventsMock.mockResolvedValue([]);
     alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
     confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(/* confirmStub 禁止页面使用原生确认框，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生确认框'); });
   });
@@ -881,5 +925,388 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     const accountOptions = within(screen.getByRole('dialog')).getAllByRole('option').map(/* option 是下拉中的单个可选项。 */ option => option.textContent);
     expect(accountOptions).toContain('请选择上架账号');
     expect(accountOptions).not.toContain('user-b');
+  });
+
+  test('首屏不读取改价审计且不渲染任何改价面板与审计区块', /* 当前回调验证审计只在用户查看或改价尝试后才有意义，首屏不得多发一次读取。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    expect(repriceEventsMock).not.toHaveBeenCalled();
+    expect(repriceMock).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('目标价（元）')).toBeNull();
+    expect(screen.queryByText('改价审计')).toBeNull();
+    expect(screen.getByRole('button', { name: '查看改价审计' })).toBeTruthy();
+  });
+
+  test('可编辑草稿不提供改价入口而已上架草稿同时提供下架与改价', /* 当前回调验证改价只对平台在售商品开放，草稿阶段的发布价由编辑器承载。 */ async () => {
+    draftsMock.mockResolvedValue([incompleteDraft, publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.getAllByRole('button', { name: '改价' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '下架' })).toHaveLength(1);
+  });
+
+  test('展开改价面板时展示参考发布价与方向说明且不修改草稿', /* 当前回调验证面板只提示方向约束，方向是否成立由服务端按平台当前价核对。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    expect(screen.getByLabelText('改价 已上架的 AirPods Pro 2')).toBeTruthy();
+    expect(screen.getByText('受控改价：草稿发布价 ¥899.00 只作参考，改价不会修改草稿')).toBeTruthy();
+    expect(screen.getByText('目标价必须低于平台当前售价，本批只做降价；页面读不到平台当前价，最终是否成立由服务端核对。')).toBeTruthy();
+    expect((screen.getByLabelText('目标价（元）') as HTMLInputElement).value).toBe('');
+    expect(repriceMock).not.toHaveBeenCalled();
+  });
+
+  test('平台未返回商品标识时改价在面板与平台请求之前被拦', /* 当前回调验证本地就能判定必然被拒的请求不得走到平台。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraftWithoutItemID]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    expect(screen.getByRole('status').textContent).toContain('平台未返回商品标识，无法改价');
+    expect(screen.queryByLabelText('目标价（元）')).toBeNull();
+    expect(repriceMock).not.toHaveBeenCalled();
+  });
+
+  test('目标价留空、格式非法或不大于零时在确认框之前被拦且不发起请求', /* 当前回调验证空串必须单独判非法：金额解析把空串当零分，不能当成合法目标价。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    expect(screen.getByRole('status').textContent).toContain('请填写目标价');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: 'abc' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    expect(screen.getByRole('status').textContent).toContain('目标价格式错误，请填写如 199.00 的金额');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    expect(screen.getByRole('status').textContent).toContain('目标价必须大于零');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '-5' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    expect(screen.getByRole('status').textContent).toContain('目标价必须大于零');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(repriceMock).not.toHaveBeenCalled();
+  });
+
+  test('未二次确认时不发起改价请求且放弃确认后面板保持不变', /* 当前回调验证改价会真实改变线上售价，因此必须得到显式确认。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+
+    // confirmDialog 是改价二次确认框；确认前不得发起任何平台改价请求。
+    const confirmDialog = screen.getByRole('alertdialog');
+    expect(confirmDialog.textContent).toContain('本次会向平台发起恰好一次真实改价请求');
+    expect(confirmDialog.textContent).toContain('结果不确定时不会自动重放，必须人工核对');
+    expect(repriceMock).not.toHaveBeenCalled();
+
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '取消改价' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(repriceMock).not.toHaveBeenCalled();
+    expect((screen.getByLabelText('目标价（元）') as HTMLInputElement).value).toBe('799.00');
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  test('改价成功后关闭面板、展开审计且不刷新草稿列表', /* 当前回调验证改价不改草稿（发布时已锁定），因此刷新草稿列表只会多一次无意义请求。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认改价该商品' }));
+
+    await waitFor(/* repriceAssertion 等待改价请求完成。 */ () => expect(repriceMock).toHaveBeenCalledTimes(1));
+    expect(repriceMock).toHaveBeenCalledWith(23, '799.00', true, expect.anything());
+    await waitFor(/* noticeAssertion 等待成功提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('改价已生效：平台售价由 ¥899.00 降至 ¥799.00'));
+    expect(screen.getByRole('status').textContent).toContain('已向平台发出恰好一次改价请求并取得成功回执');
+    expect(screen.queryByLabelText('目标价（元）')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(/* auditAssertion 等待改价后的审计刷新。 */ () => expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything()));
+    expect(draftsMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('改价审计')).toBeTruthy();
+  });
+
+  test('改价被本地闸门拦下时不得把零请求展示成价格已生效', /* 当前回调验证 skipped 响应里两个价格都不是平台事实，页面不得据此声称已降价。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceMock.mockResolvedValueOnce(skippedRepriceResult);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认改价该商品' }));
+
+    await waitFor(/* repriceAssertion 等待改价请求完成。 */ () => expect(repriceMock).toHaveBeenCalledTimes(1));
+    await waitFor(/* noticeAssertion 等待拦下提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('本次改价被拦下，平台未收到请求，价格未变动'));
+    // 零请求时最危险的是误报已生效：断言成功文案与任何价格变动都不出现。
+    expect(screen.getByRole('status').textContent).not.toContain('改价已生效');
+    expect(screen.getByRole('status').textContent).not.toContain('降至');
+    expect(screen.getByRole('status').textContent).toContain('距上次平台改价不足最小间隔');
+    // 面板保持展开：使用者需要看到目标价与审计，而不是被迫重新点开。
+    expect(screen.getByLabelText('目标价（元）')).toBeTruthy();
+    await waitFor(/* auditAssertion 等待被拦下的尝试同样刷新审计。 */ () => expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything()));
+    expect(draftsMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('改价在飞期间全部改价入口同时禁用且不发出第二个平台请求', /* 当前回调验证连点不会向平台发出两次改价。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    // resolveReprice 控制改价请求的完成时机。
+    let resolveReprice: (value: ResaleRepriceResult) => void = () => undefined;
+    // pendingReprice 是挂起中的改价请求。
+    const pendingReprice = new Promise<ResaleRepriceResult>(/* promiseExecutor 把完成回调交给测试控制，用于制造在飞窗口。 */ resolve => { resolveReprice = resolve; });
+    repriceMock.mockReturnValueOnce(pendingReprice);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认改价该商品' }));
+
+    expect(repriceMock).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole('button', { name: '正在改价…' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '取消改价' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '改价' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await waitFor(/* settleAssertion 等待改价请求落地。 */ async () => {
+      resolveReprice(repriceResult);
+      await pendingReprice;
+    });
+    await waitFor(/* noticeAssertion 等待成功提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('改价已生效'));
+    expect(repriceMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('改价被请求校验拒绝时提示已写入审计且不重放', /* 当前回调验证 400 表示请求本身非法，使用者应去看审计而不是再点一次。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceMock.mockRejectedValueOnce(repriceFailure(400, '目标价格式非法'));
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认改价该商品' }));
+
+    await waitFor(/* noticeAssertion 等待被拒提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('改价请求被拒绝：目标价格式非法。本次尝试已写入改价审计。'));
+    expect(repriceMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByLabelText('目标价（元）')).toBeTruthy();
+    await waitFor(/* auditAssertion 等待改价后的审计刷新。 */ () => expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything()));
+    expect(draftsMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('改价频率受限时提示等待且不重放', /* 当前回调验证 429 表示可稍后再试，但页面绝不自动重放。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceMock.mockRejectedValueOnce(repriceFailure(429, '距上次改价不足 120 秒'));
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认改价该商品' }));
+
+    await waitFor(/* noticeAssertion 等待频率受限提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('改价频率受限：距上次改价不足 120 秒。请等待后再试，本次尝试已写入改价审计。'));
+    expect(repriceMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('改价被闸门拦下或结果不确定时提示禁止自动重放并引导人工核对', /* 当前回调验证 409 是最危险的一档：平台可能已改价，页面必须阻止任何自动重放。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceMock.mockRejectedValueOnce(repriceFailure(409, '改价结果不确定'));
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认改价该商品' }));
+
+    await waitFor(/* noticeAssertion 等待不确定提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('改价被拦下或结果不确定：改价结果不确定。禁止自动重放，请先查看改价审计并人工核对。'));
+    expect(repriceMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('改价审计')).toBeTruthy();
+  });
+
+  test('平台拒绝与无状态码的网络错误都落到最保守的人工核对分支', /* 当前回调验证未映射状态码与非契约错误都不得被当成成功或可重试。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceMock.mockRejectedValueOnce(repriceFailure(502, '平台拒绝了本次改价'));
+    // firstView 保存第一次渲染句柄；平台拒绝分支断言完必须卸载，否则两个实例会同时命中同一个角色查询。
+    const firstView = render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认改价该商品' }));
+    await waitFor(/* noticeAssertion 等待保守提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('改价失败：平台拒绝了本次改价。本次尝试已写入改价审计，禁止自动重放，请人工核对平台当前售价。'));
+    firstView.unmount();
+
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceMock.mockRejectedValueOnce(new Error('网络中断'));
+    render(<ResaleDrafts />);
+    await waitFor(/* secondDraftsAssertion 等待第二次首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认改价该商品' }));
+    await waitFor(/* secondNoticeAssertion 等待无状态码错误的保守提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('改价失败：网络中断。本次尝试已写入改价审计，禁止自动重放，请人工核对平台当前售价。'));
+    expect(repriceMock).toHaveBeenCalledTimes(2);
+  });
+
+  test('在两条已上架草稿之间切换改价面板时只保留一个面板并重置目标价', /* 当前回调验证切换目标不会串草稿，也不会把上一条的目标价带到下一条。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft, secondPublishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '改价' })[0]);
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    expect(screen.getByLabelText('改价 已上架的 AirPods Pro 2')).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole('button', { name: '改价' })[1]);
+    expect(screen.queryByLabelText('改价 已上架的 AirPods Pro 2')).toBeNull();
+    expect(screen.getByLabelText('改价 另一件已上架的 AirPods Pro 2')).toBeTruthy();
+    expect((screen.getByLabelText('目标价（元）') as HTMLInputElement).value).toBe('');
+    expect(repriceMock).not.toHaveBeenCalled();
+  });
+
+  test('取消改价面板丢弃目标价且不发起任何请求', /* 当前回调验证取消不改变服务端事实，也不留下可被误提交的残留输入。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '取消改价' }));
+
+    expect(screen.queryByLabelText('目标价（元）')).toBeNull();
+    expect(repriceMock).not.toHaveBeenCalled();
+    expect(repriceEventsMock).not.toHaveBeenCalled();
+  });
+
+  test('展开改价审计才读取一次并区分已生效与平台零请求的尝试', /* 当前回调验证审计是只读事实记录，且使用者必须能一眼区分价格是否真的变动。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceEventsMock.mockResolvedValue([appliedRepriceEvent, skippedRepriceEvent]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+    expect(repriceEventsMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '查看改价审计' }));
+    await waitFor(/* auditAssertion 等待审计读取完成。 */ () => expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything()));
+
+    // auditItems 是审计列表中的两条尝试，按服务端返回的时间倒序排列。
+    const auditItems = within(screen.getByRole('list')).getAllByRole('listitem');
+    expect(auditItems).toHaveLength(2);
+    expect(auditItems[0].textContent).toContain('已生效');
+    expect(auditItems[0].textContent).toContain('已向平台发出改价请求');
+    expect(auditItems[0].textContent).toContain(formatUnixSeconds(1700000500));
+    expect(auditItems[0].textContent).toContain('采购单 #7 · 草稿 #23 · 账号 cookie-a · 商品 item-9001');
+    expect(auditItems[0].textContent).toContain('改前 ¥899.00 → 目标 ¥799.00 · 冻结底价 ¥700.00');
+    expect(auditItems[1].textContent).toContain('本地闸门拦下');
+    expect(auditItems[1].textContent).toContain('平台零请求');
+    expect(auditItems[1].textContent).toContain('距上次改价不足 120 秒，本次尝试被本地频率闸门拦下');
+    expect(screen.getByRole('button', { name: '收起改价审计' })).toBeTruthy();
+  });
+
+  test('改价审计读取失败时渲染页内段落而不是第二个错误横幅', /* 当前回调验证审计失败不得污染草稿列表的错误状态，否则页面会出现两个无法区分的失败来源。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceEventsMock.mockRejectedValueOnce(new Error('审计读取失败')).mockResolvedValue([]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '查看改价审计' }));
+    await waitFor(/* errorAssertion 等待审计读取失败段落出现。 */ () => expect(screen.getByText('改价审计读取失败：审计读取失败')).toBeTruthy());
+    expect(screen.queryAllByRole('alert')).toHaveLength(0);
+    expect(screen.queryByRole('status')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '收起改价审计' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看改价审计' }));
+    await waitFor(/* retryAssertion 等待重新读取清空旧错误。 */ () => expect(screen.getByText('还没有改价尝试。')).toBeTruthy());
+    expect(screen.queryByText('改价审计读取失败：审计读取失败')).toBeNull();
+  });
+
+  test('跳转定位到已上架草稿时自动展开改价面板并释放跳转目标', /* 当前回调验证压货提醒的跳转只定位本地已加载的草稿，不发起任何门禁、类目推荐或审计请求。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    // handled 记录页面是否已释放跳转目标；未释放会让目标粘住并在后续列表刷新时反复触发。
+    const handled = vi.fn();
+    render(<ResaleDrafts focusPurchaseId={7} onRepriceTargetHandled={handled} />);
+    await waitFor(/* panelAssertion 等待改价面板自动展开。 */ () => expect(screen.getByLabelText('改价 已上架的 AirPods Pro 2')).toBeTruthy());
+
+    expect((screen.getByLabelText('目标价（元）') as HTMLInputElement).value).toBe('');
+    expect(handled).toHaveBeenCalledTimes(1);
+    expect(gateMock).not.toHaveBeenCalled();
+    expect(recommendMock).not.toHaveBeenCalled();
+    expect(repriceEventsMock).not.toHaveBeenCalled();
+    expect(repriceMock).not.toHaveBeenCalled();
+  });
+
+  test('跳转目标没有草稿时提示先生成并发布且仍然释放跳转目标', /* 当前回调验证无论是否定位成功都必须释放目标，否则跳转状态会永久粘住。 */ async () => {
+    draftsMock.mockResolvedValue([]);
+    // handled 记录页面是否已释放跳转目标。
+    const handled = vi.fn();
+    render(<ResaleDrafts focusPurchaseId={7} onRepriceTargetHandled={handled} />);
+    await waitFor(/* noticeAssertion 等待无草稿提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('采购单 #7 还没有上架草稿，无法直接改价；请先生成并发布草稿。'));
+
+    expect(handled).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('目标价（元）')).toBeNull();
+  });
+
+  test('跳转目标的草稿尚未上架时提示先发布且仍然释放跳转目标', /* 当前回调验证未上架的草稿没有平台在售商品，改价必然无从发起。 */ async () => {
+    draftsMock.mockResolvedValue([readyDraft]);
+    // handled 记录页面是否已释放跳转目标。
+    const handled = vi.fn();
+    render(<ResaleDrafts focusPurchaseId={7} onRepriceTargetHandled={handled} />);
+    await waitFor(/* noticeAssertion 等待未上架提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('采购单 #7 的草稿不是已上架状态，无法改价；请先发布上架。'));
+
+    expect(handled).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('目标价（元）')).toBeNull();
+  });
+
+  test('跳转目标的草稿缺平台商品标识时提示人工核对且仍然释放跳转目标', /* 当前回调验证本地就能判定必然被拒的改价不得走到平台。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraftWithoutItemID]);
+    // handled 记录页面是否已释放跳转目标。
+    const handled = vi.fn();
+    render(<ResaleDrafts focusPurchaseId={7} onRepriceTargetHandled={handled} />);
+    await waitFor(/* noticeAssertion 等待缺商品标识提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('平台未返回商品标识，无法改价；请人工到平台核对该商品是否在售'));
+
+    expect(handled).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('目标价（元）')).toBeNull();
+  });
+
+  test('跳转目标被释放后对同一采购单的新跳转会重新定位', /* 当前回调验证已处理记录随目标释放而清空，否则第二次跳转会静默失效。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    // handled 记录页面是否已释放跳转目标。
+    const handled = vi.fn();
+    // view 保存渲染句柄；同一实例要连续三次重渲染，因此不能各自重新 render。
+    const view = render(<ResaleDrafts focusPurchaseId={7} onRepriceTargetHandled={handled} />);
+    await waitFor(/* firstPanelAssertion 等待首次定位展开面板。 */ () => expect(screen.getByLabelText('改价 已上架的 AirPods Pro 2')).toBeTruthy());
+    expect(handled).toHaveBeenCalledTimes(1);
+
+    view.rerender(<ResaleDrafts onRepriceTargetHandled={handled} />);
+    fireEvent.click(screen.getByRole('button', { name: '取消改价' }));
+    expect(screen.queryByLabelText('目标价（元）')).toBeNull();
+
+    view.rerender(<ResaleDrafts focusPurchaseId={7} onRepriceTargetHandled={handled} />);
+    await waitFor(/* secondPanelAssertion 等待第二次定位重新展开面板。 */ () => expect(screen.getByLabelText('改价 已上架的 AirPods Pro 2')).toBeTruthy());
+    expect(handled).toHaveBeenCalledTimes(2);
+    expect(gateMock).not.toHaveBeenCalled();
+    expect(repriceEventsMock).not.toHaveBeenCalled();
   });
 });

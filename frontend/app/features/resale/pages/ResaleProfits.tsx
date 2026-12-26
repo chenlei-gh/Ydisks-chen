@@ -16,6 +16,7 @@ import type {
   ResaleProfitMonthRow,
   ResaleProfitPurchaseRow,
   ResaleProfitTotals,
+  ResaleProfitsProps,
 } from '../types';
 
 /**
@@ -88,12 +89,16 @@ const MonthRowCard: React.FC<{
 
 /**
  * PressureCard 展示一条压货提醒与降价建议。
- * 页面只呈现建议，不提供任何改价入口：改价必须由使用者在商品或草稿页面显式操作，避免系统绕过人工判断直接动线上价格。
+ * 页面本身永远只读：不发起任何平台请求，也不提供在本页直接改价的输入控件。
+ * 只有当应用壳注入了跳转回调时才渲染跳转入口；真正的改价必须由上架草稿页在二次确认后执行，
+ * 这样系统永远不会在没有人工拍板的情况下直接动线上价格。
  */
 const PressureCard: React.FC<{
   /** pressure 是当前展示的压货提醒。 */
   pressure: ResalePressure;
-}> = ({ pressure }) => (
+  /** onOpenReprice 是应用壳注入的跳转回调；缺省时本卡片不渲染任何跳转入口。 */
+  onOpenReprice?: (purchaseId: number) => void;
+}> = ({ pressure, onOpenReprice }) => (
   <article className="rounded-3xl border border-amber-200 bg-white p-5 shadow-sm">
     <div className="flex items-start justify-between gap-4">
       <div className="min-w-0">
@@ -110,15 +115,19 @@ const PressureCard: React.FC<{
       <div><dt className="text-slate-500">阈值</dt><dd className="mt-0.5 font-bold text-slate-700">{pressure.advice.thresholdDays} 天</dd></div>
     </dl>
     <p className="mt-3 text-xs leading-5 text-slate-600">{formatPressureAdviceText(pressure.advice)}</p>
-    <p className="mt-2 text-xs font-bold text-amber-700">建议仅供参考，本页不提供改价入口；改价需由你在商品或上架草稿页面显式操作。</p>
+    <p className="mt-2 text-xs font-bold text-amber-700">建议仅供参考，本页不会自动改价；改价需由你在上架草稿页显式确认后执行。</p>
+    {onOpenReprice && (
+      <button type="button" onClick={/* callback 把本条压货的采购单主键交给应用壳，由应用壳跳转到上架草稿页定位对应草稿。 */ () => onOpenReprice(pressure.purchaseId)} className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700"><TrendingDown className="h-3.5 w-3.5" />去草稿页处理</button>
+    )}
   </article>
 );
 
 /**
  * 毛利看板与压货提醒页面。
- * 两个读取都只读本地转卖台账与本地订单表，不发起任何平台请求；压货提醒只提示，不触发改价。
+ * 两个读取都只读本地转卖台账与本地订单表，不发起任何平台请求；压货提醒只提示建议价，从不在本页触发改价。
+ * 应用壳注入 onOpenReprice 时每条压货卡片多一个跳转入口，但改价本身仍在上架草稿页由使用者二次确认后执行。
  */
-const ResaleProfits: React.FC = () => {
+const ResaleProfits: React.FC<ResaleProfitsProps> = ({ onOpenReprice }) => {
   // profitsState 是毛利看板、压货提醒与竞态保护；首屏并行读取两者。
   const { summary, pressures, loading, error, loadProfits, loadPressures } = useResaleProfits();
 
@@ -181,9 +190,9 @@ const ResaleProfits: React.FC = () => {
 
       <section className="space-y-4" aria-labelledby="resale-pressure-title">
         <h2 id="resale-pressure-title" className="flex items-center gap-2 font-black text-slate-900"><TrendingDown className="h-5 w-5 text-amber-600" />压货提醒</h2>
-        <p className="text-xs text-slate-500">压货阈值为 0 时提醒关闭；提醒只提示建议价，不改任何线上价格。</p>
+        <p className="text-xs text-slate-500">压货阈值为 0 时提醒关闭；提醒只提示建议价，从不自动修改线上价格。</p>
         <div className="grid gap-4">
-          {pressures.map(/* pressure 是压货提醒列表中的单条记录。 */ pressure => <PressureCard key={pressure.purchaseId} pressure={pressure} />)}
+          {pressures.map(/* pressure 是压货提醒列表中的单条记录。 */ pressure => <PressureCard key={pressure.purchaseId} pressure={pressure} onOpenReprice={onOpenReprice} />)}
           {!loading && pressures.length === 0 && (
             <div className="flex items-center gap-2 rounded-3xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500">
               <TriangleAlert className="h-4 w-4 text-slate-400" />压货阈值为 0 或没有超阈值采购单。

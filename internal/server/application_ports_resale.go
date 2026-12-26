@@ -29,10 +29,15 @@ type ResaleCandidatePort interface {
 	UpdateCandidateResaleFloor(context.Context, int64, int64, int64, string) (resaleapp.Candidate, error)
 }
 
-// ResaleScreeningPort 定义单条候选的四层筛选能力。
-// 只暴露单条筛选：批量结果会被按日均毛利重排且不含候选主键，传输层无法把结论对应回具体候选。
+// ResaleScreeningPort 定义候选的四层筛选能力，含单条与带主键的批量两种形态。
+// 批量结论按日均毛利重排后仍带候选主键，因此传输层能把每条结论对应回具体候选。
+// 两个方法全程本地计算，不发起任何平台请求。
 type ResaleScreeningPort interface {
+	// ScreenCandidate 对单条候选执行四层筛选并把结论写回候选。
 	ScreenCandidate(context.Context, int64, int64) (resaleapp.ScreeningResult, error)
+	// ScreenBatchEntries 对一批候选逐条筛选并返回带候选主键的结论，按日均毛利重排；
+	// 任一候选不存在时立即返回错误，调用方不得静默跳过。
+	ScreenBatchEntries(context.Context, int64, []int64) ([]resaleapp.ScreeningEntry, error)
 }
 
 // ResaleInspectionPort 定义实物验货记录的录入与读取能力。

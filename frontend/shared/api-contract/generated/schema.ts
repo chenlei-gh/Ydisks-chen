@@ -1566,6 +1566,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/candidates/screen-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 批量执行四层筛选并返回按日均毛利重排的带主键结论
+         * @description 全程零平台请求。结论已写回候选；响应按日均毛利降序重排，每条结论都带 candidate_id，因此重排后仍能对应回具体候选。超过单批硬上限返回 400 且不触碰任何候选；任一候选不存在或不属于当前用户立即返回 404，中断前已完成的筛选保持已写回状态。
+         */
+        post: operations["postApiV1ResaleCandidatesScreenBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/resale/candidates/{candidate_id}/screen": {
         parameters: {
             query?: never;
@@ -4944,6 +4964,18 @@ export interface components {
             pressure_days: number;
             /** @description 可直接展示的中文警示；无警示时为空数组 */
             warnings: string[];
+        };
+        ResaleCandidateScreenBatchRequest: {
+            /** @description 待筛选的候选主键列表；省略或空数组表示不筛选任何候选，合法且返回空数组。超过单批硬上限返回 400 */
+            candidate_ids?: number[];
+        };
+        ResaleCandidateScreeningEntry: {
+            /**
+             * Format: int64
+             * @description 该结论所属的候选主键；批量结果已按日均毛利重排，主键是把结论对应回具体候选的唯一依据
+             */
+            candidate_id: number;
+            result: components["schemas"]["ResaleScreeningResult"];
         };
         ResaleInspection: {
             /**
@@ -13559,6 +13591,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResaleCandidate"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleCandidatesScreenBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleCandidateScreenBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功，按日均毛利重排；无候选时返回空数组 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleCandidateScreeningEntry"][];
                 };
             };
             /** @description 统一错误响应 */

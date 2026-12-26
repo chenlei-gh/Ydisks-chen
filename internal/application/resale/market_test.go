@@ -1398,3 +1398,200 @@ func TestScreenCandidateWiresPressureAndProfitRulesFromCostSettings(t *testing.T
 		})
 	}
 }
+
+// parsedForScreeningCategory 返回一份只改类目的解析结果：品牌、型号与要价保持不变，
+// 因此行情关键词不变（仍命中同一份已落库统计），只有按类目读取的流动性参照会跟着变。
+// category 是待写入的类目文本；返回值是新的解析结果副本，不修改 parsedForScreening 的返回内容。
+func parsedForScreeningCategory(category string) ParsedCandidate {
+	// parsed 是 parsedForScreening 的返回值副本；Go 的结构体赋值是值拷贝，改它不会影响其它调用方。
+	parsed := parsedForScreening()
+	parsed.Category = category
+	return parsed
+}
+
+// screeningFixtureWithLiquidity 构造筛选服务夹具并预置行情与按类目的流动性参照。
+// 行情只预置一个关键词：所有候选的品牌型号相同，因此都会命中同一份已落库统计，预期售价一致；
+// 流动性按类目分别预置不同成交天数中位数，日均毛利才会不同，排序才有可断言的差异。
+// t 是测试句柄；userID 是候选归属用户；daysByCategory 是类目到成交天数中位数的映射；返回值是已预置完成的筛选服务夹具。
+func screeningFixtureWithLiquidity(t *testing.T, userID int64, daysByCategory map[string]int) screeningFixture {
+	t.Helper()
+	// f 是筛选服务夹具；成本参数为空等价于用户从未保存过。
+	f := newScreeningFixture(t, nil)
+	f.samples.keywordStats[marketStoreKey(userID, "索尼 WH-1000XM4")] = marketStatsSample()
+	// category、days 分别是当前预置流动性的类目与该类目的成交天数中位数。
+	for category, days := range daysByCategory {
+		f.liquidity.stats[liquidityStatsKey(userID, category)] = LiquidityStats{SoldCount: 5, MedianDaysToSell: days}
+	}
+	return f
+}
+
+// TestRankEntriesStableOrdering 验证带主键条目按日均毛利降序重排、不可比较条目置尾并保持原相对顺序，且不修改入参。
+func TestRankEntriesStableOrdering(t *testing.T) {
+	// input 是待排序的条目；日均毛利依次为负值、不可比较、可比较高值、可比较低值。
+	input := []ScreeningEntry{
+		{CandidateID: 1, Result: ScreeningResult{ProfitPerDayCents: -100}},
+		{CandidateID: 2, Result: ScreeningResult{ProfitPerDayCents: 0}},
+		{CandidateID: 3, Result: ScreeningResult{ProfitPerDayCents: 300}},
+		{CandidateID: 4, Result: ScreeningResult{ProfitPerDayCents: 200}},
+	}
+	// snapshot 是入参的副本快照，用于事后核对纯函数没有改写调用方数据。
+	snapshot := make([]ScreeningEntry, len(input))
+	copy(snapshot, input)
+	// ranked 是排序后的返回值。
+	ranked := RankEntries(input)
+	// wantIDs 是按日均毛利降序、不可比较条目置尾后的期望主键顺序。
+	wantIDs := []int64{3, 4, 1, 2}
+	// index 是当前核对的下标。
+	for index := range ranked {
+		if ranked[index].CandidateID != wantIDs[index] {
+			t.Fatalf("RankEntries 排序口径异常: got=%+v want=%v", ranked, wantIDs)
+		}
+	}
+	// index 是当前核对入参是否被改写的下标；ScreeningResult 含切片不可整体比较，因此只核对主键与日均毛利。
+	for index := range input {
+		if input[index].CandidateID != snapshot[index].CandidateID ||
+			input[index].Result.ProfitPerDayCents != snapshot[index].Result.ProfitPerDayCents {
+			t.Fatalf("RankEntries 不得改写入参: index=%d got=%+v want=%+v", index, input[index], snapshot[index])
+		}
+	}
+}
+
+// TestRankEntriesNilReturnsEmptySlice 验证 nil 输入返回非 nil 的空切片，保证传输层序列化出空数组而不是 null。
+func TestRankEntriesNilReturnsEmptySlice(t *testing.T) {
+	// ranked 是 nil 输入的排序返回值。
+	ranked := RankEntries(nil)
+	if ranked == nil || len(ranked) != 0 {
+		t.Fatalf("nil 输入必须返回非 nil 空切片: %+v", ranked)
+	}
+}
+
+// TestScreenBatchEntriesRanksWithCandidateIDs 验证批量条目按日均毛利重排后主键仍随结论一起移动。
+func TestScreenBatchEntriesRanksWithCandidateIDs(t *testing.T) {
+	// f 是已预置行情与三类流动性参照的筛选服务夹具；成交天数中位数越短，日均毛利越高。
+	f := screeningFixtureWithLiquidity(t, 1, map[string]int{"数码": 5, "家电": 10, "图书": 30})
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// 下面四个主键分属不同流动性档位的类目；重排后它们的名次变化就是「日均毛利降序」的证据。
+	// digitalID 是数码类目候选主键；该类目成交天数中位数最短（5 天），日均毛利必须排在首位。
+	digitalID := seedScreeningCandidate(t, f.candidates, 1, "数码候选", parsedForScreeningCategory("数码"))
+	// applianceID 是家电类目候选主键；该类目成交天数中位数为 10 天，日均毛利应居中。
+	applianceID := seedScreeningCandidate(t, f.candidates, 1, "家电候选", parsedForScreeningCategory("家电"))
+	// bookID 是图书类目候选主键；该类目成交天数中位数为 30 天，日均毛利最低但仍可比较。
+	bookID := seedScreeningCandidate(t, f.candidates, 1, "图书候选", parsedForScreeningCategory("图书"))
+	// unknownID 是未知类目候选主键；该类目未预置流动性参照，日均毛利必为 0，用于验证不可比较条目置尾。
+	unknownID := seedScreeningCandidate(t, f.candidates, 1, "未知类目候选", parsedForScreeningCategory("未知类目"))
+
+	// entries、err 保存入参顺序为图书、未知、家电、数码时的批量筛选结果与失败原因。
+	entries, err := f.service.ScreenBatchEntries(ctx, 1, []int64{bookID, unknownID, applianceID, digitalID})
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("批量筛选失败: len=%d err=%v", len(entries), err)
+	}
+	// wantIDs 是期望的主键顺序：日均毛利高者在前，不可比较的未知类目置尾。
+	wantIDs := []int64{digitalID, applianceID, bookID, unknownID}
+	// index 是当前核对的下标。
+	for index := range entries {
+		if entries[index].CandidateID != wantIDs[index] {
+			t.Fatalf("重排后主键必须随结论移动: got=%+v want=%v", entries, wantIDs)
+		}
+	}
+	// 三条可比较条目的日均毛利必须真的被算出来：预期售价 20000 分减要价 5000 分得毛利 15000 分，再除以各自成交天数。
+	if entries[0].Result.ProfitPerDayCents != 3000 || entries[1].Result.ProfitPerDayCents != 1500 || entries[2].Result.ProfitPerDayCents != 500 {
+		t.Fatalf("日均毛利必须按类目流动性算出: %+v", entries)
+	}
+	if entries[3].Result.ProfitPerDayCents != 0 {
+		t.Fatalf("无同类历史成交的条目日均毛利必须为 0: %+v", entries[3])
+	}
+}
+
+// TestScreenBatchEntriesEmptyReturnsEmptySlice 验证空批量返回空切片而不是 nil，且不触碰任何端口。
+func TestScreenBatchEntriesEmptyReturnsEmptySlice(t *testing.T) {
+	// f 是筛选服务夹具。
+	f := newScreeningFixture(t, nil)
+	// entries、err 保存空批量的返回值与失败原因。
+	entries, err := f.service.ScreenBatchEntries(context.Background(), 1, nil)
+	if err != nil || entries == nil || len(entries) != 0 {
+		t.Fatalf("空批量必须返回空切片与 nil: entries=%+v err=%v", entries, err)
+	}
+	if f.candidates.updateCalls != 0 {
+		t.Fatalf("空批量不得写库: updateCalls=%d", f.candidates.updateCalls)
+	}
+}
+
+// TestScreenBatchEntriesRejectsTooManyCandidates 验证超过硬上限时返回 ValidationError 且不筛选任何候选。
+func TestScreenBatchEntriesRejectsTooManyCandidates(t *testing.T) {
+	// f 是筛选服务夹具。
+	f := newScreeningFixture(t, nil)
+	// candidateIDs 是超过硬上限的 id 列表；用不存在的 id 证明完全没有进入逐条筛选。
+	candidateIDs := make([]int64, maxScreenBatchCandidates+1)
+	// index 是当前填充的下标。
+	for index := range candidateIDs {
+		candidateIDs[index] = int64(index + 1)
+	}
+	// _, err 保存批量筛选的失败原因。
+	_, err := f.service.ScreenBatchEntries(context.Background(), 1, candidateIDs)
+	// validationErr、matched 保存断言出的校验错误与是否成功断言。
+	var validationErr *ValidationError
+	if !errors.As(err, &validationErr) || validationErr.Message != "单批筛选最多 100 条候选" {
+		t.Fatalf("超上限必须返回校验错误: %v", err)
+	}
+	if f.candidates.updateCalls != 0 {
+		t.Fatalf("超上限不得筛选或写库: updateCalls=%d", f.candidates.updateCalls)
+	}
+}
+
+// TestScreenBatchEntriesStopsOnUnknownCandidate 验证批量中任一 id 不存在时立即返回错误，不静默跳过。
+func TestScreenBatchEntriesStopsOnUnknownCandidate(t *testing.T) {
+	// f 是筛选服务夹具。
+	f := newScreeningFixture(t, nil)
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// firstID 是排在不存在 id 之前的真实候选主键。
+	firstID := seedScreeningCandidate(t, f.candidates, 1, "第一条", parsedForScreening())
+	// secondID 是排在不存在 id 之后的真实候选主键，用于证明中断后它未被触碰。
+	secondID := seedScreeningCandidate(t, f.candidates, 1, "第二条", parsedForScreening())
+
+	// _, err 保存批量筛选的失败原因。
+	_, err := f.service.ScreenBatchEntries(ctx, 1, []int64{firstID, 404, secondID})
+	if !errors.Is(err, ErrCandidateNotFound) {
+		t.Fatalf("遇到不存在的 id 必须立即返回错误: %v", err)
+	}
+	// afterFirst、afterFirstErr 保存第一条候选读回结果，用于确认中断前的筛选已写回。
+	afterFirst, afterFirstErr := f.candidates.Get(ctx, 1, firstID)
+	if afterFirstErr != nil || afterFirst.Decision == "" {
+		t.Fatalf("中断前已完成的筛选应已写回: %+v err=%v", afterFirst, afterFirstErr)
+	}
+	// afterSecond、afterSecondErr 保存第二条候选读回结果，用于确认中断后的候选未被筛选。
+	afterSecond, afterSecondErr := f.candidates.Get(ctx, 1, secondID)
+	if afterSecondErr != nil || afterSecond.Decision != "" {
+		t.Fatalf("中断后的候选不得被筛选: %+v err=%v", afterSecond, afterSecondErr)
+	}
+}
+
+// TestScreenBatchEntriesIsIdempotent 验证对同一 id 重复筛选是幂等的：结论稳定，且每条结论的主键各自对应。
+func TestScreenBatchEntriesIsIdempotent(t *testing.T) {
+	// f 是筛选服务夹具。
+	f := newScreeningFixture(t, nil)
+	// ctx 是测试上下文。
+	ctx := context.Background()
+	// candidateID 是本次待筛选的候选主键。
+	candidateID := seedScreeningCandidate(t, f.candidates, 1, "自用闲置", parsedForScreening())
+	f.samples.keywordStats[marketStoreKey(1, "索尼 WH-1000XM4")] = marketStatsSample()
+
+	// first、firstErr 保存首次批量筛选结果与失败原因。
+	first, firstErr := f.service.ScreenBatchEntries(ctx, 1, []int64{candidateID})
+	// second、secondErr 保存重复批量筛选结果与失败原因。
+	second, secondErr := f.service.ScreenBatchEntries(ctx, 1, []int64{candidateID, candidateID})
+	if firstErr != nil || secondErr != nil {
+		t.Fatalf("批量筛选失败: %v %v", firstErr, secondErr)
+	}
+	if len(first) != 1 || len(second) != 2 {
+		t.Fatalf("批量结果条数异常: first=%d second=%d", len(first), len(second))
+	}
+	// 两条重复条目都必须指向同一个候选主键：主键是调用方对应结论的唯一依据，不能因重复而漂移。
+	if second[0].CandidateID != candidateID || second[1].CandidateID != candidateID {
+		t.Fatalf("重复条目的主键必须各自对应: %+v", second)
+	}
+	if first[0].Result.Decision != second[0].Result.Decision || second[0].Result.Decision != second[1].Result.Decision {
+		t.Fatalf("重复筛选结论必须稳定: first=%q second=%+v", first[0].Result.Decision, second)
+	}
+}

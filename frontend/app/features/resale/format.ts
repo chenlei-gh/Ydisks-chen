@@ -12,6 +12,7 @@ import type {
   ResalePressureAdvice,
   ResalePurchase,
   ResalePurchaseDraft,
+  ResaleRepriceStatus,
   ResaleReturnKind,
   ResaleReturnResponsibility,
   ResaleSaleCandidate,
@@ -23,6 +24,7 @@ import {
   RESALE_DRAFT_STATUS_LABELS,
   RESALE_INSPECTION_RESULT_LABELS,
   RESALE_ORDER_STATUS_LABELS,
+  RESALE_REPRICE_STATUS_LABELS,
   RESALE_RETURN_KIND_LABELS,
   RESALE_RETURN_RESPONSIBILITY_LABELS,
   RESALE_SCREENING_LAYER_LABELS,
@@ -367,3 +369,15 @@ export const formatPressureAdviceText = (advice: ResalePressureAdvice): string =
 
 /** formatProfitTruncation 把毛利明细是否被硬上限截断转换为展示文本；空串表示数据完整，不需要提示。 */
 export const formatProfitTruncation = (truncated: boolean): string => (truncated ? '明细读取已达硬上限，看板数据不完整，不能当作全量统计。' : '');
+
+/**
+ * formatRepriceStatus 把改价审计状态转换为中文标签；未知取值回落到原始标识，避免出现空白标签。
+ * uncertain 必须让使用者一眼看出不可自动重放，而不是渲染成普通状态文字。
+ */
+export const formatRepriceStatus = (status: ResaleRepriceStatus | string): string => RESALE_REPRICE_STATUS_LABELS[status as ResaleRepriceStatus] ?? status;
+
+/**
+ * formatRepricePlatformContact 把改价审计是否真的联系过平台转换为展示文本。
+ * 本地闸门拦下时平台零请求，页面必须区分它与真正发出的改价，避免使用者以为价格已经变动。
+ */
+export const formatRepricePlatformContact = (platformContacted: boolean): string => (platformContacted ? '已向平台发出改价请求' : '平台零请求');

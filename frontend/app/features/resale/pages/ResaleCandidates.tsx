@@ -25,6 +25,7 @@ import {
   RESALE_RAW_TEXT_MAX_CHARS,
   type ResaleCandidate,
   type ResaleCandidateDecision,
+  type ResaleScreeningEntry,
   type ResaleScreeningResult,
 } from '../types';
 
@@ -41,6 +42,30 @@ const RESALE_DECISION_BADGES: Readonly<Record<ResaleCandidateDecision, string>> 
 const RESALE_CARD_ACTION_CLASS = 'inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50';
 /** RESALE_CARD_PRIMARY_ACTION_CLASS 是卡片内主操作（保存回收底价）按钮的样式，与次要操作在视觉上区分。 */
 const RESALE_CARD_PRIMARY_ACTION_CLASS = 'inline-flex items-center gap-1.5 rounded-lg bg-slate-950 px-3 py-2 font-bold text-white disabled:opacity-50';
+
+/**
+ * BatchRankingPanel 展示一次批量筛选后的日均毛利排序汇总。
+ * 候选列表顺序永远不变：列表顺序是用户录入与扫读的依据，重排会让同一个候选在两次刷新之间跳位置。
+ * 因此排序结果只在这个独立面板里呈现，响应顺序与候选卡片顺序没有任何对应关系。
+ */
+const BatchRankingPanel: React.FC<{
+  /** entries 是按日均毛利降序重排的批量筛选结论；不可比较条目已在服务端置尾。 */
+  entries: ResaleScreeningEntry[];
+}> = ({ entries }) => (
+  <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="批量筛选排序">
+    <h2 className="font-black text-slate-900">批量筛选排序</h2>
+    <p className="mt-1 text-xs text-slate-500">按日均毛利从高到低排列；日均毛利无法估算的条目排在末尾。候选列表顺序不变。</p>
+    <ol className="mt-4 space-y-2 text-xs">
+      {entries.map(/* entry 是排序汇总中的单条带主键筛选结论。 */ entry => (
+        <li key={entry.candidateId} className="flex flex-wrap items-center gap-2 rounded-2xl bg-slate-50 px-3 py-2">
+          <span className="font-bold text-slate-900">候选 #{entry.candidateId}</span>
+          <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${RESALE_DECISION_BADGES[entry.result.decision]}`}>{RESALE_DECISION_LABELS[entry.result.decision]}</span>
+          <span className="font-black text-slate-900">{formatProfitPerDay(entry.result.profitPerDay, entry.result.pressureDays)}</span>
+        </li>
+      ))}
+    </ol>
+  </section>
+);
 
 /** ScreeningPanel 展示单条候选最近一次四层筛选的完整留痕；未校准的预期售价必须显式标记，不能当成真实定价。 */
 const ScreeningPanel: React.FC<{
@@ -199,13 +224,15 @@ const CandidateCard: React.FC<{
 /** 选品池页面；候选原文是唯一事实来源，AI 只做结构化解析，筛选全程本地计算、不发起任何平台请求。 */
 const ResaleCandidates: React.FC = () => {
   // pool 是候选列表、筛选留痕、变更状态与竞态保护。
-  const { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, createPurchaseFromCandidate, saveResaleFloor } = useResaleCandidates();
+  const { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, screenCandidatesBatch, createPurchaseFromCandidate, saveResaleFloor } = useResaleCandidates();
   // rawText 保存用户粘贴的整段原文；只在用户明确提交时发给服务端解析。
   const [rawText, setRawText] = useState('');
   // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与候选列表混存。
   const [notice, setNotice] = useState<StatusNoticeState | null>(null);
   // pendingRemovalId 保存等待二次确认的候选主键；null 表示当前没有待确认的删除。
   const [pendingRemovalId, setPendingRemovalId] = useState<number | null>(null);
+  // batchRanking 保存最近一次批量筛选的排序结果；null 表示尚未批量筛选，面板因此不渲染。
+  const [batchRanking, setBatchRanking] = useState<ResaleScreeningEntry[] | null>(null);
 
   // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡候选列表。
   const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
@@ -252,6 +279,25 @@ const ResaleCandidates: React.FC = () => {
     });
   };
 
+  // screenAllCandidates 对当前候选列表执行一次本地批量筛选并展示排序汇总；空列表时直接提示，不发出必然为空的请求。
+  const screenAllCandidates = (): void => {
+    // ids 是当前候选列表的全部主键；筛选顺序由服务端按日均毛利决定，页面不预排。
+    const ids = candidates.map(/* candidate 是当前候选列表中的单条候选。 */ candidate => candidate.id);
+    if (ids.length === 0) {
+      showNotice('选品池里还没有候选，先录入一条再批量筛选', 'warning');
+      return;
+    }
+    void screenCandidatesBatch(ids)
+      .then(/* batchScreened 批量筛选成功；返回 null 表示被在飞守卫忽略，不覆盖已有排序结果。 */ ranked => {
+        if (ranked === null) return;
+        setBatchRanking(ranked);
+        showNotice(`已批量筛选 ${ids.length} 条候选`, 'success');
+      })
+      .catch(/* batchError 是批量筛选失败原因，Hook 已保存用户可见错误。 */ batchError => {
+        showNotice(`批量筛选失败：${(batchError as Error).message}`, 'warning');
+      });
+  };
+
   // createPurchaseFor 由候选解析结果预填并创建采购单；买入价与底价全部由服务端冻结，页面不代为指定。
   const createPurchaseFor = (id: number): void => {
     void createPurchaseFromCandidate(id)
@@ -293,7 +339,10 @@ const ResaleCandidates: React.FC = () => {
       {error && <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
       <StatusNotice message={notice?.message ?? ''} tone={notice?.tone} onDismiss={/* dismissNotice 用户关闭当前提示。 */ () => setNotice(null)} />
       <PageHeader title="选品池" description="粘贴卖家原文，由 AI 拆成结构化字段，再用四层筛选给出建议买、观察或不买；筛选全程本地计算。">
-        <div className="flex items-center gap-2 text-xs text-slate-500"><ClipboardList className="h-4 w-4 text-sky-500" />原文是唯一事实来源</div>
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-500"><ClipboardList className="h-4 w-4 text-sky-500" />原文是唯一事实来源</div>
+          <button type="button" disabled={saving} onClick={/* callback 对当前全部候选执行一次本地批量筛选。 */ () => screenAllCandidates()} className={RESALE_CARD_ACTION_CLASS}><ScanSearch className="h-3.5 w-3.5" />一键筛选全部候选</button>
+        </div>
       </PageHeader>
 
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="resale-candidate-input-title">
@@ -308,6 +357,8 @@ const ResaleCandidates: React.FC = () => {
           <button type="button" disabled={saving} onClick={/* callback 提交原文并由服务端解析。 */ () => void submitCandidate()} className="inline-flex items-center gap-2 rounded-xl bg-slate-950 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:opacity-50">录入并解析</button>
         </div>
       </section>
+
+      {batchRanking && <BatchRankingPanel entries={batchRanking} />}
 
       <div className="grid gap-4">
         {candidates.map(/* candidate 是当前候选列表中的单条候选。 */ candidate => (

@@ -38,6 +38,8 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Put("/api/v1/resale/candidates/{candidate_id}/resale-floor", s.updateResaleCandidateResaleFloor)
 		r.Delete("/api/v1/resale/candidates/{candidate_id}", s.deleteResaleCandidate)
 		r.Post("/api/v1/resale/candidates/{candidate_id}/screen", s.screenResaleCandidate)
+		// 批量筛选：响应带候选主键，重排后仍能对应回具体候选；全程本地计算，零平台请求。
+		r.Post("/api/v1/resale/candidates/screen-batch", s.screenBatchResaleCandidates)
 		// 候选 → 采购单：按候选解析结果预填并建单，全程零平台请求。
 		r.Post("/api/v1/resale/candidates/{candidate_id}/purchases", s.createResalePurchaseFromCandidate)
 

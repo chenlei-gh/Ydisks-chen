@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../../shared/http/client';
@@ -22,6 +22,7 @@ import {
   listResaleInspections,
   listResalePressures,
   listResalePurchases,
+  listResaleRepriceEvents,
   listResaleReturns,
   listResaleSaleCandidates,
   listResaleSales,
@@ -29,8 +30,10 @@ import {
   publishResaleDraft,
   recommendDraftCategory,
   registerResaleSale,
+  repriceResaleDraft,
   saveResaleCostSettings,
   screenResaleCandidate,
+  screenResaleCandidatesBatch,
   searchResaleMarket,
   summarizeResaleProfits,
   updateResaleCandidateDecision,
@@ -54,11 +57,14 @@ import type {
   ResaleProfitSummary,
   ResalePurchase,
   ResalePurchaseDraft,
+  ResaleRepriceEvent,
+  ResaleRepriceResult,
   ResaleReturn,
   ResaleReturnDraft,
   ResaleSale,
   ResaleSaleCandidate,
   ResaleSaleDraft,
+  ResaleScreeningEntry,
   ResaleScreeningResult,
 } from './types';
 
@@ -81,6 +87,7 @@ vi.mock('./api', () => ({
   listResaleInspections: vi.fn(),
   listResalePressures: vi.fn(),
   listResalePurchases: vi.fn(),
+  listResaleRepriceEvents: vi.fn(),
   listResaleReturns: vi.fn(),
   listResaleSaleCandidates: vi.fn(),
   listResaleSales: vi.fn(),
@@ -88,8 +95,10 @@ vi.mock('./api', () => ({
   publishResaleDraft: vi.fn(),
   recommendDraftCategory: vi.fn(),
   registerResaleSale: vi.fn(),
+  repriceResaleDraft: vi.fn(),
   saveResaleCostSettings: vi.fn(),
   screenResaleCandidate: vi.fn(),
+  screenResaleCandidatesBatch: vi.fn(),
   searchResaleMarket: vi.fn(),
   summarizeResaleProfits: vi.fn(),
   updateResaleCandidateDecision: vi.fn(),
@@ -126,6 +135,8 @@ const floorMock = vi.mocked(updateResaleCandidateResaleFloor);
 const removeCandidateMock = vi.mocked(deleteResaleCandidate);
 // screenMock 是四层筛选请求的可控测试替身。
 const screenMock = vi.mocked(screenResaleCandidate);
+// screenBatchMock 是批量四层筛选请求的可控测试替身；一次调用只对应一次本地批量计算，不产生任何平台请求。
+const screenBatchMock = vi.mocked(screenResaleCandidatesBatch);
 // promoteMock 是样本转候选请求的可控测试替身。
 const promoteMock = vi.mocked(promoteSampleToCandidate);
 // createFromCandidateMock 是候选转采购请求的可控测试替身。
@@ -150,6 +161,10 @@ const publishDraftMock = vi.mocked(publishResaleDraft);
 const delistDraftMock = vi.mocked(delistResaleDraft);
 // recommendCategoryMock 是类目推荐平台请求的可控测试替身。
 const recommendCategoryMock = vi.mocked(recommendDraftCategory);
+// repriceMock 是受控改价平台请求的可控测试替身；一次调用恰好对应一次平台改价请求。
+const repriceMock = vi.mocked(repriceResaleDraft);
+// repriceEventsMock 是改价审计列表读取的可控测试替身；该端点只读本地数据。
+const repriceEventsMock = vi.mocked(listResaleRepriceEvents);
 // saleCandidateListMock 是可登记成交候选读取的可控测试替身。
 const saleCandidateListMock = vi.mocked(listResaleSaleCandidates);
 // saleListMock 是销售单列表读取的可控测试替身。
@@ -453,6 +468,26 @@ const screening: ResaleScreeningResult = {
   profitPerDay: '0.00', pressureDays: 0, warnings: [],
 };
 
+// unestimableScreening 是流动性未知、日均毛利无法估算的筛选结论；它与 screening 结论不同，用于验证批量留痕按主键写回。
+const unestimableScreening: ResaleScreeningResult = {
+  decision: 'watch',
+  layers: [{ layer: 'liquidity', passed: true, reason: '流动性未知', value: '0.00' }],
+  expectedPrice: '0.00', calibrated: false, maxBid: '0.00', estimatedProfit: '-12.50',
+  profitPerDay: '0.00', pressureDays: 0, warnings: [],
+};
+
+// batchEntries 是批量筛选按日均毛利降序重排后的带主键结论；响应顺序与入参一致。
+const batchEntries: ResaleScreeningEntry[] = [
+  { candidateId: 8, result: screening },
+  { candidateId: 9, result: unestimableScreening },
+];
+
+// reversedBatchEntries 是顺序与入参完全相反的批量响应；写回留痕必须按 candidateId 对应而不是按位置对应。
+const reversedBatchEntries: ResaleScreeningEntry[] = [
+  { candidateId: 9, result: unestimableScreening },
+  { candidateId: 8, result: screening },
+];
+
 describe('useResaleMarket', /* 当前测试组验证手动行情搜索的账号读取、单次搜索、样本转候选与竞态保护。 */ () => {
   beforeEach(/* 当前回调彻底重置行情搜索 API 替身，避免 once 队列跨用例残留。 */ () => {
     vi.resetAllMocks();
@@ -685,6 +720,7 @@ describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入
     decisionMock.mockResolvedValue();
     removeCandidateMock.mockResolvedValue();
     screenMock.mockResolvedValue(screening);
+    screenBatchMock.mockResolvedValue(batchEntries);
     createFromCandidateMock.mockResolvedValue(purchase);
     floorMock.mockResolvedValue(candidate);
   });
@@ -955,6 +991,102 @@ describe('useResaleCandidates', /* 当前测试组验证选品池列表、录入
     });
     hook.unmount();
   });
+
+  test('批量筛选一次提交全部主键、按主键写回留痕并只刷新一次列表', /* 当前回调验证一次批量筛选只对应一次本地计算请求且返回排序结果。 */ async () => {
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    // ranked 保存本次批量筛选返回的排序结果；初始为 null 表示尚未取得任何结果。
+    let ranked: ResaleScreeningEntry[] | null = null;
+    await act(/* batchAction 执行一次批量筛选并记录返回值。 */ async () => {
+      ranked = await hook.result.current.screenCandidatesBatch([8, 9]);
+    });
+    expect(screenBatchMock).toHaveBeenCalledWith([8, 9], expect.anything());
+    expect(ranked).toEqual(batchEntries);
+    expect(hook.result.current.screeningResults[8]).toEqual(screening);
+    expect(hook.result.current.screeningResults[9]).toEqual(unestimableScreening);
+    expect(candidateListMock).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+
+  test('批量筛选按响应里的候选主键写回留痕而不是按位置', /* 当前回调验证逆序响应仍能把结论对应回正确候选。 */ async () => {
+    screenBatchMock.mockResolvedValueOnce(reversedBatchEntries);
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    await act(/* batchAction 用逆序响应执行一次批量筛选。 */ async () => {
+      await hook.result.current.screenCandidatesBatch([8, 9]);
+    });
+    expect(hook.result.current.screeningResults[8]).toEqual(screening);
+    expect(hook.result.current.screeningResults[9]).toEqual(unestimableScreening);
+    hook.unmount();
+  });
+
+  test('批量筛选失败时不刷新列表、不写留痕并继续抛出错误', /* 当前回调验证批量筛选失败不会被静默吞成空结果。 */ async () => {
+    screenBatchMock.mockRejectedValueOnce(new Error('选品池为空'));
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* batchAction 执行一次失败的批量筛选并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.screenCandidatesBatch([8])).rejects.toThrow('选品池为空');
+    });
+    expect(candidateListMock).not.toHaveBeenCalled();
+    expect(hook.result.current.screeningResults).toEqual({});
+    expect(hook.result.current.error).toBe('选品池为空');
+    hook.unmount();
+  });
+
+  test('批量筛选进行中时重复触发直接返回 null 且不发出第二个请求', /* 当前回调验证在飞守卫从源头限流而不是取消已发出的请求。 */ async () => {
+    // resolveBatch 控制批量筛选请求的完成时机。
+    let resolveBatch: (value: ResaleScreeningEntry[]) => void = () => undefined;
+    // batchPromise 是挂起中的批量筛选请求。
+    const batchPromise = new Promise<ResaleScreeningEntry[]>(/* promiseExecutor 把完成回调交给测试控制，用于制造在飞窗口。 */ resolve => { resolveBatch = resolve; });
+    screenBatchMock.mockReturnValueOnce(batchPromise);
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    // firstBatch 是尚未完成的首次批量筛选。
+    let firstBatch: Promise<ResaleScreeningEntry[] | null> = Promise.resolve(null);
+    await act(/* firstBatchAction 发起一次挂起的批量筛选。 */ async () => {
+      firstBatch = hook.result.current.screenCandidatesBatch([8, 9]);
+    });
+    await act(/* secondBatchAction 在首次未完成时再次调用并断言直接返回 null。 */ async () => {
+      await expect(hook.result.current.screenCandidatesBatch([8, 9])).resolves.toBeNull();
+    });
+    expect(screenBatchMock).toHaveBeenCalledTimes(1);
+    await act(/* settleBatchAction 让首次批量筛选落地并等待列表刷新。 */ async () => {
+      resolveBatch(batchEntries);
+      await firstBatch;
+    });
+    expect(hook.result.current.screeningResults[8]).toEqual(screening);
+    hook.unmount();
+  });
+
+  test('批量筛选被取消时返回 null 且不展示错误', /* 当前回调验证取消不当作失败提示，也不会凭空刷新列表。 */ async () => {
+    screenBatchMock.mockRejectedValueOnce(new Error('请求已取消'));
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    // ranked 保存本次批量筛选返回值；被取消时必须保持 null 而不是空数组。
+    let ranked: ResaleScreeningEntry[] | null = batchEntries;
+    await act(/* batchAction 执行一次被取消的批量筛选并记录返回值。 */ async () => {
+      ranked = await hook.result.current.screenCandidatesBatch([8]);
+    });
+    expect(ranked).toBeNull();
+    expect(hook.result.current.error).toBe('');
+    expect(candidateListMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  test('批量筛选成功但刷新失败时仍返回排序结果', /* 当前回调验证刷新失败不会让已完成的排序结果丢失。 */ async () => {
+    candidateListMock.mockRejectedValueOnce(new Error('刷新失败'));
+    // hook 保存选品池 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建选品池 Hook 测试实例。 */ () => useResaleCandidates());
+    // ranked 保存本次批量筛选返回值；列表刷新失败时仍必须给出排序结果。
+    let ranked: ResaleScreeningEntry[] | null = null;
+    await act(/* batchAction 执行批量筛选并等待列表刷新失败。 */ async () => {
+      ranked = await hook.result.current.screenCandidatesBatch([8, 9]);
+    });
+    expect(ranked).toEqual(batchEntries);
+    expect(hook.result.current.error).toContain('批量筛选已完成，但列表刷新失败');
+    hook.unmount();
+  });
 });
 
 // inspection 是验货记录测试使用的最小验货记录 UI 模型，结论为通过。
@@ -1161,6 +1293,22 @@ const listingDraft: ResaleDraftDraft = {
 // category 是类目推荐测试使用的平台返回类目。
 const category: ResaleDraftCategory = { catId: 'cat-1', catName: '平板电脑', channelCatId: 'channel-1', tbCatId: '' };
 
+// repriceResult 是一次成功受控降价的直接结论；金额都是服务端给出的元字符串，Hook 不重算。
+const repriceResult: ResaleRepriceResult = {
+  draftId: 31, beforePrice: '899.00', appliedPrice: '799.00', floorPrice: '700.00', skipped: false,
+  reason: '已向平台发出恰好一次改价请求并取得成功回执',
+};
+
+// appliedRepriceEvent 是已生效的改价审计行；platformContacted 为 true 表示平台确实收到了改价请求。
+const appliedRepriceEvent: ResaleRepriceEvent = {
+  id: 301, purchaseId: 1, draftId: 31, cookieId: 'cookie-1', itemId: 'item-1',
+  beforePrice: '899.00', afterPrice: '799.00', floorPrice: '700.00', status: 'applied', platformContacted: true,
+  reason: '已向平台发出恰好一次改价请求并取得成功回执', createdAt: 1700000500,
+};
+
+// staleRepriceEvent 是应当被代次保护丢弃的过期审计行；金额与状态均不同，一旦写入就能被发现。
+const staleRepriceEvent: ResaleRepriceEvent = { ...appliedRepriceEvent, id: 302, beforePrice: '999.00', status: 'skipped', platformContacted: false };
+
 describe('useResaleDrafts', /* 当前测试组验证上架草稿的列表、可选数据、门禁读数、变更、发布与类目推荐单次约束。 */ () => {
   beforeEach(/* 当前回调彻底重置上架草稿 API 替身，避免 once 队列跨用例残留。 */ () => {
     vi.resetAllMocks();
@@ -1174,6 +1322,8 @@ describe('useResaleDrafts', /* 当前测试组验证上架草稿的列表、可�
     publishDraftMock.mockResolvedValue(listing);
     delistDraftMock.mockResolvedValue(listing);
     recommendCategoryMock.mockResolvedValue(category);
+    repriceMock.mockResolvedValue(repriceResult);
+    repriceEventsMock.mockResolvedValue([appliedRepriceEvent]);
   });
 
   test('首屏列表加载成功后写入草稿', /* 当前回调验证列表只读本地数据。 */ async () => {
@@ -1466,6 +1616,197 @@ describe('useResaleDrafts', /* 当前测试组验证上架草稿的列表、可�
     expect(hook.result.current.drafts).toEqual([listing]);
     expect(draftListMock).toHaveBeenCalledTimes(1);
     hook.unmount();
+  });
+
+  test('改价成功后返回结论、不刷新草稿列表但刷新审计', /* 当前回调验证改价只改平台价而不重读草稿列表，同时成败两侧都读一次审计。 */ async () => {
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // repriced 保存本次改价返回值；null 表示被在飞守卫拦下。
+    let repriced: ResaleRepriceResult | null = null;
+    await act(/* repriceAction 执行一次受控改价并记录返回值。 */ async () => {
+      repriced = await hook.result.current.repriceDraft(31, '799.00');
+    });
+    expect(repriceMock).toHaveBeenCalledWith(31, '799.00', true, expect.anything());
+    expect(repriced).toEqual(repriceResult);
+    expect(draftListMock).not.toHaveBeenCalled();
+    expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything());
+    expect(hook.result.current.repriceEvents).toEqual([appliedRepriceEvent]);
+    expect(hook.result.current.repricing).toBe(false);
+    expect(hook.result.current.repriceError).toBe('');
+    hook.unmount();
+  });
+
+  test('改价进行中时重复触发直接返回 null 且不发出第二个平台请求', /* 当前回调验证在飞守卫从源头限流而不是取消已发出的改价请求。 */ async () => {
+    // resolveReprice 控制首次改价请求的完成时机。
+    let resolveReprice: (value: ResaleRepriceResult) => void = () => undefined;
+    // repricePromise 是挂起中的首次改价请求。
+    const repricePromise = new Promise<ResaleRepriceResult>(/* promiseExecutor 把完成回调交给测试控制，用于制造在飞窗口。 */ resolve => { resolveReprice = resolve; });
+    repriceMock.mockReturnValueOnce(repricePromise);
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // firstReprice 是尚未完成的首次改价请求。
+    let firstReprice: Promise<ResaleRepriceResult | null> = Promise.resolve(null);
+    await act(/* firstRepriceAction 发起一次挂起的改价。 */ async () => {
+      firstReprice = hook.result.current.repriceDraft(31, '799.00');
+    });
+    await act(/* secondRepriceAction 在首次未完成时再次调用并断言直接返回 null。 */ async () => {
+      await expect(hook.result.current.repriceDraft(31, '699.00')).resolves.toBeNull();
+    });
+    expect(repriceMock).toHaveBeenCalledTimes(1);
+    await act(/* settleRepriceAction 让首次改价落地并等待审计刷新。 */ async () => {
+      resolveReprice(repriceResult);
+      await firstReprice;
+    });
+    expect(hook.result.current.repricing).toBe(false);
+    hook.unmount();
+  });
+
+  test('改价失败时继续抛出错误、刷新审计且不污染草稿列表错误', /* 当前回调验证被闸门拦下的失败同样写审计，并且失败原因不写进列表共享 error。 */ async () => {
+    repriceMock.mockRejectedValueOnce(new ApiError(409, { code: 'conflict', message: '改价结果不确定，需人工核对' }));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把状态更新写入结果。
+    await act(/* repriceAction 执行一次失败的改价并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.repriceDraft(31, '699.00')).rejects.toThrow('改价结果不确定，需人工核对');
+    });
+    expect(repriceMock).toHaveBeenCalledTimes(1);
+    expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything());
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.repricing).toBe(false);
+    hook.unmount();
+  });
+
+  test('改价在飞期间被取消时仍抛出错误、仍刷新审计且不写改价错误', /* 当前回调验证取消不会静默成成功，因为平台可能已收到请求，页面不得自动重放。 */ async () => {
+    repriceMock.mockRejectedValueOnce(new Error('请求已取消'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把状态更新写入结果。
+    await act(/* repriceAction 执行一次被取消的改价并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.repriceDraft(31, '799.00')).rejects.toThrow('请求已取消');
+    });
+    expect(hook.result.current.repriceError).toBe('');
+    expect(hook.result.current.error).toBe('');
+    expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything());
+    hook.unmount();
+  });
+
+  test('改价成功但审计刷新失败时仍返回成功结论', /* 当前回调验证审计是旁路记录：它的失败不得把已生效的改价翻转成失败。 */ async () => {
+    repriceEventsMock.mockRejectedValueOnce(new Error('审计读取失败'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // repriced 保存本次改价返回值；审计刷新失败时仍必须是成功结论而不是 null 或抛错。
+    let repriced: ResaleRepriceResult | null = null;
+    await act(/* repriceAction 执行一次改价并记录返回值。 */ async () => {
+      repriced = await hook.result.current.repriceDraft(31, '799.00');
+    });
+    expect(repriced).toEqual(repriceResult);
+    expect(repriceMock).toHaveBeenCalledTimes(1);
+    expect(draftListMock).not.toHaveBeenCalled();
+    // 审计失败原因只写进改价错误，不污染草稿列表的共享 error，因此页面不会多出一个错误横幅。
+    await waitFor(/* auditErrorAssertion 等待旁路审计刷新把失败原因写入改价错误。 */ () => expect(hook.result.current.repriceError).toBe('审计读取失败'));
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.repricing).toBe(false);
+    hook.unmount();
+  });
+
+  test('改价失败且审计刷新也失败时抛出的是改价错误而不是审计错误', /* 当前回调验证旁路审计不得顶替改价本身的失败原因。 */ async () => {
+    repriceMock.mockRejectedValueOnce(new ApiError(409, { code: 'conflict', message: '改价结果不确定，需人工核对' }));
+    repriceEventsMock.mockRejectedValueOnce(new Error('审计读取失败'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把状态更新写入结果。
+    await act(/* repriceAction 执行一次失败的改价并断言抛出的是改价错误。 */ async () => {
+      await expect(hook.result.current.repriceDraft(31, '699.00')).rejects.toThrow('改价结果不确定，需人工核对');
+    });
+    expect(repriceMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.repricing).toBe(false);
+    hook.unmount();
+  });
+
+  test('改价审计读取缺省使用五十条上限', /* 当前回调验证审计读取的默认条数与页面展开审计时使用的常量一致。 */ async () => {
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* loadAction 不传上限执行一次审计读取。 */ async () => {
+      await hook.result.current.loadRepriceEvents();
+    });
+    expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything());
+    expect(hook.result.current.repriceEvents).toEqual([appliedRepriceEvent]);
+    expect(hook.result.current.repriceLoading).toBe(false);
+    hook.unmount();
+  });
+
+  test('改价审计读取把显式上限原样透传给服务端', /* 当前回调验证页面不会在本地改写使用者指定的条数。 */ async () => {
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* loadAction 以二百条上限执行一次审计读取。 */ async () => {
+      await hook.result.current.loadRepriceEvents(200);
+    });
+    expect(repriceEventsMock).toHaveBeenCalledWith(200, expect.anything());
+    hook.unmount();
+  });
+
+  test('过期审计响应不会覆盖最新审计列表', /* 当前回调验证审计读取的代次保护。 */ async () => {
+    // [firstPromise, resolveFirst] 是挂起中的首次审计读取及其完成回调，用于制造过期响应。
+    const [firstPromise, resolveFirst] = pendingResponse<ResaleRepriceEvent[]>();
+    repriceEventsMock.mockReturnValueOnce(firstPromise).mockResolvedValueOnce([appliedRepriceEvent]);
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // pendingLoad 是尚未完成的首次审计读取。
+    const pendingLoad = hook.result.current.loadRepriceEvents();
+    await act(/* reloadAction 在首次读取未完成时发起第二次读取。 */ async () => {
+      await hook.result.current.loadRepriceEvents();
+    });
+    await act(/* settleAction 让过期的首次响应落地。 */ async () => {
+      resolveFirst([staleRepriceEvent]);
+      await pendingLoad.catch(/* pendingError 是被取消的首次读取错误。 */ () => undefined);
+    });
+    expect(hook.result.current.repriceEvents).toEqual([appliedRepriceEvent]);
+    hook.unmount();
+  });
+
+  test('改价审计读取失败时写入改价错误、继续抛出且不污染草稿列表错误', /* 当前回调验证审计读取失败只在改价面板内展示，不会变成第二个错误横幅。 */ async () => {
+    repriceEventsMock.mockRejectedValueOnce(new Error('审计读取失败'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setRepriceError 写入结果。
+    await act(/* loadAction 执行一次失败的审计读取并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.loadRepriceEvents()).rejects.toThrow('审计读取失败');
+    });
+    expect(hook.result.current.repriceError).toBe('审计读取失败');
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.repriceLoading).toBe(false);
+    hook.unmount();
+  });
+
+  test('改价审计读取被取消时不写改价错误也不抛出', /* 当前回调验证取消不当作失败提示。 */ async () => {
+    repriceEventsMock.mockRejectedValueOnce(new Error('请求已取消'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* loadAction 执行一次被取消的审计读取。 */ async () => {
+      await expect(hook.result.current.loadRepriceEvents()).resolves.toBeUndefined();
+    });
+    expect(hook.result.current.repriceError).toBe('');
+    expect(hook.result.current.repriceLoading).toBe(false);
+    hook.unmount();
+  });
+
+  test('卸载后取消在飞审计读取且迟到响应不再写入状态', /* 当前回调验证卸载清理会释放审计控制器并推进代次。 */ async () => {
+    // [auditPromise, resolveAudit] 是挂起中的审计读取及其完成回调，用于制造卸载窗口。
+    const [auditPromise, resolveAudit] = pendingResponse<ResaleRepriceEvent[]>();
+    repriceEventsMock.mockReturnValueOnce(auditPromise);
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    // pendingLoad 是尚未完成的审计读取。
+    const pendingLoad = hook.result.current.loadRepriceEvents();
+    hook.unmount();
+    expect(repriceEventsMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(/* settleAction 在卸载后让迟到响应落地。 */ async () => {
+      resolveAudit([staleRepriceEvent]);
+      await pendingLoad.catch(/* pendingError 是卸载后被丢弃的读取错误。 */ () => undefined);
+    });
+    expect(hook.result.current.repriceEvents).toEqual([]);
+    expect(hook.result.current.repriceError).toBe('');
   });
 });
 

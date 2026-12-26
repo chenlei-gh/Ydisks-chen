@@ -48,7 +48,7 @@ describe('frontend navigation routing', () => {
     const app = readFrontendFile('app/router/AppRouter.tsx'); /* app 表示认证后的路由组合器源码。 */
     const shell = readFrontendFile('app/shell/AuthenticatedShell.tsx'); /* shell 表示认证后应用壳源码。 */
 
-    expect(app).toContain("import AuthenticatedShell, { type DeliveryRuleTarget }");
+    expect(app).toContain("import AuthenticatedShell, { type DeliveryRuleTarget, type RepriceTarget }");
     expect(app).not.toContain('const renderContent = () =>');
     expect(shell).toContain('const AuthenticatedShell: React.FC<AuthenticatedShellProps>');
     expect(shell).toContain('<Sidebar');

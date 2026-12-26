@@ -18,6 +18,7 @@ import {
   listResaleInspections,
   listResalePressures,
   listResalePurchases,
+  listResaleRepriceEvents,
   listResaleReturns,
   listResaleSaleCandidates,
   listResaleSales,
@@ -25,8 +26,10 @@ import {
   publishResaleDraft,
   recommendDraftCategory,
   registerResaleSale,
+  repriceResaleDraft,
   saveResaleCostSettings,
   screenResaleCandidate,
+  screenResaleCandidatesBatch,
   searchResaleMarket,
   summarizeResaleProfits,
   updateResaleCandidateDecision,
@@ -34,6 +37,7 @@ import {
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
+import { RESALE_REPRICE_EVENTS_DEFAULT_LIMIT } from './types';
 import type {
   ResaleAccountOption,
   ResaleCandidate,
@@ -51,11 +55,14 @@ import type {
   ResalePurchase,
   ResalePurchaseDraft,
   ResalePurchaseStatus,
+  ResaleRepriceEvent,
+  ResaleRepriceResult,
   ResaleReturn,
   ResaleReturnDraft,
   ResaleSale,
   ResaleSaleCandidate,
   ResaleSaleDraft,
+  ResaleScreeningEntry,
   ResaleScreeningResult,
 } from './types';
 
@@ -152,6 +159,13 @@ export type ResaleCandidatesHookResult = {
   removeCandidate: (id: number) => Promise<void>;
   /** screenCandidate 对候选执行四层筛选并刷新列表；留痕写入 screeningResults。 */
   screenCandidate: (id: number) => Promise<void>;
+  /**
+   * screenCandidatesBatch 对一批候选执行一次本地四层筛选并刷新列表；留痕按响应里的候选主键写入 screeningResults。
+   * 响应已按日均毛利降序重排且不可比较条目置尾，因此留痕必须按 candidateId 对应，不得假设顺序与入参一致。
+   * 候选列表顺序不会因批量筛选而改变；返回值就是排序结果，由页面另行展示。
+   * 返回 null 表示本次调用被在飞守卫忽略（已有变更正在进行），不代表筛选失败。
+   */
+  screenCandidatesBatch: (ids: number[]) => Promise<ResaleScreeningEntry[] | null>;
   /** createPurchaseFromCandidate 由候选解析结果预填并创建采购单；全程零平台请求，底价由服务端冻结。 */
   createPurchaseFromCandidate: (id: number) => Promise<void>;
   /** saveResaleFloor 记录候选的人工回收底价并刷新列表；floorCents 为 0 表示清空底价，全程零平台请求。 */
@@ -663,6 +677,26 @@ export const useResaleCandidates = (): ResaleCandidatesHookResult => {
     }, '筛选已完成');
   }, [runCandidateAction]);
 
+  // screenCandidatesBatch 对一批候选执行一次本地筛选并写回留痕；逐条写入是因为响应顺序已按日均毛利重排，不能按位置对应。
+  const screenCandidatesBatch = useCallback(/* screenCandidatesBatchCallback 执行批量筛选、按主键写回留痕并返回排序结果。 */ async (ids: number[]): Promise<ResaleScreeningEntry[] | null> => {
+    // ranked 保存本次批量筛选的排序结果；被在飞守卫拦下或请求被取消时保持 null，调用方据此区分「被忽略」与「真失败」。
+    let ranked: ResaleScreeningEntry[] | null = null;
+    await runCandidateAction(/* batchScreenAction 提交主键列表并按响应里的候选主键写回留痕。 */ async signal => {
+      // entries 是按日均毛利降序重排后的带主键筛选结论；不可比较条目已置尾。
+      const entries = await screenResaleCandidatesBatch(ids, { signal });
+      if (!signal.aborted && mountedRef.current) {
+        setScreeningResults(/* current 是写入前的筛选留痕映射。 */ current => {
+          // next 是并入本次批量留痕后的新映射；原映射不可变，避免影响未参与本次批量的候选。
+          const next = { ...current };
+          for (const /* entry 是本次批量响应中的单条筛选结论；写回时按候选主键定位，不依赖响应顺序。 */ entry of entries) next[entry.candidateId] = entry.result;
+          return next;
+        });
+        ranked = entries;
+      }
+    }, '批量筛选已完成');
+    return ranked;
+  }, [runCandidateAction]);
+
   // createPurchaseFromCandidateAction 由候选解析结果预填并创建采购单；本地回调不与同名 API 函数重名，避免递归调用自身。
   const createPurchaseFromCandidateAction = useCallback(/* createPurchaseCallback 创建采购单并刷新候选列表。 */ async (id: number): Promise<void> => {
     await runCandidateAction(/* purchaseAction 按候选主键发起转采购请求且不携带覆盖值，全部采用候选预填值。 */ async signal => {
@@ -681,7 +715,7 @@ export const useResaleCandidates = (): ResaleCandidatesHookResult => {
     };
   }, []);
 
-  return { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, createPurchaseFromCandidate: createPurchaseFromCandidateAction, saveResaleFloor };
+  return { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, screenCandidatesBatch, createPurchaseFromCandidate: createPurchaseFromCandidateAction, saveResaleFloor };
 };
 
 // ResaleInspectionsHookResult 描述验货页面需要的采购单选择、记录列表、追加与竞态状态。
@@ -911,6 +945,33 @@ export type ResaleDraftsHookResult = {
    * 禁止自动触发、循环或翻页；success 为 false 时返回 null，调用方不得把任何类目值写入草稿。
    */
   recommendCategory: (cookieId: string, keyword: string) => Promise<ResaleDraftCategory | null>;
+  /**
+   * repriceEvents 是最近一次审计读取返回的改价审计事件，按时间倒序。
+   * 首屏不读取：审计列表只能由使用者查看或改价尝试触发，避免无意义的读取。
+   */
+  repriceEvents: ResaleRepriceEvent[];
+  /** repriceLoading 表示改价审计列表读取是否正在等待。 */
+  repriceLoading: boolean;
+  /** repricing 表示改价请求是否正在等待；在飞期间重复调用会被直接忽略，一次调用最多对应一次平台请求。 */
+  repricing: boolean;
+  /**
+   * repriceError 是改价或审计读取失败的用户可见错误。
+   * 它与草稿列表的 error 严格分开：审计读取失败不得在页面上渲染第二个 role="alert"，否则使用者会同时看到两条失败。
+   */
+  repriceError: string;
+  /**
+   * loadRepriceEvents 取消旧读取并加载改价审计列表；该读取只读本地数据，不发起任何平台请求。
+   * limit 缺省时使用 RESALE_REPRICE_EVENTS_DEFAULT_LIMIT；非正或非法时服务端返回 400。
+   */
+  loadRepriceEvents: (limit?: number) => Promise<void>;
+  /**
+   * repriceDraft 对一条已上架草稿执行一次受控降价，price 是元字符串；confirm 恒为 true，
+   * 「使用者已确认这件商品会被真实降价」这一人工意图由页面确认框在调用前承载。
+   * 一次调用最多对应一次平台改价请求，绝不重试；成败两侧都会刷新审计，因为被本地闸门拦下的尝试同样写一行审计。
+   * 返回 null 表示在飞期间重复调用被忽略（不代表失败）；该路径没有产生平台请求也没有新审计行，因此不刷新审计。
+   * 失败时抛出原始错误（包括取消），页面据此提示并展示审计；改价不得因取消而自动重放。
+   */
+  repriceDraft: (id: number, price: string) => Promise<ResaleRepriceResult | null>;
 };
 
 // useResaleDrafts 集中管理上架草稿请求的取消、最新代次、变更后唯一刷新与平台请求的单次约束。
@@ -933,6 +994,14 @@ export const useResaleDrafts = (): ResaleDraftsHookResult => {
   const [saving, setSaving] = useState(false);
   // recommending 表示类目推荐的平台请求正在进行，防止同一时刻发出第二个平台请求。
   const [recommending, setRecommending] = useState(false);
+  // repriceEvents 保存最近一次审计读取返回的改价审计事件；首屏为空数组，因为审计只能在用户查看或改价尝试后读取。
+  const [repriceEvents, setRepriceEvents] = useState<ResaleRepriceEvent[]>([]);
+  // repriceLoading 表示改价审计列表读取正在进行。
+  const [repriceLoading, setRepriceLoading] = useState(false);
+  // repricing 表示改价请求正在进行；在飞期间重复调用直接忽略，保证一次点击最多对应一次平台请求。
+  const [repricing, setRepricing] = useState(false);
+  // repriceError 保存改价或审计读取失败的用户可见错误；它与草稿列表 error 分开，避免页面上出现第二个 role="alert"。
+  const [repriceError, setRepriceError] = useState('');
   // error 保存最近一次真实请求失败的用户可见错误。
   const [error, setError] = useState('');
   // listControllerRef 保存当前草稿列表请求控制器，开始新列表请求时先取消旧请求。
@@ -945,6 +1014,14 @@ export const useResaleDrafts = (): ResaleDraftsHookResult => {
   const actionControllerRef = useRef<AbortController | null>(null);
   // recommendControllerRef 保存当前类目推荐请求控制器，卸载时统一取消。
   const recommendControllerRef = useRef<AbortController | null>(null);
+  // repriceEventsControllerRef 保存当前改价审计读取控制器，重新读取时先取消旧请求。
+  const repriceEventsControllerRef = useRef<AbortController | null>(null);
+  // repriceControllerRef 保存当前改价请求控制器，卸载时统一取消。
+  const repriceControllerRef = useRef<AbortController | null>(null);
+  // repriceEventsGenerationRef 标记改价审计读取的最新代次，旧响应不能覆盖当前列表。
+  const repriceEventsGenerationRef = useRef(0);
+  // repriceInFlightRef 记录改价请求是否正在进行；守卫不依赖渲染时机，同一事件循环内的连点也能被拦截。
+  const repriceInFlightRef = useRef(false);
   // generationRef 标记草稿列表与变更请求的最新代次，旧响应不能覆盖当前页面状态。
   const generationRef = useRef(0);
   // optionsGenerationRef 标记可选数据读取的最新代次。
@@ -1138,6 +1215,60 @@ export const useResaleDrafts = (): ResaleDraftsHookResult => {
     }
   }, []);
 
+  // loadRepriceEvents 取消旧读取并只允许最新代次写入；失败只写 repriceError，不污染草稿列表的 error。
+  const loadRepriceEvents = useCallback(/* loadRepriceEventsCallback 只允许最新审计读取写入页面状态。 */ async (limit: number = RESALE_REPRICE_EVENTS_DEFAULT_LIMIT): Promise<void> => {
+    // generation 保存本次审计读取的最新代次。
+    const generation = ++repriceEventsGenerationRef.current;
+    repriceEventsControllerRef.current?.abort();
+    // controller 控制本次审计读取请求的取消生命周期。
+    const controller = new AbortController();
+    repriceEventsControllerRef.current = controller;
+    if (mountedRef.current) {
+      setRepriceLoading(true);
+      setRepriceError('');
+    }
+    try {
+      // events 保存本次审计读取返回的改价审计事件，按时间倒序。
+      const events = await listResaleRepriceEvents(limit, { signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === repriceEventsGenerationRef.current) setRepriceEvents(events);
+    } catch (/* eventsError 是本次审计读取失败原因。 */ eventsError) {
+      if (!isAbortError(eventsError) && mountedRef.current && generation === repriceEventsGenerationRef.current) {
+        setRepriceError((eventsError as Error).message);
+        throw eventsError;
+      }
+    } finally {
+      if (mountedRef.current && generation === repriceEventsGenerationRef.current) setRepriceLoading(false);
+    }
+  }, []);
+
+  // repriceDraft 在使用者已二次确认的前提下发起恰好一次受控降价；成败两侧都刷新审计，因为本地闸门拦下的尝试同样写一行审计。
+  // 在飞期间被守卫拦下的重复调用直接返回 null 且不刷新审计：那次调用没发出平台请求，也不会产生新审计行。
+  // 不走 runDraftAction：改价不修改草稿，也不刷新草稿列表（草稿在发布时已锁定），因此刷新草稿列表只会多一次无意义请求。
+  const repriceDraft = useCallback(/* repriceDraftCallback 发起一次受控降价并在成败两侧刷新审计。 */ async (id: number, price: string): Promise<ResaleRepriceResult | null> => {
+    if (repriceInFlightRef.current) return null;
+    repriceInFlightRef.current = true;
+    setRepricing(true);
+    setRepriceError('');
+    // controller 控制本次改价请求的取消生命周期；取消后平台可能已收到请求，因此页面不得因取消而自动重放。
+    const controller = new AbortController();
+    repriceControllerRef.current = controller;
+    try {
+      // result 保存本次改价的直接结论；金额是服务端给出的元字符串，页面不重算。
+      const result = await repriceResaleDraft(id, price, true, { signal: controller.signal });
+      return controller.signal.aborted ? null : result;
+    } catch (/* repriceError 是本次改价失败原因；4xx/5xx 一律表示被拦下或失败，但审计行已经写入。 */ repriceError) {
+      if (!isAbortError(repriceError) && mountedRef.current) setRepriceError((repriceError as Error).message);
+      throw repriceError;
+    } finally {
+      repriceInFlightRef.current = false;
+      if (mountedRef.current) {
+        setRepricing(false);
+        // 审计刷新失败不得改变改价本身的结论：改价成败已由平台结果唯一确定，审计只是旁路记录。
+        void loadRepriceEvents().catch(/* auditRefreshError 是审计刷新失败原因，已由 loadRepriceEvents 写入 repriceError。 */ () => undefined);
+      }
+    }
+  }, [loadRepriceEvents]);
+
   useEffect(/* 当前副作用管理组件挂载状态，并在卸载时取消请求和推进代次。 */ () => {
     // mountedRef 在 effect 重新建立时恢复为可写状态，兼容 React StrictMode 的开发期模拟重挂载。
     mountedRef.current = true;
@@ -1146,18 +1277,23 @@ export const useResaleDrafts = (): ResaleDraftsHookResult => {
       ++generationRef.current;
       ++optionsGenerationRef.current;
       ++gateGenerationRef.current;
+      ++repriceEventsGenerationRef.current;
       listControllerRef.current?.abort();
       optionsControllerRef.current?.abort();
       gateControllerRef.current?.abort();
       actionControllerRef.current?.abort();
       recommendControllerRef.current?.abort();
+      repriceEventsControllerRef.current?.abort();
+      repriceControllerRef.current?.abort();
     };
   }, []);
 
   return {
     drafts, purchases, accounts, latestInspection, latestInspectionPurchaseId,
     loading, loadingOptions, saving, recommending, error,
+    repriceEvents, repriceLoading, repricing, repriceError,
     loadDrafts, loadOptions, checkGate, createDraft, updateDraft, removeDraft, publishDraft, delistDraft, recommendCategory,
+    loadRepriceEvents, repriceDraft,
   };
 };
 
@@ -1483,7 +1619,8 @@ export type ResaleProfitsHookResult = {
 };
 
 // useResaleProfits 集中管理毛利看板与压货提醒读取的取消与最新代次；两个读取互不依赖，因此由页面并行发起。
-// 压货提醒只提示，本 Hook 不提供任何改价入口。
+// 本 Hook 只读不写：压货提醒只提示，不提供任何改价入口；改价跳转由页面通过回调交给应用壳，
+// 真正的改价必须在已上架草稿页由使用者显式确认后发起。
 export const useResaleProfits = (): ResaleProfitsHookResult => {
   // summary 保存当前唯一有效请求返回的毛利看板。
   const [summary, setSummary] = useState<ResaleProfitSummary | null>(null);

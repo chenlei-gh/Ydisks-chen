@@ -170,8 +170,7 @@ func (s *Server) updateResaleCandidateResaleFloor(w http.ResponseWriter, r *http
 
 // screenResaleCandidate 对单条候选执行四层筛选并把结论写回候选，返回完整留痕。
 //
-// 本端点只处理单条候选：批量筛选的结果会被按日均毛利重排且不含候选主键，前端无法把结论对应回具体候选，
-// 因此本批次不暴露批量端点，留待后续批次补齐。
+// 本端点只处理单条候选；按日均毛利重排并带候选主键的批量结论由 screenBatchResaleCandidates 提供。
 // 筛选全程本地计算，不发起任何平台请求。
 func (s *Server) screenResaleCandidate(w http.ResponseWriter, r *http.Request) {
 	// userID、ok 保存认证会话中的当前用户。
@@ -191,6 +190,35 @@ func (s *Server) screenResaleCandidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, newResaleScreeningResultResponse(result))
+}
+
+// screenBatchResaleCandidates 对一批候选逐条执行四层筛选，返回按日均毛利重排且带候选主键的结论。
+//
+// 与单条筛选端点的差别只有两点：一次请求覆盖多条候选，以及响应带主键，因此重排之后仍能对应回具体候选。
+// 本端点全程本地计算，不发起任何平台请求，也不做账号归属校验（候选按用户归属）。
+//
+// 超过应用层单批硬上限返回 400 且不触碰任何候选；任一候选不存在或不属于当前用户立即返回 404，
+// 中断前已完成的筛选保持已写回状态；其余失败返回 500。
+func (s *Server) screenBatchResaleCandidates(w http.ResponseWriter, r *http.Request) {
+	// userID、ok 保存认证会话中的当前用户。
+	userID, ok := defaultReplyUserID(w, r)
+	if !ok {
+		return
+	}
+	// req 是请求体 DTO。
+	var req resaleCandidateScreenBatchRequest
+	// decodeErr 保存 decodeJSON 调用的失败原因。
+	if decodeErr := decodeJSON(r, &req); decodeErr != nil {
+		writeErrRequest(w, r, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	// entries、err 保存带主键的筛选条目与失败原因。
+	entries, err := s.resaleApplication().ScreenBatchEntries(r.Context(), userID, req.CandidateIDs)
+	if err != nil {
+		writeResaleCandidateError(w, r, err, "批量筛选候选失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, newResaleCandidateScreeningEntryResponses(entries))
 }
 
 // createResalePurchaseFromCandidate 由一条候选的解析结果预填并创建采购单，成功返回 201 与新采购单。

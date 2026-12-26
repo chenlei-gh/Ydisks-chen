@@ -5575,6 +5575,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/candidates/screen-batch":
+    post:
+      operationId: postApiV1ResaleCandidatesScreenBatch
+      summary: 批量执行四层筛选并返回按日均毛利重排的带主键结论
+      description: 全程零平台请求。结论已写回候选；响应按日均毛利降序重排，每条结论都带 candidate_id，因此重排后仍能对应回具体候选。超过单批硬上限返回 400 且不触碰任何候选；任一候选不存在或不属于当前用户立即返回 404，中断前已完成的筛选保持已写回状态。
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleCandidateScreenBatchRequest'
+      responses:
+        '200':
+          description: 成功，按日均毛利重排；无候选时返回空数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleCandidateScreeningEntry'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   "/api/v1/resale/candidates/{candidate_id}/screen":
     post:
       operationId: postApiV1ResaleCandidatesBycandidate_idScreen
@@ -12732,6 +12777,19 @@ components:
           type: array
           description: 可直接展示的中文警示；无警示时为空数组
           items: {type: string}
+    ResaleCandidateScreenBatchRequest:
+      type: object
+      properties:
+        candidate_ids:
+          type: array
+          description: 待筛选的候选主键列表；省略或空数组表示不筛选任何候选，合法且返回空数组。超过单批硬上限返回 400
+          items: {type: integer, format: int64}
+    ResaleCandidateScreeningEntry:
+      type: object
+      required: [candidate_id, result]
+      properties:
+        candidate_id: {type: integer, format: int64, description: 该结论所属的候选主键；批量结果已按日均毛利重排，主键是把结论对应回具体候选的唯一依据}
+        result: {$ref: '#/components/schemas/ResaleScreeningResult'}
     ResaleInspection:
       type: object
       required: [id, purchase_id, result, unboxed, accessories, serial_no, flaw_note, image_ids, inspected_at, created_at]

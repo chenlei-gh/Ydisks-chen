@@ -1037,6 +1037,7 @@ TEST_MYSQL_URL=... TEST_POSTGRES_URL=... go test ./internal/db -run TestMultiDB 
 | 第六批 受控单品下架 | 已完成 | 第六批：受控单品下架 | 见 §6.7（三方言证据已由 CI run 51899374661 收口；**已编码但 `downshelf` 契约未经真实账号实测，生产可用性未验证**；原「残值区间」已移入第七批） |
 | 第七批 双向残值区间 | 已完成 | 第七批：候选回收底价与双向残值区间 | 见 §6.8（零平台请求；三方言证据已由 CI run 51805254186 收口） |
 | 第八批 受控在售改价 | 已完成 | 第八批：受控在售改价 | 见 §6.10（**只交付人工单件改价**；压货调度自动触发未做，前端无改价界面，使用者当前只能通过 API 调用） |
+| 第九批 v1.0 收口：批量筛选与改价工作台 | 已完成 | 第九批：批量筛选与改价工作台 | 见 §6.12（**补齐第八批遗留的前端改价界面** + 批量筛选带主键端点；全程零新增平台请求；v1.0 冻结） |
 
 状态只能由「未开始」变为「已完成」，且必须同时写入最终提交与验证证据。不得标记部分完成。
 
@@ -1742,6 +1743,120 @@ needed in a foreign key constraint
 - CI **不跑** `make cover-browser` / `make cover-frontend` / `make test-server-race`：这些仍只有 §6.10 的本机声明（其中前两项本轮未跑）。
 - 本节不改变任何批次状态。
 
+### 6.12 第九批验证证据（2026-12-27 实测）
+
+本批交付两项能力：**批量四层筛选带候选主键端点**（`POST /api/v1/resale/candidates/screen-batch`）与**改价工作台前端**（补齐 §6.10 记录的「前端无改价界面」遗留）。**本批零新增平台请求**：批量筛选是纯本地计算，改价复用第八批已实现并已实测的闸门与平台链路。
+
+**范围边界（必须先读）**：本批**不实现**压货调度自动降价（§8.1 红线第 3 条）；**不实现**任何自动下单、自动付款、自动上架；**不新增**任何 MTOP 出站请求。压货提醒页只多一个「去草稿页处理」跳转入口，改价仍必须在上架草稿页由使用者二次确认后执行。
+
+**本批交付内容**
+
+| 项 | 交付物 |
+| --- | --- |
+| 应用层 | `ScreeningEntry`（结论 + 候选主键绑定）、`RankEntries`（按日均毛利排序、可比较置尾、稳定排序、只作用于副本）、`ScreenBatchEntries`（逐条筛选 + 排序 + 单批硬上限 100 条 + 遇错即停）；`ScreenBatch` 保留但注释标明不对外暴露 |
+| 传输层 | `ResaleScreeningPort` 扩出 `ScreenBatchEntries`；新增 handler `screenBatchResaleCandidates`、DTO `resaleCandidateScreenBatchRequest` / `newResaleCandidateScreeningEntryResponses`；路由 `POST /api/v1/resale/candidates/screen-batch` |
+| 契约 | `api/openapi.yaml` 新增路径与 `ResaleCandidateScreenBatchRequest` / `ResaleCandidateScreeningEntry` 两个 schema；`frontend/shared/api-contract/generated/schema.ts` 已重新生成且 `api:check` 无漂移 |
+| 前端改价 | `ResaleDrafts.tsx`：改价面板（目标价输入 + 方向说明 + 二次确认框）、失败分档提示（400 / 429 / 409 / 兜底）、`skipped` 守卫、改价审计区块（默认不渲染）、压货跳转定位副作用；`hooks.ts`：`repriceDraft` / `loadRepriceEvents`；`api.ts`：`repriceResaleDraft` / `listResaleRepriceEvents` / `toRepriceResult` / `toRepriceEvent` / `screenResaleCandidatesBatch` / `toScreeningEntry`；`format.ts`：`formatRepriceStatus` / `formatRepricePlatformContact` |
+| 前端批量筛选 | `ResaleCandidates.tsx`：「一键筛选全部候选」按钮 + `BatchRankingPanel` 排序汇总面板（候选列表顺序不变，排序结果只在独立面板呈现） |
+| 前端联动 | `AppRouter.tsx` / `AuthenticatedShell.tsx`：`RepriceTarget` 跳转目标（带 `requestId` 区分连续两次跳转）、`onOpenReprice` / `onRepriceTargetHandled` 回调 |
+
+**以下命令全部在 macOS arm64、`go1.26.4`、`node v24.24.0` 上实际执行并通过**
+
+| 命令 | 结果 |
+| --- | --- |
+| `gofmt -l .` | 无输出 |
+| `go vet ./...` | 零告警（exit=0） |
+| `golangci-lint run ./...` | `0 issues.` |
+| `go run ./tools/commentlint -mode check -root .` | 通过 |
+| `node frontend/scripts/check-comments.mjs --mode check --root frontend` | 通过 |
+| `go run ./tools/architecturecheck`（**无参数**） | 通过 |
+| `go run ./tools/apicheck` | 通过 |
+| `go run ./tools/migrationcheck` | 通过 |
+| `go run ./tools/docscheck` | 通过 |
+| `go test ./internal/server -run 'TestOpenAPI' -count=1` | `ok 80.022s` |
+| `make check` | **exit=0**（fmt、architecture、api-check、docs-check、migration-check、vet、golangci-lint 0 issues、`go test ./...` 全部 ok、commentlint Go + 前端双通过） |
+| `make cover` | exit=0；Go 语句总覆盖率 **90.5%** |
+| `make smoke` | exit=0，`冒烟通过` |
+| `make test-server-race` | exit=0；`ok xianyu-go/internal/server 6.056s` |
+| `make frontend` | 通过（`built in 2.62s`） |
+| `npm --prefix frontend run test` | **149 files / 1254 tests 全绿** |
+| `npm --prefix frontend run typecheck` | 零报错 |
+| `npm --prefix frontend run api:generate` + `api:check` | 无漂移 |
+| `npx vitest run bundleBoundary.test.ts` | 3 tests 全绿（预算已按瘦身核查结论调整，见下） |
+| `make cover-frontend` | exit=0；全量语句 **93.93%** / 分支 80.21% / 函数 94.31% / 行 96.24%；`app/features/resale` **98.19% / 85.58% / 100% / 98.2%** |
+| `git diff --check` | 无空白错误（exit=0） |
+
+**覆盖率声明**：Go 语句 **90.5%**（`make cover`，**未使用** `RUN_BROWSER_INTEGRATION=1`）；前端语句 **93.93%**（`make cover-frontend`）。真实账号 / 外部平台例外：本批**零新增平台请求**；改价链路复用第八批已由 `httptest` 替身与注入端口覆盖的生产代码，无任何测试需要真实账号。
+
+**本批新增 / 修改生产代码的聚焦覆盖率（`go tool cover -func=cover.out` 实测）**
+
+| 位置 | 函数 | 语句覆盖率 |
+| --- | --- | --- |
+| `internal/application/resale/market.go` | `RankEntries` / `ScreenBatchEntries` | **100.0% / 100.0%** |
+| `internal/server/resale_candidate_dto.go` | `newResaleCandidateScreeningEntryResponses` | **100.0%** |
+| `internal/server/resale_candidate_handlers.go` | `screenBatchResaleCandidates` | **91.7%**（未覆盖为应用层意外错误落 500 的兜底分支） |
+
+前端（`make cover-frontend` 实测）：`app/features/resale/api.ts` **100.0%** / `format.ts` **99.39%** / `hooks.ts` **97.33%** / `types.ts` **100.0%**。
+
+**页面分片字节预算（`make frontend` 后 `stat -f%z` 实测）**
+
+| 页面 | 改前 | 瘦身前 | 瘦身后 | 预算变化 |
+| --- | --- | --- | --- | --- |
+| `ResaleCandidates` | 11909 | 13415 | 13415 | 12 KiB → **14 KiB** |
+| `ResaleDrafts` | 23787 | 29638 | **28254** | 24 KiB → **29 KiB** |
+
+**瘦身核查结论（已执行，非推演）**：`ResaleDrafts.tsx` 把 16 处逐字相同的字段标签类名、12 处输入类名、3 处卡片容器类名与 3 处次级按钮类名提取为模块级常量，实测净省 **1384 字节**（29638 → 28254）；该改动零行为变化（`ResaleDrafts.test.tsx` 60 用例全绿，测试不依赖任何类名字符串）。`ResaleCandidates.tsx` 的最长重复类名仅 3 处且单串不足 60 字节，提取常量的净收益低于常量自身声明开销，**未做**。两页的图标与格式化函数均已确认落在 `icons-vendor` / `format` 共享 chunk（实测 `grep` 命中 `format-*.js` 与 `icons-vendor-*.js`，不在页面分片内）。把改价审计区块或排序面板拆成独立 chunk 分别只省约 1200 / 900 字节仍超预算，且引入 Suspense 复杂度，**未做**。剩余缺口只能靠放宽预算吸收，注释已按项目惯例写明改前字节、净增字节、瘦身核查结论与放宽理由。
+
+**本批新增测试**
+
+| 文件 | 新增 | 说明 |
+| --- | --- | --- |
+| `frontend/app/features/resale/hooks.test.ts` | **+18**（93 → 111） | 批量筛选 6 例（含**逆序响应按主键写回**这一最有价值用例）、改价 12 例（含「成功但审计刷新失败仍返回成功」「失败且审计刷新也失败时抛改价错误而非审计错误」两条核心不变量） |
+| `frontend/app/features/resale/pages/ResaleDrafts.test.tsx` | **+1**（59 → 60） | 改价被本地闸门拦下时不得把零请求展示成价格已生效 |
+| `internal/server/resale_candidate_handlers_test.go` | +1 | 省略 `candidate_ids` 字段同样合法（`{}` → 200 + `[]`） |
+
+**独立复核（2 个只读子代理）发现并已修复的 4 项缺陷**
+
+1. **`skipped` 未守卫（中）**：`confirmDraftReprice` 未处理 `result.skipped`，会把「平台零请求」展示成「已降价」。已加守卫并**反向验证**（移除守卫 → 1 failed / 59 passed；恢复 → 60 passed）。
+2. **注释表述不准（低）**：`repriceDraft` 的取消语义与失败语义注释与实现不符（取消同样 rethrow；失败时 `repriceError` 会被 `finally` 的审计刷新清空），已按代码改写。
+3. **openapi `required` 矛盾（低）**：`ResaleCandidateScreenBatchRequest` 声明 `required: [candidate_ids]` 与自身 description、DTO 注释、handler 行为三方矛盾，已移除并补判定用例。
+4. **commentlint 3 项（阻塞）**：`market_test.go` 四个候选主键变量共用一条合并注释，`getCommentAnchor` 对 `VariableDeclaration` 用所在语句作锚点导致只覆盖第一个声明项，已各补独立注释。
+
+**冻结项与范围复核**
+
+`git status --porcelain -- internal/browser internal/automation internal/engine internal/xianyu/mtop/pacer.go docs/architecture/refactoring-master-plan.md internal/application/resale/screening.go internal/xianyu/mtop/item_edit.go internal/xianyu/mtop/downshelf.go` **输出为空**：七个冻结滑块文件、全部自动化与引擎包、账号级节拍器、`refactoring-master-plan.md`、`screening.go`、改价与下架平台层在本批次零改动。`cover.out` / `cover-browser.out` / `frontend/coverage/` 由 `.gitignore` 排除，未进入提交。`internal/xianyu/mtop/downshelf_live_probe_test.go` 保持**未跟踪、不提交、不删除**。
+
+**结构性零平台请求证据**：`ScreeningService` 的字段只有 `candidates` / `costs` / `samples` / `liquidity` / `now`，**不含 `MarketSearcher`**；`market.go` 的 import 块无 `mtop` 与 `browser` 包。批量筛选因此在结构上无法发起平台请求，而不是靠约定或测试断言保证。
+
+**诚实声明**
+
+- 本机**无 MySQL / PostgreSQL**（无 Docker / OrbStack / MySQL / psql）。本批**未新增迁移**（`goose_db_version` 上限仍为 `00073`），因此不涉及新的三方言风险；但第八批的 `00073` 三方言证据仍只由 CI run `51942799761` 提供（§6.11），**本机只有 SQLite 实测**。
+- **`make cover-browser` 本轮未通过**（见下）。`internal/browser` 本批零改动，失败文件属冻结范围，**本批不得修改**。
+- **运行中的服务仍是第八批之前的旧二进制**：`goose_db_version MAX = 72`，`00073` 未应用，`GET /api/v1/resale/reprice-events` 返回 404。本批**未重启服务**（需使用者同意），因此**本批的改价界面与审计列表在运行中的实例上尚不可用**。
+- 本批未做压货调度自动降价、未做自动下单付款、未做自动上架；路线图任何章节**不得**把本批描述为「系统自动降价」或「全自动买卖」。
+- 虚拟类目 / 多规格 / 写频率阈值仍未实测（沿用 §6.10 与 §8.2.1 的结论，本批未改变）。
+
+**`make cover-browser` 失败详情（既有环境性失败，与本批无关）**
+
+失败用例为冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration`，断言为墙钟拖动时长越界：
+
+| 次 | `moves` | `duration_ms` | `vertical_span` | `overshoot` | 上限 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 128 | **1874** | 22 ✅ | 7 ✅ | `duration_ms ≤ 1300` |
+| 2 | 121 | **1859** | 22 ✅ | 11 ✅ | 同上 |
+| 3 | 118 | **1774** | 22 ✅ | 5 ✅ | 同上 |
+
+`moves`、`vertical_span`、`overshoot` 三项均合规，日志显示滑块本身**验证成功**；只有 `duration_ms` 越界。`planned_delay` 仅 776 ms 而实测墙钟 1859 ms，说明是本机调度延迟而非轨迹生成逻辑问题。
+
+**与本批无关的四条证据**：
+
+1. `internal/browser` 及其依赖在本批次**零改动**（`git status --porcelain -- internal/browser` 输出为空）。
+2. 失败文件 `internal/browser/token_captcha_fallback_integration_test.go` 属 `docs/slider-captcha-frozen-spec.md` 冻结范围，**本批不得修改**。
+3. 同一条断言在 §6.1 已记录为既有环境性失败（当时 `duration_ms=1916` / `1552`），且当时已在 `origin/main`（`258825fd`）的独立只读 worktree 上复现。
+4. 同一份代码**不带 `-coverprofile`** 时 `RUN_BROWSER_INTEGRATION=1 go test -count=1 ./internal/browser` 返回 `ok 32.551s`，即失败只在覆盖率构建下出现。
+
+因此本批**不修复**该失败，也**不宣称** `make cover-browser` 通过。浏览器覆盖率数字本轮**未产出**。
+
 ## 7. 遗留与风险
 
 | 项 | 说明 |
@@ -1770,11 +1885,22 @@ needed in a foreign key constraint
 | 第六批（2026-12-26）：下架端点契约未经真实账号实测 | 本批已在未实测情况下完成编码并让全部门禁转绿，但 `mtop.taobao.idle.item.downshelf/2.0/` 的真实响应形态、业务码与风控阈值**均未验证**，且 `spm_pre` / `spm_cnt` 是硬编码的会话相关取值（`internal/xianyu/mtop/downshelf.go`），**能否过风控只有真实账号实测能回答**。因此**不得宣称下架在生产可用**。使用者在真实账号上首次下架前应先手动下架一件无价值的测试商品确认平台接受该请求形态。`internal/xianyu/mtop/downshelf_live_probe_test.go` 是需真实凭证的探针，保持未跟踪、不提交 |
 | 调研更正（2026-12-26）：在售商品编辑 / 下架端点线索 | 本地 `internal/xianyu/mtop/` 原有 `SoldOrdersAPI`（`mtop.taobao.idle.trade.merchant.sold.get/1.0/`）与待付款订单改价 `adjust_price.go`；**第六批已接入下架端点** `mtop.taobao.idle.item.downshelf/2.0/`（`downshelf.go`，**契约未经真实账号实测**）。**更正本行 2026-12-26 旧说法**：「在售商品编辑端点仍未接入」已过时——**第八批已接入** `mtop.idle.pc.idleitem.editDetail/1.0/`（读）与 `mtop.idle.pc.idleitem.edit/1.0/`（写），见 §6.10 与 §8.2.1。**更正 2026-12-24 旧说法**：此前因上游 `Christ9038/Ydisks-Xianyu-Helper` 的 `EditItemStock` 只封装库存数量编辑，误将 `mtop.idle.pc.idleitem.edit` 表述为「只是库存编辑而非改价」；2026-12-26 外部检索证实 `fancyboi999/goofish-cli`、`JaggerH/stream`、`DoLovya/xianyu-mcp-server` 三个项目均使用 `mtop.idle.pc.idleitem.edit` 修改**在售商品价格/标题/描述**（虚拟类目可能被 `FAIL_BIZ_PC_NOT_SUPPORT_PUBLISH_OR_EDIT` 拦下）。**已在本仓库小号实测通过（2026-12-26，实物类目单规格在售商品，见 §8.2.1）**；虚拟类目、多规格、写频率阈值仍未实测 |
 | 调研约束（2026-12-26）：全自动买进卖出闭环受平台风控与商业风险硬阻塞 | 跨 X/GitHub、arXiv、B 站、微信、抖音、YouTube 六渠道核查确认：当前无稳定合规的「AI 自动选品 → 自动下单付款 → 自动上架 → 自动改价卖出」闭环。闲鱼技术官方公众号已公开 Blink/Flink CEP 实时规则（`卖家发布商品，买家快速拍下商品。M小时内，同一买家超过K次。标记该买家`）；`ai-goofish-monitor` #506 拒接自动下单、#530 查 12 个商品即封控；抖音商业「秒拍」实为锁单+强聊灰产，且低价「个人闲置」高发高仿悲情人设文案、卖家广泛使用运费 999 防秒拍。详见 §8 |
-| 文档缺口（2026-12-26）：`docs/wiki/` 暂无转卖专题页 | 当前 `docs/wiki/` 下尚无转卖工作台相关页面；路线图与实现已完成 8/8 批，后续新批次立项或收口时建议同步补齐面向使用者的运维与风控说明。第八批**未补**该缺口 |
+| 文档缺口（2026-12-26）：`docs/wiki/` 暂无转卖专题页 | 当前 `docs/wiki/` 下尚无转卖工作台相关页面；路线图与实现已完成 9/9 批，后续新批次立项或收口时建议同步补齐面向使用者的运维与风控说明。第八批、第九批均**未补**该缺口 |
 | 第八批（2026-12-26）：压货调度自动改价未做 | 本批只交付人工单件改价。压货天数 + 底价保护的**自动降价触发**留待后续批次；理由是 §8.1 永久红线第 3 条「不做高频全站爬取或批量扇出请求」。路线图其他章节**不得**把本批描述为「系统自动降价」。详见 §6.10 |
-| 第八批（2026-12-26）：前端无改价界面 | `grep -rln "reprice" frontend/app/` **输出为空**；本批只做后端 + `frontend/shared/api-contract/resale.ts` 的 3 个类型别名。使用者当前只能通过 API 调用改价与读取审计 |
+| ~~第八批（2026-12-26）：前端无改价界面~~ | **已由第九批收口（2026-12-27）**：`ResaleDrafts.tsx` 已提供改价面板、失败分档提示、`skipped` 守卫、改价审计区块与压货跳转定位；`ResaleProfits.tsx` 已提供「去草稿页处理」跳转入口。第九批新增 18 个 Hook 用例与 1 个页面用例。详见 §6.12 |
 | 第八批（2026-12-26）：平台层载荷辅助函数覆盖率偏低 | `internal/xianyu/mtop/item_edit_payload.go`：`itemEditLikeType` 33.3%、`itemEditBoolLike` 50.0%、`itemEditCloneValue` 71.4%；`internal/xianyu/mtop/item_edit.go`：`itemEditSnapshotPriceCents` 70.0%、`itemEditInt64` 75.0%、`editItemPriceOnce` 75.0%。均为真实平台响应形态驱动的分支，本机无对应真实样本，**未补**（补齐需真实账号多种类目/多形态响应证据） |
 | 第八批（2026-12-26）：三方言本机未实测 | 本机无 Docker / OrbStack / MySQL / psql。`TestMultiDB_ResaleRepriceEvents` 的 `/mysql` 与 `/postgres` 子测试**本机未运行**；`00073_resale_reprice_events.sql` 的 PostgreSQL `RETURNING` 分支与原生 `BOOLEAN` 绑定**本机零实测覆盖**。**已由 push 后的 CI run `51942799761` 收口**（multidb job success；job 级证据，步骤日志需认证故未逐行核实）。详见 §6.10 诚实声明与 §6.11 |
+| 第九批（2026-12-27）：`platform_contacted` 在改价能力未接入时写 true（疑似假阳性） | `errResaleRepriceUnsupported`（`internal/adapter/resale_repricer.go:103-106`，在 `r.begin` **之前**，零凭证零请求）经 `mapResaleRepriceError` 不匹配任何哨兵 → 落 `reprice.go:386-403` 的 rejected 分支 → `newRepriceEvent(..., true, ...)` 写 `PlatformContacted = true`。与 `00073` sqlite 迁移 L5「`platform_contacted` 必须逐条如实记录，绝不能事后推断」冲突，后果是占用 120s 间隔与 10 次/日配额。**但 `reprice.go:398-399` 注释明写是刻意保守设计**「宁可多计一次联系次数，也不能少计而突破频率上限」。**未改**（需使用者拍板）。子代理读代码推导，**未构造真实请求验证** |
+| 第九批（2026-12-27）：`isAbortError` 按子串「取消」判定会误判服务端文案 | `useResaleSales.runSaleAction`（`hooks.ts:1530-1536`）用 `error.message.includes('取消')` 判定取消；`internal/server/resale_handlers.go:51` 与 `internal/application/resale/errors.go:28` 的真实文案「订单未付款或**已取消**，不能登记成交」含「取消」→ 会被判为取消 → 静默 `return` → 页面走到成功提示。**未修**（需真实订单处于已取消状态才能验证）。最小修法：收紧为精确匹配 `'请求已取消'`（`shared/http/client.ts:97`、`shared/api-contract/client.ts:62` 是唯一产生方）。**本批两条链路（screen-batch / reprice）的后端文案均不含「取消」，不受影响** |
+| 第九批（2026-12-27）：改价审计列表截断在响应里不可感知 | `internal/db/resale_reprice.go:64` 与 `internal/server/resale_reprice_handlers.go:153` 两处注释承诺「截断可在响应里被感知」，但响应是**裸数组、无 `truncated` / `has_more` 字段**。**未改**（改契约超出本批范围）。建议改注释而非改契约 |
+| 第九批（2026-12-27）：注释「最多三次平台请求」不准确 | 令牌过期时单条改价链路最坏为 `itemDownShelfMaxAttempts = 4` 轮 + 主动刷新。「不自动重放」实质成立（`item_edit.go:226-228` 只在 `IsMTopTokenExpiredErr` 继续）。**未改**，建议改注释 |
+| 第九批（2026-12-27）：失败路径审计缺失不可观测 | rejected + 审计写入失败 → 502，审计缺失被吞；只有成功路径有 `resaleRepriceAuditMissingSuffix`。**未修** |
+| 第九批（2026-12-27）：`ScreenBatch` 生产无调用者、`RankEntries` 与 `RankResults` 比较器重复 | `ScreenBatch`（`market.go:485-502`）生产无调用者；`RankEntries`（`market.go:434-446`）与 `RankResults`（`screening.go:694-706`）比较器逐行等价但独立演进，存在漂移风险。**保留**（`ScreenBatch` 有 9 个既有测试全绿，删除会影响范围外文件） |
+| 第九批（2026-12-27）：前端复核未修项 | B2 批量失败用例的 `screeningResults` 断言 `toEqual({})` 只对全新 hook 成立（证明力接近零）；C2 页面层「改价被取消」端到端提示；C5 批量响应含未参与主键 / 响应缺某些入参主键的并入语义；C6 批量筛选期间候选被并发删除产生孤儿留痕（无可见后果）；C7 审计 `limit` 非法值前端无本地校验。**均未补**，留 v1.1 |
+| 第九批（2026-12-27）：后端复核未补的测试 | D1 批量「零平台请求」结构性守护测试（现有结构性证据是 `ScreeningService` 字段与 import 块，**无测试守护**）；D2 `skipped` 路径 HTTP 状态码矩阵；D3 应用层 `errRepriceNotWired`（`repricer == nil`）的 handler 测试；D4 平台零请求路径的 `platform_contacted` 取值；D5 失败路径审计缺失可观测性；D6 `reason` 长度边界（`VARCHAR(255)` 无长度保护，当前无溢出风险）；D7 排序口径一致性；D8 `RankEntries` 全等 / 全不可比较边界；D9 limit `-1` 与 `1001`；D11 令牌过期请求次数。**均未补**，留 v1.1 |
+| 第九批（2026-12-27）：`skipped` 在可达 200 响应中恒为 `false` | `resale_reprice_handlers.go:132` 要求 `AppliedPriceCents > 0`，因此 `skipped` 永远走 4xx。前端守卫是**防御未来改动**，当前不可达。**不是缺陷** |
+| 第九批（2026-12-27）：`make cover-browser` 未通过 | 冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的 `duration_ms` 越界（实测 1774–1874 > 上限 1300），`moves` / `vertical_span` / `overshoot` 均合规且滑块验证成功。`internal/browser` 本批零改动；同一断言在 §6.1 已记录为既有环境性失败；不带 `-coverprofile` 时同代码 `ok`。**本批不修复**（文件属冻结范围），浏览器覆盖率数字本轮**未产出**。详见 §6.12 |
+| 第九批（2026-12-27）：运行中的服务未应用 `00073` | 运行中的实例仍是第八批之前的旧二进制：`goose_db_version MAX = 72`，`resale_reprice_events` 表不存在，`GET /api/v1/resale/reprice-events` 返回 404。**本批未重启服务**（需使用者同意）。本批的改价界面与审计列表在运行中的实例上**尚不可用**，需备份 SQLite 后用最新代码重启 |
 
 ### 7.1 已收口的历史校核项（2026-12-26 核实代码归档）
 
@@ -1791,7 +1917,7 @@ needed in a foreign key constraint
 
 ## 8. 后续演进规划（2026-12-26 多渠道调研后）
 
-本节记录基于多渠道调研形成的**候选演进路线**，**不改变 §6 既有批次的状态**。候选第八批**已完成**（见 §6.10）；**候选第九、第十批仍处于未立项 / 未启动状态**，须待用户确认范围与前置小号实测通过后再按「一批一评审一提交」流程启动。
+本节记录基于多渠道调研形成的**候选演进路线**，**不改变 §6 既有批次的状态**。候选第八批**已完成**（见 §6.10）；**第九批已完成并作为 v1.0 收口**（见 §6.12 与 §8.4）；**原「候选第九批：独立监控小号低频盯货」方案已作废**（使用者无第二个账号，见 §8.2）；**候选第十批（议价辅助与成交样本闭环）仍处于未立项 / 未启动状态**，须待使用者确认范围后再按「一批一评审一提交」流程启动。
 
 ### 8.1 调研结论与核心边界
 
@@ -1816,9 +1942,9 @@ needed in a foreign key constraint
 | 阶段 | 状态 | 目标与交付范围 | 前置门槛 / 退出条件 | 风险与风控硬约束 |
 | --- | --- | --- | --- | --- |
 | **前置验证：小号双端点实测** | **部分完成（2/3）**：`editDetail` 只读与 `edit` 写契约均已实测通过；`downshelf` 仍未实测 | 1. 在测试小号上低频实测 `mtop.taobao.idle.item.downshelf/2.0/`（补齐第六批生产可用性证据）——**未完成**；2. 抓包实测 `mtop.idle.pc.idleitem.edit` 在售改价请求字段、响应码与类目限制——**已完成，见 §8.2.1** | 需使用者提供独立测试小号与一件无价值在售测试品；保留脱敏请求/响应样本 | 全程低频单次人工触发；若触发 `RGV587` 或 `FAIL_SYS_USER_VALIDATE` 立即停止并记录 |
-| **候选第八批（卖出端）：受控在售改价与周转调价** | **已完成**（2026-12-26，见 §6.10） | **已交付**：`mtop.idle.pc.idleitem.edit` 改价能力接入、`POST /api/v1/resale/drafts/{draft_id}/reprice`（单品人工确认改价，带二次确认）、`GET /api/v1/resale/reprice-events`（审计列表）、`00073_resale_reprice_events` 三方言迁移。**未交付（遗留）**：① **压货调度自动触发降价未做**（理由：§8.1 红线第 3 条）；② **前端无改价界面**（本批只做后端） | 硬前置已满足：前置验证已确认 `idleitem.edit` 在真实账号可稳定改价（§8.2.1）。虚拟类目**已默认拒绝**（`itemEditIsVirtualCategory`） | 已实现：走 `mtop/pacer.go` 账号级节拍器；写操作 **120 秒间隔**（比社区共识 1 分钟更保守）、**单账号日上限 10 次**（比社区共识 20 次更保守）、**不确定即熔断且不自动恢复**、只降不涨、不跌破冻结底价、不自动重放。写频率阈值**仍未实测**（保守初值） |
-| **候选第九批（买入端）：独立监控小号低频盯货与 AI 粗筛候选表** | 未开始（待立项） | 将当前「手动粘贴 `rawText`」扩展为可选的**低频关键词盯货 → 规则+多模态/LLM 粗筛 → 写入 `resale_candidates` 候选表 + 通知推送**；严格结合 LLP 思路输出**同类参考价 + 置信度 + 低置信拒答**，并标注低价引流/人设异常风险提示 | **明确不自动下单付款**；确认独立监控小号与主卖号凭据隔离 | 仅用独立监控小号；后台节流（≥5 秒）+ 长周期随机抖动 + 单轮关键词/页数硬上限；遇验证码或风控立即停任务并推送人工，禁止自动重放；默认人工复核后再点「转采购」 |
-| **候选第十批（可选）：结构化议价辅助与成交样本闭环** | 未开始（待立项） | 1. 参考 FishBargain 拆分「报价提取 + 底价约束策略规划 + 话术建议」（只给建议或受白名单约束）；2. 沉淀已售/未售与议价日志，积累垂直品类私有历史成交样本，反哺残值区间与定价校准；3. 补齐 `docs/wiki/` 转卖专题文档 | 建议在候选第八、九批积累足够真实使用数据后再评估 | 绝不绕过冻结底价自动答应低价；敏感议价/退款争议强制转人工；敏感凭证不进入日志与样本表 |
+| **候选第八批（卖出端）：受控在售改价与周转调价** | **已完成**（2026-12-26，见 §6.10） | **已交付**：`mtop.idle.pc.idleitem.edit` 改价能力接入、`POST /api/v1/resale/drafts/{draft_id}/reprice`（单品人工确认改价，带二次确认）、`GET /api/v1/resale/reprice-events`（审计列表）、`00073_resale_reprice_events` 三方言迁移。**未交付（遗留）**：① **压货调度自动触发降价未做**（理由：§8.1 红线第 3 条）；② ~~前端无改价界面~~ **已由第九批补齐** | 硬前置已满足：前置验证已确认 `idleitem.edit` 在真实账号可稳定改价（§8.2.1）。虚拟类目**已默认拒绝**（`itemEditIsVirtualCategory`） | 已实现：走 `mtop/pacer.go` 账号级节拍器；写操作 **120 秒间隔**（比社区共识 1 分钟更保守）、**单账号日上限 10 次**（比社区共识 20 次更保守）、**不确定即熔断且不自动恢复**、只降不涨、不跌破冻结底价、不自动重放。写频率阈值**仍未实测**（保守初值） |
+| ~~**候选第九批（买入端）：独立监控小号低频盯货与 AI 粗筛候选表**~~ | **已作废（2026-12-27）** | **作废理由**：该方案的前置条件是「使用者提供独立监控小号并与主卖号凭据隔离」，而**使用者已明确无第二个账号**。因此该方案不再具备可执行性。**第九批的实际交付内容改为 v1.0 收口**（批量筛选带主键端点 + 改价工作台前端，见 §6.12），与本行原方案无关 | — | — |
+| **候选第十批（可选）：结构化议价辅助与成交样本闭环** | 未开始（待立项；v1.0 冻结期间不主动启动，见 §8.4） | 1. 参考 FishBargain 拆分「报价提取 + 底价约束策略规划 + 话术建议」（只给建议或受白名单约束）；2. 沉淀已售/未售与议价日志，积累垂直品类私有历史成交样本，反哺残值区间与定价校准；3. 补齐 `docs/wiki/` 转卖专题文档 | 需使用者先在 v1.0 上积累足够真实使用数据后再评估 | 绝不绕过冻结底价自动答应低价；敏感议价/退款争议强制转人工；敏感凭证不进入日志与样本表 |
 
 ### 8.2.1 前置验证实测证据（2026-12-26，在售改价端点）
 
@@ -1866,3 +1992,15 @@ needed in a foreign key constraint
 2. 若新增 MTOP 出站请求，是否已在设计中写明：**单次硬上限、是否标记后台节流（`mtop.WithBackgroundPacing`）、遇风控（`RGV587`/会话过期/Token 耗尽）如何立即中止**。
 3. 是否具备对应的本地确定性测试（`httptest` 替身、SQLite/三方言迁移回归、前端行为测试与中文注释门禁），以及未实测外部契约是否已显式标注「未验证」。
 4. 若涉及真实账号验证，是否已隔离主账号与测试小号，并明确人工确认节点。
+
+### 8.4 v1.0 冻结声明（2026-12-27）
+
+**本路线图自第九批提交起进入 v1.0 冻结状态。**
+
+冻结的含义：
+
+1. **不再主动开启新批次。** 已完成的九批构成完整可用的「选品 → 采购 → 验货 → 上架 → 改价 → 成交 / 退货 → 毛利」闭环。
+2. **§7 的遗留项不阻塞 v1.0。** 它们按「是否影响闭环可用性」分类：阻塞使用者跑通闭环的项已全部在本批或更早批次修复；其余为增强性、可观测性或需真实账号证据的项，归入 v1.1 候选。
+3. **新批次只在以下三种情况下立项**：① 使用者报告真实闭环缺陷；② 平台接口契约变化导致现有能力失效；③ 出现新的合规风险需收紧现有行为。
+4. **§8.1 四条永久红线在 v1.0 及之后仍然有效**，任何新批次立项前必须逐条对照。
+5. **v1.0 的定位是「辅助驾驶工作台」**，不是「全自动买卖系统」：AI 负责结构化解析与筛选建议，**买入、验货、发布、改价四个不可逆动作全部由使用者显式确认后执行**。

@@ -112,6 +112,23 @@ type resaleScreeningResultResponse struct {
 	Warnings []string `json:"warnings"`
 }
 
+// resaleCandidateScreenBatchRequest 是批量筛选候选的请求 DTO。
+// 候选主键由调用方显式给出：服务端不猜「全部候选」，否则一次请求就能扫完整个选品池，
+// 与应用层单批硬上限的意图相悖。
+type resaleCandidateScreenBatchRequest struct {
+	// CandidateIDs 是待筛选的候选主键列表；省略或空数组表示不筛选任何候选，合法且返回空数组。
+	CandidateIDs []int64 `json:"candidate_ids"`
+}
+
+// resaleCandidateScreeningEntryResponse 把一条筛选结论与它所属的候选主键绑定后返回。
+// 批量结果已按日均毛利重排，主键是调用方把结论对应回具体候选的唯一依据。
+type resaleCandidateScreeningEntryResponse struct {
+	// CandidateID 是该结论所属的候选主键。
+	CandidateID int64 `json:"candidate_id"`
+	// Result 是该候选的四层筛选结论与留痕，形状与单条筛选端点完全一致。
+	Result resaleScreeningResultResponse `json:"result"`
+}
+
 // newResaleParsedCandidateResponse 把应用层解析结果转换为响应 DTO。
 // Confidence 与 Notes 在「尚未解析」时为 nil，必须归一化为空对象与空数组，否则响应 JSON 会输出 null 而不符合 array/object 契约。
 func newResaleParsedCandidateResponse(parsed resaleapp.ParsedCandidate) resaleParsedCandidateResponse {
@@ -181,4 +198,18 @@ func newResaleScreeningResultResponse(result resaleapp.ScreeningResult) resaleSc
 		ProfitPerDay: resaleapp.FormatCents(result.ProfitPerDayCents), PressureDays: result.PressureDays,
 		Warnings: warnings,
 	}
+}
+
+// newResaleCandidateScreeningEntryResponses 把应用层带主键的筛选条目切片转换为响应 DTO 切片；空结果必须返回 [] 而不是 null。
+func newResaleCandidateScreeningEntryResponses(entries []resaleapp.ScreeningEntry) []resaleCandidateScreeningEntryResponse {
+	// out 预分配与入参等长的切片，保证空结果仍是非 nil 的空数组。
+	out := make([]resaleCandidateScreeningEntryResponse, 0, len(entries))
+	// entry 是当前待转换的带主键筛选条目。
+	for _, entry := range entries {
+		out = append(out, resaleCandidateScreeningEntryResponse{
+			CandidateID: entry.CandidateID,
+			Result:      newResaleScreeningResultResponse(entry.Result),
+		})
+	}
+	return out
 }

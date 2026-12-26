@@ -316,6 +316,17 @@ export interface ResaleScreeningLayer {
   value: string;
 }
 
+/**
+ * ResaleScreeningEntry 是带候选主键的筛选结论，用于批量筛选。
+ * 批量响应已按日均毛利降序重排，主键是把结论对应回具体候选的唯一依据；不可比较的条目排在末尾。
+ */
+export interface ResaleScreeningEntry {
+  /** candidateId 是该结论所属的候选主键。 */
+  candidateId: number;
+  /** result 是该候选的四层筛选完整结论；形状与单条筛选完全一致。 */
+  result: ResaleScreeningResult;
+}
+
 /** ResaleScreeningResult 是单条候选四层筛选的完整结论；calibrated 为 false 时预期售价不可信。 */
 export interface ResaleScreeningResult {
   /** decision 是最终建议，取值 buy / watch / pass。 */
@@ -575,6 +586,19 @@ export interface ResaleDraftsProps {
   libraryImageIDPicker?: LibraryImageIDPickerComponent;
   /** resaleLocationPicker 是应用壳按需注入的发货地选择器；缺省时草稿页不显示发货地入口。 */
   resaleLocationPicker?: ResaleLocationPickerComponent;
+  /** focusPurchaseId 是从压货提醒跳转过来时需要定位的采购单主键；缺省或 0 表示没有跳转来源，页面不定位任何草稿。 */
+  focusPurchaseId?: number;
+  /** onRepriceTargetHandled 是页面消费完跳转目标后的回调；缺省时页面定位完直接忽略，不影响其他功能。 */
+  onRepriceTargetHandled?: () => void;
+}
+
+/** ResaleProfitsProps 描述毛利与压货页面从应用壳接收的可选注入项。 */
+export interface ResaleProfitsProps {
+  /**
+   * onOpenReprice 在使用者点击「去草稿页处理」时把该压货采购单主键交给应用壳，由应用壳跳转到上架草稿页定位对应草稿。
+   * 缺省时页面不渲染任何跳转入口，页面本身永远只读、从不发起改价请求。
+   */
+  onOpenReprice?: (purchaseId: number) => void;
 }
 
 /** RESALE_INSPECTION_RESULT_LABELS 保存验货结论到中文标签的固定映射，供记录列表与编辑器共用。 */
@@ -911,6 +935,67 @@ export interface ResalePressure {
   /** advice 是该采购单的降价建议。 */
   advice: ResalePressureAdvice;
 }
+
+/** ResaleRepriceStatus 是改价审计事件的状态；uncertain 表示结果不确定，永久禁止自动重放。 */
+export type ResaleRepriceStatus = 'applied' | 'rejected' | 'uncertain' | 'skipped';
+
+/**
+ * ResaleRepriceResult 是一次受控改价的直接结论；金额单位都是元字符串，页面不重算。
+ * skipped 为 true 时平台零请求，因此 appliedPrice 与 beforePrice 都不是新平台事实。
+ */
+export interface ResaleRepriceResult {
+  /** draftId 是被改价的草稿主键。 */
+  draftId: number;
+  /** beforePrice 是改价前平台实际售价，单位为元；"0.00" 表示未取得可信平台快照，不等于零元。 */
+  beforePrice: string;
+  /** appliedPrice 是改价后平台实际生效售价，单位为元；"0.00" 表示价格未生效，不等于零元。 */
+  appliedPrice: string;
+  /** floorPrice 是当时生效的冻结底价，单位为元；底价未确认时为 "0.00"。 */
+  floorPrice: string;
+  /** skipped 表示本次是否被本地闸门拦下；为 true 时平台零请求。 */
+  skipped: boolean;
+  /** reason 是可直接展示的中文原因摘要；不含任何凭证与平台原始错误文本。 */
+  reason: string;
+}
+
+/** ResaleRepriceEvent 是改价审计事件；追加式事实记录，不存在更新或删除语义。 */
+export interface ResaleRepriceEvent {
+  /** id 是审计事件主键。 */
+  id: number;
+  /** purchaseId 是关联采购单主键；前置事实未确认时为 0。 */
+  purchaseId: number;
+  /** draftId 是关联草稿主键。 */
+  draftId: number;
+  /** cookieId 是执行改价的账号标识；前置事实未确认时为空串。 */
+  cookieId: string;
+  /** itemId 是平台商品标识；前置事实未确认时为空串。 */
+  itemId: string;
+  /** beforePrice 是改价前平台实际售价，单位为元；"0.00" 表示未取得可信快照。 */
+  beforePrice: string;
+  /** afterPrice 是改价目标价，单位为元；价格未生效时为 "0.00"。 */
+  afterPrice: string;
+  /** floorPrice 是当时生效的冻结底价，单位为元；底价未确认时为 "0.00"。 */
+  floorPrice: string;
+  /** status 是本次尝试的结果；uncertain 必须显式提示不可自动重放。 */
+  status: ResaleRepriceStatus;
+  /** platformContacted 表示本次尝试是否真的向平台发出了请求；本地闸门拦下时为 false。 */
+  platformContacted: boolean;
+  /** reason 是可直接展示的中文原因摘要；不含任何凭证与商品标题正文。 */
+  reason: string;
+  /** createdAt 是事件时间（Unix 秒）。 */
+  createdAt: number;
+}
+
+/** RESALE_REPRICE_STATUS_LABELS 保存改价审计状态到中文标签的固定映射；未知取值由调用方回落到原始标识。 */
+export const RESALE_REPRICE_STATUS_LABELS: Readonly<Record<ResaleRepriceStatus, string>> = {
+  applied: '已生效',
+  rejected: '平台拒绝',
+  uncertain: '结果不确定',
+  skipped: '本地闸门拦下',
+};
+
+/** RESALE_REPRICE_EVENTS_DEFAULT_LIMIT 是读取改价审计列表的默认条数；服务端会把更大的值压到 1000。 */
+export const RESALE_REPRICE_EVENTS_DEFAULT_LIMIT = 50;
 
 /** emptyResaleSaleDraft 返回一份空白销售单登记草稿；订单标识必填，成交时间 0 表示交给服务端按当前时间写入。 */
 export const emptyResaleSaleDraft = (): ResaleSaleDraft => ({

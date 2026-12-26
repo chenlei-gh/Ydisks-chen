@@ -128,6 +128,53 @@ func TestResaleCandidateHandlersContract(t *testing.T) {
 		t.Fatalf("筛选不得清空回收底价: %+v", afterScreen)
 	}
 
+	// 批量筛选：空批量合法且返回空数组；带主键的结论才能在重排后对应回具体候选。
+	// rec 保存 resaleRequest 的返回结果。
+	if rec := resaleRequest(t, handler, session, http.MethodPost, "/api/v1/resale/candidates/screen-batch",
+		[]byte(`{"candidate_ids":[]}`)); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("空批量筛选必须返回 200 与空数组: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 省略 candidate_ids 字段同样合法：契约与 DTO 都把它声明为可选，因此必须返回 200 与空数组而不是 400。
+	// rec 保存 resaleRequest 的返回结果。
+	if rec := resaleRequest(t, handler, session, http.MethodPost, "/api/v1/resale/candidates/screen-batch",
+		[]byte(`{}`)); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("省略主键列表的批量筛选必须返回 200 与空数组: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// batched 保存批量筛选的响应。
+	batched := resaleRequest(t, handler, session, http.MethodPost, "/api/v1/resale/candidates/screen-batch",
+		[]byte(`{"candidate_ids":[`+itoa(candidate.ID)+`]}`))
+	// batchEntries 保存带主键的批量筛选结论。
+	var batchEntries []resaleCandidateScreeningEntryResponse
+	// err 保存 Unmarshal 调用的失败原因。
+	if err := json.Unmarshal(batched.Body.Bytes(), &batchEntries); err != nil || batched.Code != http.StatusOK {
+		t.Fatalf("batch screen status=%d body=%s", batched.Code, batched.Body.String())
+	}
+	if len(batchEntries) != 1 || batchEntries[0].CandidateID != candidate.ID {
+		t.Fatalf("批量筛选结论必须带候选主键: %+v", batchEntries)
+	}
+	// 批量结论与单条筛选同形状：调用方按同一套留痕展示，不为批量另开一套字段。
+	if batchEntries[0].Result.Decision != "watch" || len(batchEntries[0].Result.Layers) != 4 || batchEntries[0].Result.Calibrated {
+		t.Fatalf("批量结论必须与单条筛选同形状: %+v", batchEntries[0].Result)
+	}
+	// rec 保存 resaleRequest 的返回结果。
+	if rec := resaleRequest(t, handler, session, http.MethodPost, "/api/v1/resale/candidates/screen-batch",
+		[]byte(`{`)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("批量筛选坏 JSON status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// rec 保存 resaleRequest 的返回结果。
+	if rec := resaleRequest(t, handler, session, http.MethodPost, "/api/v1/resale/candidates/screen-batch",
+		[]byte(`{"candidate_ids":[999999]}`)); rec.Code != http.StatusNotFound {
+		t.Fatalf("批量筛选不存在的候选 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 超过单批硬上限必须 400 且不触碰任何候选：批量是本地计算，但也不允许一次扫完整个选品池。
+	// tooManyIDs 是 101 个主键的 JSON 数组字面量，比应用层硬上限多一个。
+	tooManyIDs := strings.Repeat("1,", 100) + "1"
+	// rec 保存 resaleRequest 的返回结果。
+	if rec := resaleRequest(t, handler, session, http.MethodPost, "/api/v1/resale/candidates/screen-batch",
+		[]byte(`{"candidate_ids":[`+tooManyIDs+`]}`)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("超上限批量筛选 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
 	// 人工覆盖结论：使用者可以推翻筛选建议，结论取值由应用层校验。
 	// rec 保存 resaleRequest 的返回结果。
 	if rec := resaleRequest(t, handler, session, http.MethodPut, candidatePath+"/decision",
@@ -261,6 +308,8 @@ func TestResaleCandidateEndpointsRequireAuth(t *testing.T) {
 		{http.MethodPut, "/api/v1/resale/candidates/1/resale-floor"},
 		{http.MethodDelete, "/api/v1/resale/candidates/1"},
 		{http.MethodPost, "/api/v1/resale/candidates/1/screen"},
+		// 批量筛选：未登录必须先 401，不得落到 404 泄露「候选是否存在」。
+		{http.MethodPost, "/api/v1/resale/candidates/screen-batch"},
 		// 候选 → 采购单：未登录必须先 401，不得落到 404 泄露「候选是否存在」。
 		{http.MethodPost, "/api/v1/resale/candidates/1/purchases"},
 	}

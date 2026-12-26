@@ -15,6 +15,14 @@ export interface DeliveryRuleTarget {
   requestId: number;
 }
 
+// RepriceTarget 描述压货提醒页跳转到上架草稿页时需要携带的目标信息。
+export interface RepriceTarget {
+  // purchaseId 表示需要在草稿页定位的采购单主键。
+  purchaseId: number;
+  // requestId 用于区分对同一采购单的连续两次跳转。
+  requestId: number;
+}
+
 // AuthenticatedShellProps 描述认证后应用壳需要的导航、权限和联动回调。
 export interface AuthenticatedShellProps {
   // activeTab 表示当前正在展示的业务页面标识。
@@ -25,6 +33,8 @@ export interface AuthenticatedShellProps {
   collapsed: boolean;
   // deliveryRuleTarget 表示待传递给规则页的商品发货目标。
   deliveryRuleTarget?: DeliveryRuleTarget;
+  // repriceTarget 表示待传递给上架草稿页的压货改价目标；缺省表示当前没有跳转来源。
+  repriceTarget?: RepriceTarget;
   // onToggleCollapsed 负责切换侧边栏折叠状态。
   onToggleCollapsed: () => void;
   // onNavigate 负责切换业务页面并同步外部路由。
@@ -35,6 +45,10 @@ export interface AuthenticatedShellProps {
   onConfigureDelivery: (target: DeliveryRuleTarget) => void;
   // onDeliveryTargetHandled 负责确认规则页已经消费跳转目标。
   onDeliveryTargetHandled: () => void;
+  // onOpenReprice 负责接收压货提醒页发起的改价跳转目标；缺省时压货页不渲染任何跳转入口。
+  onOpenReprice?: (purchaseId: number) => void;
+  // onRepriceTargetHandled 负责确认上架草稿页已经消费改价跳转目标。
+  onRepriceTargetHandled?: () => void;
 }
 
 // Dashboard 是按需加载的仪表盘页面，避免首屏同步载入图表依赖。
@@ -110,10 +124,16 @@ export interface AppContentProps {
   isAdmin: boolean;
   // deliveryRuleTarget 表示商品页传递给规则页的目标信息。
   deliveryRuleTarget?: DeliveryRuleTarget;
+  // repriceTarget 表示压货提醒页传递给上架草稿页的改价目标信息；缺省表示当前没有跳转来源。
+  repriceTarget?: RepriceTarget;
   // onConfigureDelivery 负责接收商品页面发起的规则配置目标。
   onConfigureDelivery: (target: DeliveryRuleTarget) => void;
   // onDeliveryTargetHandled 负责确认规则页已经消费跳转目标。
   onDeliveryTargetHandled: () => void;
+  // onOpenReprice 负责接收压货提醒页发起的改价跳转目标；缺省时压货页不渲染任何跳转入口。
+  onOpenReprice?: (purchaseId: number) => void;
+  // onRepriceTargetHandled 负责确认上架草稿页已经消费改价跳转目标。
+  onRepriceTargetHandled?: () => void;
   // onNavigateToItems 在模板批次启动后跳转到商品页查看批量铺货进度。
   onNavigateToItems?: () => void;
 }
@@ -123,8 +143,11 @@ export const AppContent: React.FC<AppContentProps> = ({
   activeTab,
   isAdmin,
   deliveryRuleTarget,
+  repriceTarget,
   onConfigureDelivery,
   onDeliveryTargetHandled,
+  onOpenReprice,
+  onRepriceTargetHandled,
   onNavigateToItems,
 }) => {
   // handleConfigureDelivery 将商品页面对象转换成路由壳使用的最小联动载荷。
@@ -158,9 +181,9 @@ export const AppContent: React.FC<AppContentProps> = ({
       case 'resale-market': return <ResaleMarket />;
       case 'resale-candidates': return <ResaleCandidates />;
       case 'resale-inspections': return <ResaleInspections libraryImageIDPicker={LibraryImageIDPicker} />;
-      case 'resale-drafts': return <ResaleDrafts libraryImageIDPicker={LibraryImageIDPicker} resaleLocationPicker={ResaleLocationPicker} />;
+      case 'resale-drafts': return <ResaleDrafts libraryImageIDPicker={LibraryImageIDPicker} resaleLocationPicker={ResaleLocationPicker} focusPurchaseId={repriceTarget?.purchaseId} onRepriceTargetHandled={onRepriceTargetHandled} />;
       case 'resale-sales': return <ResaleSales />;
-      case 'resale-profits': return <ResaleProfits />;
+      case 'resale-profits': return <ResaleProfits onOpenReprice={onOpenReprice} />;
       case 'notifications': return <Notifications isAdmin={isAdmin} />;
       case 'logs': return isAdmin ? <RuntimeLogs /> : <Dashboard />;
       case 'settings': return isAdmin ? <Settings /> : <Dashboard />;
@@ -181,11 +204,14 @@ const AuthenticatedShell: React.FC<AuthenticatedShellProps> = ({
   isAdmin,
   collapsed,
   deliveryRuleTarget,
+  repriceTarget,
   onToggleCollapsed,
   onNavigate,
   onLogout,
   onConfigureDelivery,
   onDeliveryTargetHandled,
+  onOpenReprice,
+  onRepriceTargetHandled,
 }) => {
   // buildInfo 保存壳层加载的公开构建版本，侧边栏保持为无请求的共享展示组件。
   const [buildInfo, setBuildInfo] = useState<BuildInfo>({ version: 'dev', commit: 'unknown' });
@@ -228,8 +254,11 @@ const AuthenticatedShell: React.FC<AuthenticatedShellProps> = ({
           activeTab={activeTab}
           isAdmin={isAdmin}
           deliveryRuleTarget={deliveryRuleTarget}
+          repriceTarget={repriceTarget}
           onConfigureDelivery={onConfigureDelivery}
           onDeliveryTargetHandled={onDeliveryTargetHandled}
+          onOpenReprice={onOpenReprice}
+          onRepriceTargetHandled={onRepriceTargetHandled}
           onNavigateToItems={/* 批次启动后进入商品页查看进度。 */ () => onNavigate('items')}
         />
       </div>

@@ -33,6 +33,10 @@ export type ResaleFloorRequestTransport = components['schemas']['ResaleFloorRequ
 export type ResaleScreeningLayerTransport = components['schemas']['ResaleScreeningLayer'];
 /** ResaleScreeningResultTransport 表示生成的四层筛选完整结论响应；calibrated 为 false 时预期售价不可信。 */
 export type ResaleScreeningResultTransport = components['schemas']['ResaleScreeningResult'];
+/** ResaleCandidateScreenBatchRequestTransport 表示生成的批量筛选请求；candidate_ids 为空数组时合法且服务端返回空数组。 */
+export type ResaleCandidateScreenBatchRequestTransport = components['schemas']['ResaleCandidateScreenBatchRequest'];
+/** ResaleCandidateScreeningEntryTransport 表示生成的带候选主键的筛选结论；响应已按日均毛利重排，主键是对应回具体候选的唯一依据。 */
+export type ResaleCandidateScreeningEntryTransport = components['schemas']['ResaleCandidateScreeningEntry'];
 /** ResaleInspectionTransport 表示生成的验货记录响应；记录只能追加，门禁只读最新一条的结论。 */
 export type ResaleInspectionTransport = components['schemas']['ResaleInspection'];
 /** ResaleInspectionRequestTransport 表示生成的验货记录请求；结论取值只有通过与不通过，不做未知即通过兜底。 */

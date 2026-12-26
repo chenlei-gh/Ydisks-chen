@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   addResaleCandidate,
@@ -7,10 +7,11 @@ import {
   deleteResaleCandidate,
   listResaleCandidates,
   screenResaleCandidate,
+  screenResaleCandidatesBatch,
   updateResaleCandidateDecision,
   updateResaleCandidateResaleFloor,
 } from '../api';
-import type { ResaleCandidate, ResalePurchase, ResaleScreeningResult } from '../types';
+import type { ResaleCandidate, ResalePurchase, ResaleScreeningEntry, ResaleScreeningResult } from '../types';
 import ResaleCandidates from './ResaleCandidates';
 
 vi.mock('../api', /* resaleCandidatesApiMockFactory 提供选品池页面所需的全部接口替身。 */ () => ({
@@ -19,6 +20,7 @@ vi.mock('../api', /* resaleCandidatesApiMockFactory 提供选品池页面所需�
   deleteResaleCandidate: vi.fn(),
   listResaleCandidates: vi.fn(),
   screenResaleCandidate: vi.fn(),
+  screenResaleCandidatesBatch: vi.fn(),
   updateResaleCandidateDecision: vi.fn(),
   updateResaleCandidateResaleFloor: vi.fn(),
 }));
@@ -33,6 +35,8 @@ const decisionMock = vi.mocked(updateResaleCandidateDecision);
 const removeMock = vi.mocked(deleteResaleCandidate);
 // screenMock 是四层筛选请求的可控替身。
 const screenMock = vi.mocked(screenResaleCandidate);
+// screenBatchMock 是批量四层筛选请求的可控替身；一次点击只对应一次本地批量计算，不产生任何平台请求。
+const screenBatchMock = vi.mocked(screenResaleCandidatesBatch);
 // createPurchaseMock 是候选转采购请求的可控替身。
 const createPurchaseMock = vi.mocked(createPurchaseFromCandidate);
 // floorMock 是回收底价保存请求的可控替身。
@@ -79,6 +83,12 @@ const uncalibratedScreening: ResaleScreeningResult = {
   profitPerDay: '0.00', pressureDays: 0, warnings: [],
 };
 
+// batchEntries 是批量筛选按日均毛利降序重排后的带主键结论；候选 #9 流动性未知无法估算，因此被服务端置尾。
+const batchEntries: ResaleScreeningEntry[] = [
+  { candidateId: 8, result: screening },
+  { candidateId: 9, result: uncalibratedScreening },
+];
+
 // createdPurchase 是候选转采购成功后服务端返回的采购单；底价由服务端冻结。
 const createdPurchase: ResalePurchase = {
   id: 31, candidateId: 8, sourceItemId: 'src-9', sourceUrl: 'https://example.invalid/item/9', title: 'iPad Pro 11',
@@ -99,6 +109,7 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     decisionMock.mockResolvedValue();
     removeMock.mockResolvedValue();
     screenMock.mockResolvedValue(screening);
+    screenBatchMock.mockResolvedValue([]);
     createPurchaseMock.mockResolvedValue(createdPurchase);
     floorMock.mockResolvedValue(parsedCandidate);
     alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
@@ -465,5 +476,109 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     await waitFor(/* lateAssertion 等待落地后的唯一一次刷新写入新事实。 */ () => expect(screen.getByText('¥700.00')).toBeTruthy());
     expect(screen.queryByText('¥880.00')).toBeNull();
     expect(listMock).toHaveBeenCalledTimes(2);
+  });
+
+  test('批量筛选一次提交全部主键并在独立面板展示排序且候选列表顺序不变', /* 当前回调验证排序结果只在独立面板呈现，候选列表顺序是用户扫读依据、不得重排。 */ async () => {
+    screenBatchMock.mockResolvedValue(batchEntries);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '一键筛选全部候选' }));
+    await waitFor(/* batchAssertion 等待批量筛选请求完成。 */ () => expect(screenBatchMock).toHaveBeenCalledWith([8, 9], expect.anything()));
+
+    // rankingPanel 是批量筛选排序面板；它与候选卡片是并列的两个区域，排序只在这里呈现。
+    const rankingPanel = screen.getByLabelText('批量筛选排序');
+    expect(within(rankingPanel).getByText('按日均毛利从高到低排列；日均毛利无法估算的条目排在末尾。候选列表顺序不变。')).toBeTruthy();
+    // rankedItems 是面板内的排序条目，按服务端给出的日均毛利降序排列。
+    const rankedItems = within(rankingPanel).getAllByRole('listitem');
+    expect(rankedItems).toHaveLength(2);
+    expect(rankedItems[0].textContent).toContain('候选 #8');
+    expect(rankedItems[0].textContent).toContain('建议买');
+    expect(rankedItems[0].textContent).toContain('¥40.00/天');
+    expect(rankedItems[1].textContent).toContain('候选 #9');
+    expect(rankedItems[1].textContent).toContain('观察');
+    expect(rankedItems[1].textContent).toContain('无法估算');
+
+    // cardHeadings 是候选卡片标题，按 DOM 顺序对应候选 #8 与 #9；批量筛选不得让它们交换位置。
+    const cardHeadings = screen.getAllByRole('heading', { level: 3 }).map(/* heading 是其中一张候选卡片的标题。 */ heading => heading.textContent);
+    expect(cardHeadings).toEqual(['Apple iPad Pro 11', '未识别品牌 未识别型号']);
+    expect(screen.getByRole('status').textContent).toContain('已批量筛选 2 条候选');
+    expect(listMock).toHaveBeenCalledTimes(2);
+  });
+
+  test('批量筛选按候选主键把留痕写回每张卡片', /* 当前回调验证响应顺序已重排，写回必须按主键对应而不是按位置对应。 */ async () => {
+    screenBatchMock.mockResolvedValue([{ candidateId: 9, result: uncalibratedScreening }, { candidateId: 8, result: screening }]);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '一键筛选全部候选' }));
+    await waitFor(/* firstTraceAssertion 等待候选 #8 的留痕写回。 */ () => expect(screen.getByText('四层筛选结论：建议买')).toBeTruthy());
+    expect(screen.getByText('四层筛选结论：观察')).toBeTruthy();
+    expect(screen.getByText('日均毛利：¥40.00/天')).toBeTruthy();
+    expect(screen.getByText('日均毛利：无法估算')).toBeTruthy();
+  });
+
+  test('选品池为空时不发起批量筛选请求并提示先录入', /* 当前回调验证空列表的批量请求必然为空，必须在发起前就拦下。 */ async () => {
+    listMock.mockResolvedValue([]);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '一键筛选全部候选' }));
+    expect(screen.getByRole('status').textContent).toContain('选品池里还没有候选，先录入一条再批量筛选');
+    expect(screenBatchMock).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('批量筛选排序')).toBeNull();
+  });
+
+  test('批量筛选失败时提示原因且不渲染排序面板', /* 当前回调验证失败不会渲染出空白的排序面板。 */ async () => {
+    screenBatchMock.mockRejectedValueOnce(new Error('候选 #9 不存在'));
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '一键筛选全部候选' }));
+    await waitFor(/* noticeAssertion 等待批量失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('批量筛选失败：候选 #9 不存在'));
+    expect(screen.queryByLabelText('批量筛选排序')).toBeNull();
+    expect(screenBatchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('批量筛选在飞期间按钮禁用且不发出第二个批量请求', /* 当前回调验证连点不会重复提交同一批主键。 */ async () => {
+    // resolveBatch 控制批量筛选请求的完成时机。
+    let resolveBatch: (value: ResaleScreeningEntry[]) => void = () => undefined;
+    // pendingBatch 是挂起中的批量筛选请求。
+    const pendingBatch = new Promise<ResaleScreeningEntry[]>(/* promiseExecutor 把完成回调交给测试控制，用于制造在飞窗口。 */ resolve => { resolveBatch = resolve; });
+    screenBatchMock.mockReturnValueOnce(pendingBatch);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '一键筛选全部候选' }));
+    // batchButton 是页面级的批量筛选入口；在飞期间必须禁用，源头阻断第二个请求。
+    const batchButton = screen.getByRole('button', { name: '一键筛选全部候选' }) as HTMLButtonElement;
+    expect(batchButton.disabled).toBe(true);
+    fireEvent.click(batchButton);
+    expect(screenBatchMock).toHaveBeenCalledTimes(1);
+
+    await waitFor(/* settleAssertion 等待批量请求落地。 */ async () => {
+      resolveBatch(batchEntries);
+      await pendingBatch;
+    });
+    await waitFor(/* panelAssertion 等待排序面板出现。 */ () => expect(screen.getByLabelText('批量筛选排序')).toBeTruthy());
+    expect((screen.getByRole('button', { name: '一键筛选全部候选' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  test('再次批量筛选覆盖上一次排序结果而不是叠加', /* 当前回调验证面板只呈现最近一次批量结论，否则新旧排序会混在一起无法判读。 */ async () => {
+    screenBatchMock.mockResolvedValueOnce(batchEntries).mockResolvedValueOnce([{ candidateId: 9, result: uncalibratedScreening }]);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '一键筛选全部候选' }));
+    await waitFor(/* firstPanelAssertion 等待首次排序面板出现。 */ () => expect(screen.getByText('候选 #8')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '一键筛选全部候选' }));
+    await waitFor(/* secondNoticeAssertion 等待第二次批量筛选完成。 */ () => expect(screen.getByRole('status').textContent).toContain('已批量筛选 2 条候选'));
+    // secondPanel 是覆盖后的排序面板；上一次结果必须被整体替换而不是追加。
+    const secondPanel = screen.getByLabelText('批量筛选排序');
+    expect(within(secondPanel).getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.queryByText('候选 #8')).toBeNull();
+    expect(screen.getByText('候选 #9')).toBeTruthy();
+    expect(screenBatchMock).toHaveBeenCalledTimes(2);
   });
 });

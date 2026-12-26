@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -408,6 +409,69 @@ func screeningMarketKeywords(parsed ParsedCandidate) []string {
 	return keywords[:min(len(keywords), maxMarketStatsProbes)]
 }
 
+// ScreeningEntry 把一条筛选结论与它所属的候选主键绑在一起。
+//
+// ScreeningResult 刻意不带主键（它是纯函数 Screen 的输出，形状不随调用方式变化），
+// 因此批量结果一旦按日均毛利重排，调用方就再也对不回具体候选——排序丢主键就是这么来的。
+// 本类型只做绑定，不改变 ScreeningResult 的任何字段，排序与展示都直接读 Result。
+type ScreeningEntry struct {
+	// CandidateID 是该结论所属的候选主键；调用方靠它把结论对应回具体候选。
+	CandidateID int64
+	// Result 是该候选的四层筛选结论与留痕，形状与单条筛选完全一致。
+	Result ScreeningResult
+}
+
+// RankEntries 按「毛利 ÷ 压货天数」降序排列带主键的筛选条目。
+//
+// 排序口径与 RankResults 完全一致（可比较条目按日均毛利降序，不可比较条目一律置尾并保持原相对顺序），
+// 但比较的是 Result.ProfitPerDayCents，因此重排后 CandidateID 仍随结论一起移动，不会丢失对应关系。
+// entries 是待排序的条目切片；返回值是新切片，排序只作用于副本，不修改调用方传入的切片，nil 输入返回空切片。
+func RankEntries(entries []ScreeningEntry) []ScreeningEntry {
+	// ranked 是输入的浅拷贝，避免纯函数改写调用方数据。
+	ranked := make([]ScreeningEntry, len(entries))
+	copy(ranked, entries)
+	// less 是稳定排序比较器：可比较条目按日均毛利降序，不可比较条目一律排在其后并保持原相对顺序。
+	sort.SliceStable(ranked, func(left, right int) bool {
+		// leftValue、rightValue 分别是左右条目的日均毛利；0 表示不可比较（无历史成交或压货天数未知）。
+		leftValue, rightValue := ranked[left].Result.ProfitPerDayCents, ranked[right].Result.ProfitPerDayCents
+		// leftComparable、rightComparable 分别表示左右条目是否可比较。
+		leftComparable, rightComparable := leftValue != 0, rightValue != 0
+		if leftComparable != rightComparable {
+			return leftComparable
+		}
+		if !leftComparable {
+			return false
+		}
+		return leftValue > rightValue
+	})
+	return ranked
+}
+
+// ScreenBatchEntries 逐条筛选候选并按日均毛利排序返回带主键的条目；任一候选不存在时立即返回错误。
+//
+// 与 ScreenBatch 的唯一差别是每条结论都带着候选主键，因此重排之后调用方仍能把结论对应回具体候选。
+// 硬上限、遇错即停、幂等与「全程本地计算、零平台请求」等行为与 ScreenBatch 完全一致，不另开一套语义。
+//
+// 硬上限 maxScreenBatchCandidates 条，超出返回 ValidationError 且不触碰任何候选。
+func (s *ScreeningService) ScreenBatchEntries(ctx context.Context, userID int64, candidateIDs []int64) ([]ScreeningEntry, error) {
+	if len(candidateIDs) > maxScreenBatchCandidates {
+		return nil, invalid(fmt.Sprintf("单批筛选最多 %d 条候选", maxScreenBatchCandidates))
+	}
+	// entries 保存按入参顺序筛选出的带主键条目；初始化为空切片，让「空批量」序列化为空数组而不是 null。
+	entries := make([]ScreeningEntry, 0, len(candidateIDs))
+	// candidateID 是当前待筛选的候选主键。
+	for _, candidateID := range candidateIDs {
+		// result、screenErr 保存单条筛选结论与失败原因。
+		result, screenErr := s.ScreenCandidate(ctx, userID, candidateID)
+		if screenErr != nil {
+			return nil, screenErr
+		}
+		entries = append(entries, ScreeningEntry{CandidateID: candidateID, Result: result})
+	}
+	// 排序只作用于副本，不影响调用方传入的候选 id 顺序。
+	return RankEntries(entries), nil
+}
+
 // ScreenBatch 逐条筛选候选并按日均毛利排序返回；任一候选不存在时立即返回错误。
 //
 // 遇到 ErrCandidateNotFound 立即中断而不是跳过：调用方给错了 id 时静默跳过会让人误以为
@@ -415,6 +479,9 @@ func screeningMarketKeywords(parsed ParsedCandidate) []string {
 //
 // 硬上限 maxScreenBatchCandidates 条，超出返回 ValidationError 且不触碰任何候选。
 // 批量筛选会写回候选，对同一 id 重复筛选是幂等的：结论由同样的输入重新算出，不会累积副作用。
+//
+// 本方法返回的结论不带候选主键，重排后无法对应回具体候选，因此不对外暴露为 HTTP 用例；
+// 需要按主键对应结论的调用方必须改用 ScreenBatchEntries。
 func (s *ScreeningService) ScreenBatch(ctx context.Context, userID int64, candidateIDs []int64) ([]ScreeningResult, error) {
 	if len(candidateIDs) > maxScreenBatchCandidates {
 		return nil, invalid(fmt.Sprintf("单批筛选最多 %d 条候选", maxScreenBatchCandidates))

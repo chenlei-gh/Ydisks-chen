@@ -263,7 +263,32 @@ describe('ResaleProfits 页面组合行为', /* 当前测试组验证毛利看�
     expect(screen.queryByRole('combobox')).toBeNull();
     expect(screen.queryByRole('spinbutton')).toBeNull();
     // 每条压货提醒都必须独立声明不改价，因此按提醒条数断言命中次数。
-    expect(screen.getAllByText('建议仅供参考，本页不提供改价入口；改价需由你在商品或上架草稿页面显式操作。')).toHaveLength(2);
+    expect(screen.getAllByText('建议仅供参考，本页不会自动改价；改价需由你在上架草稿页显式确认后执行。')).toHaveLength(2);
+  });
+
+  test('应用壳注入跳转回调时每条压货多一个跳转入口且仍然没有本页改价控件', /* 当前回调验证跳转只是导航而不是在本页直接改线上价格。 */ async () => {
+    // openRepriceSpy 记录页面回传给应用壳的采购单主键。
+    const openRepriceSpy = vi.fn();
+    render(<ResaleProfits onOpenReprice={openRepriceSpy} />);
+    await waitFor(/* pressureAssertion 等待压货卡片渲染。 */ () => expect(screen.getByText('压货 20 天')).toBeTruthy());
+
+    // jumpButtons 是全部跳转入口；条数必须等于压货提醒条数，且名称不得命中改价类正则。
+    const jumpButtons = screen.getAllByRole('button', { name: '去草稿页处理' });
+    expect(jumpButtons).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /改价|降价|调价|修改价格/ })).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    // alerts 仍然只有截断提示与两条服务端警示；跳转入口不得引入新的可访问提示。
+    expect(screen.getAllByRole('alert')).toHaveLength(3);
+
+    fireEvent.click(jumpButtons[0]);
+    expect(openRepriceSpy).toHaveBeenCalledTimes(1);
+    expect(openRepriceSpy).toHaveBeenCalledWith(7);
+
+    fireEvent.click(jumpButtons[1]);
+    expect(openRepriceSpy).toHaveBeenCalledTimes(2);
+    expect(openRepriceSpy).toHaveBeenLastCalledWith(8);
   });
 
   test('压货列表为空时展示提醒关闭提示', /* 当前回调验证阈值为 0 或没有超阈值采购单时不会被当成读取失败。 */ async () => {

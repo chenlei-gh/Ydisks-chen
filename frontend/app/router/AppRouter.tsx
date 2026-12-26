@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { readSidebarCollapsed, writeSidebarCollapsed } from '../../shared/browser/sidebarState';
 import { SessionGate } from '../features/session/pages/SessionGate';
 import { useSession } from '../providers/SessionProvider';
-import AuthenticatedShell, { type DeliveryRuleTarget } from '../shell/AuthenticatedShell';
+import AuthenticatedShell, { type DeliveryRuleTarget, type RepriceTarget } from '../shell/AuthenticatedShell';
 import { pathByRoute, routeFromLocation, type AppRoute } from './routes';
 
 /** AppRouter 管理认证后的浏览器路由、侧边栏偏好与跨页面规则配置载荷。 */
@@ -13,6 +13,8 @@ export const AppRouter: React.FC = () => {
   const [activeRoute, setActiveRoute] = useState<AppRoute>(routeFromLocation);
   // deliveryRuleTarget 是商品页发起、规则页消费后即清除的短暂跨页面载荷。
   const [deliveryRuleTarget, setDeliveryRuleTarget] = useState<DeliveryRuleTarget | undefined>();
+  // repriceTarget 是压货提醒页发起、上架草稿页消费后即清除的短暂跨页面载荷。
+  const [repriceTarget, setRepriceTarget] = useState<RepriceTarget | undefined>();
   // sidebarCollapsed 是用户本地偏好，不属于服务端业务数据。
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
 
@@ -77,6 +79,18 @@ export const AppRouter: React.FC = () => {
   /** handleDeliveryTargetHandled 在规则页消费一次性联动目标后释放短暂 UI 状态。 */
   const handleDeliveryTargetHandled = (): void => setDeliveryRuleTarget(undefined);
 
+  /**
+   * handleOpenReprice 保存压货提醒页选定的采购单并导航到上架草稿页。
+   * requestId 用于区分对同一采购单的连续两次跳转，避免第二次跳转被页面的已处理记录当成重复目标。
+   */
+  const handleOpenReprice = (purchaseId: number): void => {
+    setRepriceTarget({ purchaseId, requestId: Date.now() });
+    navigate('resale-drafts');
+  };
+
+  /** handleRepriceTargetHandled 在上架草稿页消费一次性跳转目标后释放短暂 UI 状态。 */
+  const handleRepriceTargetHandled = (): void => setRepriceTarget(undefined);
+
   if (!isLoggedIn) return <SessionGate />;
 
   return (
@@ -85,11 +99,14 @@ export const AppRouter: React.FC = () => {
       isAdmin={isAdmin}
       collapsed={sidebarCollapsed}
       deliveryRuleTarget={deliveryRuleTarget}
+      repriceTarget={repriceTarget}
       onToggleCollapsed={handleToggleSidebar}
       onNavigate={handleShellNavigation}
       onLogout={handleLogout}
       onConfigureDelivery={handleConfigureDelivery}
       onDeliveryTargetHandled={handleDeliveryTargetHandled}
+      onOpenReprice={handleOpenReprice}
+      onRepriceTargetHandled={handleRepriceTargetHandled}
     />
   );
 };

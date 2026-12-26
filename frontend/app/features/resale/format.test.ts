@@ -26,6 +26,8 @@ import {
   formatPressureSuggestedPrice,
   formatProfitPerDay,
   formatProfitTruncation,
+  formatRepricePlatformContact,
+  formatRepriceStatus,
   formatResaleFloorCents,
   formatReturnKind,
   formatReturnResponsibility,
@@ -474,5 +476,21 @@ describe('压货提醒展示格式化', /* 当前测试组验证未校准的零�
     expect(formatPressureAdviceText(uncalibrated)).toBe('预期售价尚未校准，暂不给出降价建议（冻结底价 ¥144.33）');
     expect(formatPressureAdviceText({ ...uncalibrated, suggestedPrice: '' })).toBe('预期售价尚未校准，暂不给出降价建议（冻结底价 ¥144.33）');
     expect(formatPressureAdviceText({ ...uncalibrated, suggestedPrice: '  0.00  ' })).toBe('预期售价尚未校准，暂不给出降价建议（冻结底价 ¥144.33）');
+  });
+});
+
+describe('受控改价展示格式化', /* 当前测试组验证改价审计状态与平台联系事实不会渲染成空白或被误读。 */ () => {
+  test('四种改价审计状态转换为中文标签且未知取值回落原值', /* 当前回调验证不确定状态可辨识，不会被渲染成空标签。 */ () => {
+    expect(formatRepriceStatus('applied')).toBe('已生效');
+    expect(formatRepriceStatus('rejected')).toBe('平台拒绝');
+    expect(formatRepriceStatus('uncertain')).toBe('结果不确定');
+    expect(formatRepriceStatus('skipped')).toBe('本地闸门拦下');
+    expect(formatRepriceStatus('weird_status')).toBe('weird_status');
+    expect(formatRepriceStatus('')).toBe('');
+  });
+
+  test('平台联系事实区分真实改价请求与本地闸门拦下', /* 当前回调验证零平台请求不会被误读为价格已变动。 */ () => {
+    expect(formatRepricePlatformContact(true)).toBe('已向平台发出改价请求');
+    expect(formatRepricePlatformContact(false)).toBe('平台零请求');
   });
 });

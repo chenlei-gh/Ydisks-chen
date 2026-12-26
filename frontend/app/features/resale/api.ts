@@ -3,6 +3,8 @@ import type { AccountTransport } from '../../../shared/api-contract/accounts';
 import type {
   ResaleCandidateCreateRequestTransport,
   ResaleCandidateDecisionRequestTransport,
+  ResaleCandidateScreenBatchRequestTransport,
+  ResaleCandidateScreeningEntryTransport,
   ResaleCandidateTransport,
   ResaleCostSettingsRequestTransport,
   ResaleCostSettingsTransport,
@@ -30,6 +32,8 @@ import type {
   ResalePurchaseTransport,
   ResalePressureAdviceTransport,
   ResalePressureTransport,
+  ResaleRepriceEventTransport,
+  ResaleRepriceResponseTransport,
   ResaleReturnRequestTransport,
   ResaleReturnTransport,
   ResaleSaleCandidateTransport,
@@ -65,11 +69,14 @@ import type {
   ResalePurchase,
   ResalePurchaseDraft,
   ResalePurchaseStatus,
+  ResaleRepriceEvent,
+  ResaleRepriceResult,
   ResaleReturn,
   ResaleReturnDraft,
   ResaleSale,
   ResaleSaleCandidate,
   ResaleSaleDraft,
+  ResaleScreeningEntry,
   ResaleScreeningLayer,
   ResaleScreeningResult,
 } from './types';
@@ -292,6 +299,15 @@ export const toScreeningResult = (dto: ResaleScreeningResultTransport): ResaleSc
   warnings: Array.isArray(dto.warnings) ? [...dto.warnings] : [],
 });
 
+/**
+ * toScreeningEntry 把带候选主键的筛选结论传输对象转换为 UI 模型。
+ * 结论本体复用单条筛选的转换，不做任何重算；候选主键是对应回具体候选的唯一依据。
+ */
+export const toScreeningEntry = (dto: ResaleCandidateScreeningEntryTransport): ResaleScreeningEntry => ({
+  candidateId: dto.candidate_id,
+  result: toScreeningResult(dto.result),
+});
+
 /** toAccountOption 把非敏感账号传输对象转换为行情搜索下拉选项；只保留展示与可选性判断需要的字段，不引入任何凭证。 */
 export const toAccountOption = (dto: AccountTransport): ResaleAccountOption => ({
   id: dto.id,
@@ -407,6 +423,19 @@ export const screenResaleCandidate = async (id: number, options?: RequestControl
   // response 是四层筛选完整结论传输对象；该端点没有请求体。
   const response = await runContractRequest(/* signal 控制候选筛选请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/candidates/{candidate_id}/screen', { params: { path: { candidate_id: id } }, signal }), options);
   return toScreeningResult(response);
+};
+
+/**
+ * screenResaleCandidatesBatch 对一批候选执行四层筛选并返回按日均毛利重排的带主键结论；全程本地计算，不发起任何平台请求。
+ * 响应已按日均毛利降序重排且不可比较条目置尾，因此调用方必须按 candidateId 对应回候选，不得假设顺序与入参一致。
+ * 空数组合法且返回空列表；超过服务端单批硬上限返回 400，任一候选不存在立即返回 404。
+ */
+export const screenResaleCandidatesBatch = async (candidateIds: number[], options?: RequestControlOptions): Promise<ResaleScreeningEntry[]> => {
+  // request 是批量筛选请求；主键列表原样提交，筛选顺序由服务端决定。
+  const request: ResaleCandidateScreenBatchRequestTransport = { candidate_ids: candidateIds };
+  // response 是带候选主键的筛选结论列表接口返回的裸数组。
+  const response = await runContractRequest(/* signal 控制候选批量筛选请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/candidates/screen-batch', { body: request, signal }), options);
+  return (Array.isArray(response) ? response : []).map(toScreeningEntry);
 };
 
 /** listResaleAccountOptions 读取可用于行情搜索的账号摘要；只取非敏感字段，账号归属仍由服务端按会话校验。 */
@@ -825,4 +854,57 @@ export const listResalePressures = async (options?: RequestControlOptions): Prom
   // response 是压货提醒列表接口返回的裸数组。
   const response = await runContractRequest(/* signal 控制压货提醒读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/pressures', { signal }), options);
   return (Array.isArray(response) ? response : []).map(toPressure);
+};
+
+/**
+ * toRepriceResult 把一次受控改价的响应传输对象转换为 UI 模型；金额保持服务端给出的元字符串，页面不重算。
+ * skipped 为 true 时平台零请求，因此 beforePrice 与 appliedPrice 都不是新平台事实，页面不得据此展示价格变动。
+ */
+export const toRepriceResult = (dto: ResaleRepriceResponseTransport): ResaleRepriceResult => ({
+  draftId: dto.draft_id,
+  beforePrice: dto.before_price,
+  appliedPrice: dto.applied_price,
+  floorPrice: dto.floor_price,
+  skipped: dto.skipped,
+  reason: dto.reason,
+});
+
+/**
+ * toRepriceEvent 把改价审计事件传输对象转换为 UI 模型；status 原样保留服务端给出的枚举值。
+ * 审计是追加式事实记录，页面只展示，不提供任何修改或删除入口。
+ */
+export const toRepriceEvent = (dto: ResaleRepriceEventTransport): ResaleRepriceEvent => ({
+  id: dto.id,
+  purchaseId: dto.purchase_id,
+  draftId: dto.draft_id,
+  cookieId: dto.cookie_id,
+  itemId: dto.item_id,
+  beforePrice: dto.before_price,
+  afterPrice: dto.after_price,
+  floorPrice: dto.floor_price,
+  status: dto.status,
+  platformContacted: dto.platform_contacted,
+  reason: dto.reason,
+  createdAt: dto.created_at,
+});
+
+/**
+ * repriceResaleDraft 对一件已上架商品执行一次受控降价；confirm 必须为 true 才会发起真实平台请求。
+ * 服务端对未二次确认、金额格式错误、跌破冻结底价、非降价、频率闸门与结果不确定分别返回 400 / 409 / 429；
+ * 改价结果不确定时永久禁止自动重放，调用方不得重试。
+ */
+export const repriceResaleDraft = async (draftId: number, price: string, confirm: boolean, options?: RequestControlOptions): Promise<ResaleRepriceResult> => {
+  // response 是受控改价响应传输对象；price 是元字符串，由服务端解析为分。
+  const response = await runContractRequest(/* signal 控制草稿改价请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/drafts/{draft_id}/reprice', { params: { path: { draft_id: draftId } }, body: { price, confirm }, signal }), options);
+  return toRepriceResult(response);
+};
+
+/**
+ * listResaleRepriceEvents 读取当前用户的改价审计事件，按时间倒序；该端点只读本地数据，不发起任何平台请求。
+ * limit 非正或非法时服务端返回 400，超过 1000 时服务端压到 1000；审计列表不保证包含全部历史事件。
+ */
+export const listResaleRepriceEvents = async (limit: number, options?: RequestControlOptions): Promise<ResaleRepriceEvent[]> => {
+  // response 是改价审计事件列表接口返回的裸数组。
+  const response = await runContractRequest(/* signal 控制改价审计读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/reprice-events', { params: { query: { limit } }, signal }), options);
+  return (Array.isArray(response) ? response : []).map(toRepriceEvent);
 };

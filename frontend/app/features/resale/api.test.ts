@@ -37,6 +37,7 @@ import {
   listResaleMarketSamples,
   listResalePressures,
   listResalePurchases,
+  listResaleRepriceEvents,
   listResaleReturns,
   listResaleSaleCandidates,
   listResaleSales,
@@ -44,8 +45,10 @@ import {
   publishResaleDraft,
   recommendDraftCategory,
   registerResaleSale,
+  repriceResaleDraft,
   saveResaleCostSettings,
   screenResaleCandidate,
+  screenResaleCandidatesBatch,
   searchResaleMarket,
   summarizeResaleProfits,
   toAccountOption,
@@ -67,9 +70,12 @@ import {
   toProfitSummary,
   toProfitTotals,
   toPurchase,
+  toRepriceEvent,
+  toRepriceResult,
   toReturn,
   toSale,
   toSaleCandidate,
+  toScreeningEntry,
   toScreeningLayer,
   toScreeningResult,
   updateResaleCandidateDecision,
@@ -390,6 +396,50 @@ describe('行情搜索与选品池 API 适配器', /* 行情与候选测试覆�
     expect(toScreeningResult({ ...screeningResultTransport, layers: null as never, warnings: null as never })).toMatchObject({ layers: [], warnings: [] });
   });
 
+  test('批量筛选提交主键列表并返回带主键的重排结论', /* 当前回调验证重排后仍能按主键对应回候选，且响应不是数组时归一为空列表。 */ async () => {
+    // batchEntries 是服务端按日均毛利重排后的带主键结论；顺序与入参不同，适配层不得重排或去重。
+    const batchEntries = [
+      { candidate_id: 12, result: { ...screeningResultTransport, decision: 'buy', profit_per_day: '40.00', pressure_days: 8 } },
+      { candidate_id: 8, result: screeningResultTransport },
+    ];
+    postMock.mockResolvedValue({ data: batchEntries });
+    // entries 是批量筛选返回的 UI 模型列表。
+    const entries = await screenResaleCandidatesBatch([8, 12]);
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/candidates/screen-batch', expect.objectContaining({ body: { candidate_ids: [8, 12] } }));
+    expect(entries.map(/* entry 是单条带主键的筛选结论。 */ entry => entry.candidateId)).toEqual([12, 8]);
+    expect(entries[0].result).toEqual(toScreeningResult(batchEntries[0].result));
+    expect(entries[1].result).toEqual(toScreeningResult(batchEntries[1].result));
+    expect(toScreeningEntry(batchEntries[0])).toEqual({ candidateId: 12, result: toScreeningResult(batchEntries[0].result) });
+  });
+
+  test('批量筛选在空主键列表与非数组响应时都不产生异常', /* 当前回调验证空批量合法且异常载荷不会让页面遍历失败。 */ async () => {
+    postMock.mockResolvedValue({ data: [] });
+    expect(await screenResaleCandidatesBatch([])).toEqual([]);
+    expect(postMock).toHaveBeenLastCalledWith('/api/v1/resale/candidates/screen-batch', expect.objectContaining({ body: { candidate_ids: [] } }));
+    postMock.mockResolvedValue({ data: null });
+    expect(await screenResaleCandidatesBatch([8])).toEqual([]);
+  });
+
+  test('批量筛选只提交主键列表而不携带任何路径或查询参数', /* 当前回调验证该端点在生成契约里没有 path 与 query，适配层不得附多余键。 */ async () => {
+    postMock.mockResolvedValue({ data: [] });
+    await screenResaleCandidatesBatch([8, 9]);
+    // batchArgs 是本次调用实际传给契约客户端的参数，用于证明只有 body 与 signal。
+    const batchArgs = postMock.mock.calls[0][1];
+    expect(batchArgs).not.toHaveProperty('params');
+    expect(Object.keys(batchArgs)).toEqual(['body', 'signal']);
+  });
+
+  test('批量筛选的服务端拒绝原样传播', /* 当前回调验证超上限与候选不存在不会被适配层吞成空列表。 */ async () => {
+    // tooManyFailure 是超过单批硬上限时服务端返回的统一错误实例。
+    const tooManyFailure = new ApiError(400, { code: 'validation_error', message: '单批筛选最多 100 条候选' });
+    postMock.mockRejectedValue(tooManyFailure);
+    await expect(screenResaleCandidatesBatch([1, 2, 3])).rejects.toBe(tooManyFailure);
+    // notFoundFailure 是任一候选不存在或不属于当前用户时服务端返回的统一错误实例。
+    const notFoundFailure = new ApiError(404, { code: 'not_found', message: '候选商品不存在' });
+    postMock.mockRejectedValue(notFoundFailure);
+    await expect(screenResaleCandidatesBatch([404])).rejects.toMatchObject({ status: 404, code: 'not_found' });
+  });
+
   test('账号选项只保留展示与可选性判断需要的非敏感字段', /* 当前回调验证契约响应本身不含凭证且适配器只取展示字段。 */ async () => {
     getMock.mockResolvedValue({ data: [accountDetailTransport] });
     // options 是转换后的账号选项列表。
@@ -691,6 +741,18 @@ const pressureTransport = {
   listed_at: 1700000000, advice: pressureAdviceTransport,
 };
 
+// repriceResponseTransport 是受控改价响应转换测试使用的完整传输对象；skipped 为 false 表示平台真的收到了改价请求。
+const repriceResponseTransport = {
+  draft_id: 23, before_price: '169.00', applied_price: '152.10', floor_price: '110.00', skipped: false, reason: '改价已生效',
+};
+
+// repriceEventTransport 是改价审计事件转换测试使用的完整传输对象；platform_contacted 为 false 表示本地闸门拦下、平台零请求。
+const repriceEventTransport = {
+  id: 51, purchase_id: 3, draft_id: 23, cookie_id: 'cookie-1', item_id: 'item-9001',
+  before_price: '169.00', after_price: '152.10', floor_price: '110.00',
+  status: 'applied' as const, platform_contacted: true, reason: '改价已生效', created_at: 1700000900,
+};
+
 // saleDraft 是成交登记测试使用的最小合法草稿；只有订单标识与成交时间可写，成交金额与订单状态一律由服务端从本地订单事实读取。
 const saleDraft: ResaleSaleDraft = { orderId: 'ord-1', soldAt: 1700000400 };
 
@@ -706,12 +768,14 @@ const readFixturesByPath: Record<string, unknown> = {
   '/api/v1/resale/purchases/{purchase_id}/returns': [returnTransport],
   '/api/v1/resale/profits/summary': profitSummaryTransport,
   '/api/v1/resale/pressures': [pressureTransport],
+  '/api/v1/resale/reprice-events': [repriceEventTransport],
 };
 
 // writeFixturesByPath 保存写入端点路径字面量到落库后完整记录的映射；写入端点一律返回单条记录而不是列表。
 const writeFixturesByPath: Record<string, unknown> = {
   '/api/v1/resale/purchases/{purchase_id}/sales': saleTransport,
   '/api/v1/resale/purchases/{purchase_id}/returns': returnTransport,
+  '/api/v1/resale/drafts/{draft_id}/reprice': repriceResponseTransport,
 };
 
 describe('成交登记、退货对账与毛利核算 API 适配器', /* 第四批测试覆盖成交候选与销售单、退货对账、毛利三个聚合切片与压货提醒的转换、端点与失败传播。 */ () => {
@@ -937,5 +1001,59 @@ describe('成交登记、退货对账与毛利核算 API 适配器', /* 第四�
     await expect(listResaleSales()).rejects.toBe(serverFailure);
     await expect(summarizeResaleProfits()).rejects.toBe(serverFailure);
     await expect(listResalePressures()).rejects.toBe(serverFailure);
+  });
+
+  test('改价响应与审计事件转换为 UI 模型并保留服务端金额字符串', /* 当前回调验证金额不换算且审计状态与平台联系标记原样透出。 */ () => {
+    expect(toRepriceResult(repriceResponseTransport)).toEqual({
+      draftId: 23, beforePrice: '169.00', appliedPrice: '152.10', floorPrice: '110.00', skipped: false, reason: '改价已生效',
+    });
+    expect(toRepriceResult({ ...repriceResponseTransport, applied_price: '0.00', skipped: true, reason: '距上次改价不足 120 秒' })).toMatchObject({
+      appliedPrice: '0.00', skipped: true, reason: '距上次改价不足 120 秒',
+    });
+    expect(toRepriceEvent(repriceEventTransport)).toEqual({
+      id: 51, purchaseId: 3, draftId: 23, cookieId: 'cookie-1', itemId: 'item-9001',
+      beforePrice: '169.00', afterPrice: '152.10', floorPrice: '110.00',
+      status: 'applied', platformContacted: true, reason: '改价已生效', createdAt: 1700000900,
+    });
+    expect(toRepriceEvent({ ...repriceEventTransport, status: 'uncertain', platform_contacted: true, reason: '平台未明确返回生效价格' })).toMatchObject({
+      status: 'uncertain', platformContacted: true,
+    });
+  });
+
+  test('改价请求按草稿主键提交目标价与二次确认标记', /* 当前回调验证确认标记不会被适配层默认为 true，且不携带任何查询参数。 */ async () => {
+    expect(await repriceResaleDraft(23, '152.10', true)).toEqual(toRepriceResult(repriceResponseTransport));
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/drafts/{draft_id}/reprice', expect.objectContaining({
+      params: { path: { draft_id: 23 } },
+      body: { price: '152.10', confirm: true },
+    }));
+    // repriceArgs 是本次调用实际传给契约客户端的参数，用于证明没有 query 键。
+    const repriceArgs = postMock.mock.calls[0][1];
+    expect(Object.keys(repriceArgs.params)).toEqual(['path']);
+    await repriceResaleDraft(23, '152.10', false);
+    expect(postMock.mock.calls[1][1].body).toEqual({ price: '152.10', confirm: false });
+  });
+
+  test('改价审计列表按条数下推查询参数并在非数组响应时归一为空列表', /* 当前回调验证条数上限下推到服务端而不是本地截断。 */ async () => {
+    expect(await listResaleRepriceEvents(50)).toEqual([toRepriceEvent(repriceEventTransport)]);
+    expect(getMock).toHaveBeenCalledWith('/api/v1/resale/reprice-events', expect.objectContaining({ params: { query: { limit: 50 } } }));
+    expect(getMock.mock.calls[0][1]).not.toHaveProperty('body');
+    getMock.mockResolvedValue({ data: null });
+    expect(await listResaleRepriceEvents(50)).toEqual([]);
+  });
+
+  test('改价与审计读取的服务端拒绝原样传播', /* 当前回调验证底价跌破、频率闸门与结果不确定不会被适配层吞成成功。 */ async () => {
+    // floorBreachFailure 是目标价跌破冻结底价时服务端返回的统一错误实例。
+    const floorBreachFailure = new ApiError(409, { code: 'reprice_floor_breach', message: '目标价低于冻结底价' });
+    postMock.mockRejectedValue(floorBreachFailure);
+    await expect(repriceResaleDraft(23, '90.00', true)).rejects.toBe(floorBreachFailure);
+    await expect(repriceResaleDraft(23, '90.00', true)).rejects.toMatchObject({ status: 409, code: 'reprice_floor_breach' });
+    // unconfirmedFailure 是未二次确认时服务端返回的统一错误实例。
+    const unconfirmedFailure = new ApiError(400, { code: 'validation_error', message: '改价必须二次确认' });
+    postMock.mockRejectedValue(unconfirmedFailure);
+    await expect(repriceResaleDraft(23, '152.10', false)).rejects.toBe(unconfirmedFailure);
+    // invalidLimitFailure 是条数参数非法时服务端返回的统一错误实例。
+    const invalidLimitFailure = new ApiError(400, { code: 'validation_error', message: '条数参数无效' });
+    getMock.mockRejectedValue(invalidLimitFailure);
+    await expect(listResaleRepriceEvents(0)).rejects.toBe(invalidLimitFailure);
   });
 });
