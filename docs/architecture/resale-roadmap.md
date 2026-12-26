@@ -686,7 +686,7 @@ POST   /api/v1/resale/purchases/{purchase_id}/returns
 | # | 原文 | 实测事实 | 影响 |
 | --- | --- | --- | --- |
 | 1 | 「本地 `internal/xianyu/mtop/` 目前仅含 `SoldOrdersAPI`」 | **严重低估**。本地已有 19 个端点常量、26 个导出方法，含 `PublishItem`（`mtop.idle.pc.idleitem.publish/1.0/`）、`PolishItem`（`mtop.taobao.idle.item.polish/2.0/`）、`AdjustOrderPriceContext`（`mtop.taobao.idle.trade.user.adjust.price/1.0/`） | 「接入写接口」不是从零开始，而是**复用既有写路径 + 补两个新端点**；工作量与风险都低于原文预估 |
-| 2 | 上游有 `ItemStockClient`（`FetchItemEditDetail`、`mtop.idle.pc.idleitem.edit`） | **端点与接口名成立**，但上游 `item_edit.go`（646 行）的 `EditItemStock` 是**库存数量**编辑（`itemStockMax = 999999`、SKU 逐行 `quantity`、带 `ExpectedQuantity` 乐观并发校验），**不是改价** | 本批「改价」不能照抄上游 `EditItemStock`：转卖是单件无规格生意，库存恒为 1，没有可改的库存语义 |
+| 2 | 上游有 `ItemStockClient`（`FetchItemEditDetail`、`mtop.idle.pc.idleitem.edit`） | **端点与接口名成立**，上游 `item_edit.go`（646 行）的 `EditItemStock` 确为**库存数量**编辑（`itemStockMax = 999999`、SKU 逐行 `quantity`、带 `ExpectedQuantity` 乐观并发校验），**上游该封装不是改价**。**（2026-12-26 外部调研勘误）**：`fancyboi999/goofish-cli`、`JaggerH/stream`、`DoLovya/xianyu-mcp-server` 三个项目证实同一端点 `mtop.idle.pc.idleitem.edit` 本身支持修改在售商品价格/标题/描述（虚拟类目可能被 `FAIL_BIZ_PC_NOT_SUPPORT_PUBLISH_OR_EDIT` 拦下）；本仓库尚未小号实测 | 第六批仍不接入改价；后续候选第八批需先以小号抓包实测 `mtop.idle.pc.idleitem.edit` 在售改价契约，再决定是否接入 |
 | 3 | 上游有 `ItemLifecycleClient`（下架端点） | **成立**。`account_tasks.go:218` `DownShelfItem` → `mtop.taobao.idle.item.downshelf` **version `2.0`**，`log_id=xianyu_item_downshelf` | 可直接沿用该端点与参数形态 |
 | 4 | 「`EditCooldownError`」「`submission_unknown`」来自 `goofish-cli` | 上游代码搜索**命中 0**（`EditCooldownError` 0、`submission_unknown` 0）。这两条来自第三方仓库，本轮**无法核实** | 不得作为实现依据；按「未验证」处理，见下文第五节 |
 
@@ -1621,11 +1621,60 @@ needed in a foreign key constraint
 | 第四批：`resaleAmountCentsFromYuan` 对三位及以上小数保守拒绝 | `internal/adapter/resale_sale_repository.go` L56：`len(fractionText) > 2` 时返回 `(0, false)` → `AmountValid=false` → 候选列表不报错但禁用登记、登记路径 400。**不截断也不四舍五入**：截断会让账目与平台原文不一致，舍入会凭空造出差额；宁可让使用者人工核对。平台是否真会返回三位小数未实测 |
 | 第四批：`ErrSaleAlreadyExists` 在 HTTP 路径**可达**（409） | 交接阶段一度误判为不可达，**实测证明可达**：`resale_purchases` 对 `(listed_cookie_id, listed_item_id)` 只有普通索引 `idx_resale_purchases_listed`、**无唯一约束**，因此两张采购单可以共用同一上架账号与上架商品（同一件货退货后重新上架、或使用者重复建单）。此时第二张采购单仍是 `listed`，`RegisterSale` 的状态校验（`purchase.Status != "listed"`）与连接键校验都能通过，最终由 `uk_resale_sales_order` 唯一索引拦成 409。`internal/composition/application_services_resale_test.go` 的 `TestBuildResaleServiceRunsFourthBatchOnRealDatabase` 已用真实数据库验证该路径，且断言事务回滚后第二张采购单仍为 `listed`、名下无销售单 |
 | 第四批：候选 `AlreadyRegistered` 子查询不带用户过滤 | `internal/db/resale_sales.go` L241 的 `EXISTS(SELECT 1 FROM resale_sales s WHERE s.order_id=o.order_id)` 不带 `s.user_id=?`。这**依赖 `uk_resale_sales_order` 是 `(order_id)` 全局唯一**（不包含 `user_id`）：若将来把唯一索引改成 `(user_id, order_id)`，该子查询会跨用户误报「已登记」，必须同步加用户过滤。外层查询已在 SQL 内用 `JOIN cookies c ... c.user_id=?` 与 `o.deleted_at IS NULL` 限制归属，不读也不解密任何凭证 |
-| 校核（2026-12-24）：多方言专项 CRUD 测试缺口（00066–00068） | `internal/db/resale_multidb_test.go` 仅覆盖 `00065` 与 `00069`（含 `resale_sales_returns_test.go` 的迁移 Up/Down 与 UoW 原子性测试）；`00066_resale_market.sql`、`00067_resale_candidates.sql`、`00068_resale_inspection_drafts.sql` 缺少 `TestMultiDB_*` 专项 CRUD 回归测试。其中 `00066` PostgreSQL 版 `free_shipping` 使用原生 `BOOLEAN`（与 `00068`/`00069` 改用 `INTEGER 0/1` 的做法不同），需在 PostgreSQL 实跑核验扫描兼容性（规划并入第五批） |
-| 校核（2026-12-24）：CI 验证路径与 `ROADMAP.md` 历史记录差异 | `.github/workflows/ci.yml` 已配置 `mysql:8.4`、`postgres:17` 服务容器及 `workflow_dispatch`，不必等本机安装 OrbStack 即可验证三方言。但 `ROADMAP.md:391` 历史记载曾称「`main` 不自动运行 `ci.yml`」，需在 GitHub Actions 页面核实 `aa455355` 实际运行结果（本轮未联网核实远端 Actions 状态） |
-| 校核（2026-12-24）：四层筛选规则硬编码为空默认值 | `internal/application/resale/market.go:308` 写死 `rules := ScreeningRules{CostSettings: settings}`。`ScreeningRules` 已支持的其他过滤/门限字段（含 `MaxPressureDays`、`AllowedCategories`、`MaxBuyPriceCents`、`BannedBrandKeywords`、`RequireQualified`、`VirtualKeywords`、`MinProfitCents`）均未接用户配置，连 `resale_cost_settings.pressure_days` 也未传入（规划并入第五批） |
-| 校核（2026-12-24）：选品池 / 行情样本 → 采购单断链 | `ResaleCandidates.tsx`、`ResaleMarket.tsx` 与 `resale_candidates.go` / `purchases.go` 均无 `candidate_id` 关联或一键「转采购」流转，用户筛出 `buy` 后仍需手工重填，也无法开展筛选命中率与周转复盘（规划并入第五批，迁移从 `00070` 起） |
-| 校核（2026-12-24）：底价反查 `FloorByListedItem` 未过滤状态 | `internal/db/resale.go:210-224` 按 `ORDER BY id DESC LIMIT 1` 返回底价，未排除 `abandoned`/`returned`/`sold` 等状态；若同一上架商品存在旧单退货、重挂或新建后放弃的记录，存在取错底价的风险（规划并入第五批） |
-| 校核（2026-12-24）：AI 写稿降级原因与原生 `alert` 瑕疵 | `ResaleDrafts` 中 `writeDraftContent` 的降级原因不落库也不回显；`ResaleMarket` / `ResaleLedger` / `ResaleSales` 仍使用浏览器原生 `alert(...)`（规划并入第五批） |
 | 第六批（2026-12-26）：下架端点契约未经真实账号实测 | 本批已在未实测情况下完成编码并让全部门禁转绿，但 `mtop.taobao.idle.item.downshelf/2.0/` 的真实响应形态、业务码与风控阈值**均未验证**，且 `spm_pre` / `spm_cnt` 是硬编码的会话相关取值（`internal/xianyu/mtop/downshelf.go`），**能否过风控只有真实账号实测能回答**。因此**不得宣称下架在生产可用**。使用者在真实账号上首次下架前应先手动下架一件无价值的测试商品确认平台接受该请求形态。`internal/xianyu/mtop/downshelf_live_probe_test.go` 是需真实凭证的探针，保持未跟踪、不提交 |
-| 调研（2026-12-24）：在售商品编辑 / 下架端点线索（本地未接入、未实测） | 本地 `internal/xianyu/mtop/` 原有 `SoldOrdersAPI`（`mtop.taobao.idle.trade.merchant.sold.get/1.0/`）与待付款订单改价 `adjust_price.go`；**第六批已接入下架端点** `mtop.taobao.idle.item.downshelf/2.0/`（`downshelf.go`，**契约未经真实账号实测**），**在售商品编辑端点仍未接入**（`mtop.idle.pc.idleitem.edit` 是库存数量编辑而非改价，见 §3.6.1 第一节第 2 条）。Exa 检索确认上游 `Christ9038/Ydisks-Xianyu-Helper` 存在 `ItemLifecycleClient`（`mtop.taobao.idle.item.downshelf/2.0/`）与 `ItemStockClient`（`FetchItemEditDetail`、`mtop.idle.pc.idleitem.edit`），`fancyboi999/goofish-cli` 与 `JaggerH/stream` 亦有对应实测记录。上游具体实现细节与提交记录因 Exa 免费限流未再深拉，均标注为**未本地验证**，需拉取核对并低频实测后方可进入第六批实现 |
+| 调研更正（2026-12-26）：在售商品编辑 / 下架端点线索 | 本地 `internal/xianyu/mtop/` 原有 `SoldOrdersAPI`（`mtop.taobao.idle.trade.merchant.sold.get/1.0/`）与待付款订单改价 `adjust_price.go`；**第六批已接入下架端点** `mtop.taobao.idle.item.downshelf/2.0/`（`downshelf.go`，**契约未经真实账号实测**），**在售商品编辑端点仍未接入**。**更正 2026-12-24 旧说法**：此前因上游 `Christ9038/Ydisks-Xianyu-Helper` 的 `EditItemStock` 只封装库存数量编辑，误将 `mtop.idle.pc.idleitem.edit` 表述为「只是库存编辑而非改价」；2026-12-26 外部检索证实 `fancyboi999/goofish-cli`、`JaggerH/stream`、`DoLovya/xianyu-mcp-server` 三个项目均使用 `mtop.idle.pc.idleitem.edit` 修改**在售商品价格/标题/描述**（虚拟类目可能被 `FAIL_BIZ_PC_NOT_SUPPORT_PUBLISH_OR_EDIT` 拦下）。以上均**未在本仓库小号实测**，进入新批次前必须先抓包核实当前请求字段、响应码与风控阈值 |
+| 调研约束（2026-12-26）：全自动买进卖出闭环受平台风控与商业风险硬阻塞 | 跨 X/GitHub、arXiv、B 站、微信、抖音、YouTube 六渠道核查确认：当前无稳定合规的「AI 自动选品 → 自动下单付款 → 自动上架 → 自动改价卖出」闭环。闲鱼技术官方公众号已公开 Blink/Flink CEP 实时规则（`卖家发布商品，买家快速拍下商品。M小时内，同一买家超过K次。标记该买家`）；`ai-goofish-monitor` #506 拒接自动下单、#530 查 12 个商品即封控；抖音商业「秒拍」实为锁单+强聊灰产，且低价「个人闲置」高发高仿悲情人设文案、卖家广泛使用运费 999 防秒拍。详见 §8 |
+| 文档缺口（2026-12-26）：`docs/wiki/` 暂无转卖专题页 | 当前 `docs/wiki/` 下尚无转卖工作台相关页面；路线图与实现已完成 7/7 批，后续新批次立项或收口时建议同步补齐面向使用者的运维与风控说明 |
+
+### 7.1 已收口的历史校核项（2026-12-26 核实代码归档）
+
+以下 6 条原于 2026-12-24 记录为「规划并入第五批」，经 2026-12-26 核对当前代码与 CI 证据确认**均已收口**，仅保留归档记录以便追溯：
+
+| 原校核项（2026-12-24） | 当前状态 | 代码 / CI 证据 |
+| --- | --- | --- |
+| 多方言专项 CRUD 测试缺口（`00066–00068`） | 已收口 | `internal/db/resale_multidb_test.go` 已有 11 个顶层 `TestMultiDB_*` 用例（含 `TestMultiDB_ResaleMarketSamples`、`TestMultiDB_ResaleCandidates`、`TestMultiDB_ResaleInspectionAndDraft`、`TestMultiDB_ResalePipelineColumns` 等）；CI run `51899374661`（`mysql:8.4` + `postgres:17`）全绿，297 PASS / 0 FAIL / 0 SKIP |
+| CI 验证路径与 `ROADMAP.md` 历史记录差异 | 已核实 | GitHub Actions `ci.yml` 的 `multidb` job 已实际自动跑通第七批（run `51805254186`）与第六批（run `51899374661`），证据见 §6.7–§6.9 |
+| 四层筛选规则硬编码为空默认值 | 已收口 | `internal/application/resale/market.go:332-340` 已按用户保存的 `settings` 组装全部规则字段（`AllowedCategories`、`MaxBuyPriceCents`、`BannedBrandKeywords`、`RequireQualified`、`VirtualKeywords`、`CostSettings`、`MaxPressureDays`、`MinProfitCents`） |
+| 选品池 / 行情样本 → 采购单断链 | 已收口 | 已提供 `POST /api/v1/resale/candidates/{candidate_id}/purchases` 与前端 `frontend/app/features/resale/pages/ResaleCandidates.tsx:171`「转采购」按钮及回归测试 |
+| 底价反查 `FloorByListedItem` 未过滤状态 | 已收口 | `internal/db/resale.go:258` 已限定 `resalePurchaseFloorStatuses = []string{"pending_inspect", "inspected", "listed"}`，排除 `abandoned`/`returned`/`sold` |
+| AI 写稿降级原因与原生 `alert` 瑕疵 | 已收口 | `00070_resale_pipeline_rules.sql` 迁入降级原因字段，`internal/application/resale/drafts.go:593` 已脱敏截断后落库；`frontend/app/features/resale/` 下 `alert(` 命中数为 **0** |
+
+## 8. 后续演进规划（2026-12-26 多渠道调研后，待立项 / 未启动）
+
+本节仅记录基于多渠道调研形成的**候选演进路线**，**不改变 §6 既有 7/7 已完成批次的状态**。所有候选批次均处于**未立项 / 未启动**状态，须待用户确认范围与前置小号实测通过后再按「一批一评审一提交」流程启动。
+
+### 8.1 调研结论与核心边界
+
+| 维度 | 结论与证据来源 | 证据等级 |
+| --- | --- | --- |
+| 自动下单付款（秒拍） | 闲鱼官方公开使用 Blink/Flink CEP 实时标记「新发布商品快速拍下」买家；`ai-goofish-monitor` #506 拒接自动下单；抖音「秒拍软件」实为灰产锁单+强聊，卖家已反向防御（运费 999、看退款率拉黑）；`arXiv:2602.13707v2` 记录 C2C 议价反悔摩擦 | 已验证（官方公众号 + 开源 Issue + 视频 AI 文稿 + 论文） |
+| 定价与 AI 角色 | `arXiv:2510.09347`（阿里达摩院，**已全量部署闲鱼**）证实「检索同类样本 + LLM 校准 + 低置信拒答」可将 ±20% 定价采纳率从 40% 提至 72%；`arXiv:2607.04708`（Keepa）表明 LLM 应选策略族与校准样本，而非直接拍脑袋买卖 | 已验证（学术论文 + 官方在线 A/B） |
+| 利润来源 | `arXiv:2612.31168`（eBay 买进再转卖往返测试，496 listing）证实：靠**垂直品类私有历史成交数据**训练的小模型利润率显著高于前沿 LLM；单次重卖（`K=1`）仅勉强回本 | 已验证（学术论文） |
+| 议价结构化 | `arXiv:2502.10406`（FishBargain，闲鱼数千个人卖家实测）将议价拆为 Price Extractor + Policy Planner + Generator，成功率从 0.5530 提至 0.6930 | 已验证（学术论文） |
+| 在售改价接口 | `fancyboi999/goofish-cli`、`JaggerH/stream`、`DoLovya/xianyu-mcp-server` 均使用 `mtop.idle.pc.idleitem.edit` 改在售商品价/标题/描述；社区写操作共识为 **1 次/分钟、日上限 20 次、`RGV587` 熔断 10 分钟**；虚拟类目可能被拦截 | 外部已验证，**本仓库小号未实测** |
+| 商业「稳定不封号 / 自动过验」宣传 | B 站与抖音大量闭源引流软件宣称「0.025s 秒拍 / 稳定不封号 / 自动过验」，无公开实测或代码依据，且与闲鱼官方风控规则冲突 | 未验证营销话术（不得采信） |
+
+**永久不做的硬边界（红线）**：
+
+1. **不做全自动下单付款 / 自动秒拍锁单**（触碰平台 CEP 风控与卖家反制，且极易被假货悲情人设收割）。
+2. **不做自动过验、设备指纹伪造或绕过滑块/风控**（遵守仓库冻结滑块规范与合规底线）。
+3. **不做高频全站爬取或批量扇出请求**（遵守 `mtop/pacer.go` 账号级节流约束）。
+4. **不让通用大模型无历史校准依据地直接决策买或卖**。
+
+### 8.2 候选批次规划（按投入产出比与风险从低到高）
+
+| 阶段 | 状态 | 目标与交付范围 | 前置门槛 / 退出条件 | 风险与风控硬约束 |
+| --- | --- | --- | --- | --- |
+| **前置验证：小号双端点实测** | 未开始 | 1. 在测试小号上低频实测 `mtop.taobao.idle.item.downshelf/2.0/`（补齐第六批生产可用性证据）；2. 抓包实测 `mtop.idle.pc.idleitem.edit` 在售改价请求字段、响应码与类目限制 | 需使用者提供独立测试小号与一件无价值在售测试品；保留脱敏请求/响应样本 | 全程低频单次人工触发；若触发 `RGV587` 或 `FAIL_SYS_USER_VALIDATE` 立即停止并记录 |
+| **候选第八批（卖出端）：受控在售改价与周转调价** | 未开始（待立项） | 接入 `mtop.idle.pc.idleitem.edit` 改价能力；支持**单品人工确认改价**与**按压货天数 + 底价保护的降价建议/受控执行**；复用现有 `resale_purchases` 冻结底价与审计日志 | **硬前置**：前置验证已确认 `idleitem.edit` 在真实账号可稳定改价；若虚拟类目受限则显式拒绝 | 走 `mtop/pacer.go` 且写操作 **≥1 分钟间隔、单账号日上限（初值 ≤20 次）、遇 `RGV587` 熔断停止、结果不确定先回读不自动重试**；改价绝不得跌破冻结底价 |
+| **候选第九批（买入端）：独立监控小号低频盯货与 AI 粗筛候选表** | 未开始（待立项） | 将当前「手动粘贴 `rawText`」扩展为可选的**低频关键词盯货 → 规则+多模态/LLM 粗筛 → 写入 `resale_candidates` 候选表 + 通知推送**；严格结合 LLP 思路输出**同类参考价 + 置信度 + 低置信拒答**，并标注低价引流/人设异常风险提示 | **明确不自动下单付款**；确认独立监控小号与主卖号凭据隔离 | 仅用独立监控小号；后台节流（≥5 秒）+ 长周期随机抖动 + 单轮关键词/页数硬上限；遇验证码或风控立即停任务并推送人工，禁止自动重放；默认人工复核后再点「转采购」 |
+| **候选第十批（可选）：结构化议价辅助与成交样本闭环** | 未开始（待立项） | 1. 参考 FishBargain 拆分「报价提取 + 底价约束策略规划 + 话术建议」（只给建议或受白名单约束）；2. 沉淀已售/未售与议价日志，积累垂直品类私有历史成交样本，反哺残值区间与定价校准；3. 补齐 `docs/wiki/` 转卖专题文档 | 建议在候选第八、九批积累足够真实使用数据后再评估 | 绝不绕过冻结底价自动答应低价；敏感议价/退款争议强制转人工；敏感凭证不进入日志与样本表 |
+
+### 8.3 立项前核查清单
+
+每开启上述任一候选批次前，须先逐项确认：
+
+1. 该批次是否触碰 §8.1 四条硬边界（触碰则拒绝立项）。
+2. 若新增 MTOP 出站请求，是否已在设计中写明：**单次硬上限、是否标记后台节流（`mtop.WithBackgroundPacing`）、遇风控（`RGV587`/会话过期/Token 耗尽）如何立即中止**。
+3. 是否具备对应的本地确定性测试（`httptest` 替身、SQLite/三方言迁移回归、前端行为测试与中文注释门禁），以及未实测外部契约是否已显式标注「未验证」。
+4. 若涉及真实账号验证，是否已隔离主账号与测试小号，并明确人工确认节点。
