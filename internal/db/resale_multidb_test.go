@@ -1190,3 +1190,129 @@ func TestMultiDB_ResalePipelineColumns(t *testing.T) {
 		})
 	}
 }
+
+// TestMultiDB_ResaleRepriceEvents 在可用方言上验证改价审计事件的自增主键、逐字段往返、
+// 「是否联系过平台」布尔列的三方言归一、频率统计的账号隔离与窗口起点边界，
+// 以及审计列表的倒序、limit 生效与跨用户隔离。
+// 取主键统一走仓库既有的 insertReturningID（方言由组合根注入），因此这里同时覆盖 PostgreSQL 的
+// INSERT ... RETURNING 与 SQLite/MySQL 的 Result.LastInsertId 两条路径；
+// 布尔列在 SQLite 是 INTEGER 0/1、MySQL 是 TINYINT(1)、PostgreSQL 是原生 BOOLEAN，
+// 三者都必须归一为同一个 Go bool，否则频率统计会数错方向。
+// MySQL/PostgreSQL 目标由环境变量提供；未提供时只跑 SQLite，不能据此宣称外部方言实测通过。
+func TestMultiDB_ResaleRepriceEvents(t *testing.T) {
+	// target 是当前方言的隔离测试目标。
+	for _, target := range allTestTargets(t) {
+		// target 保存当前子测试闭包独占的目标副本。
+		target := target
+		t.Run(target.name, func(t *testing.T) {
+			defer target.cleanup()
+			// ctx 是测试上下文。
+			ctx := context.Background()
+			// ownerID、otherID 是两条互不相干的归属用户，用于验证列表的跨用户隔离。
+			ownerID, otherID := seedTargetUser(t, target.store, "reprice-owner"), seedTargetUser(t, target.store, "reprice-other")
+			// events 是改价审计仓储；方言取自当前测试目标，与其它仓储共用同一条取主键路径。
+			events := &ResaleRepriceEvents{DB: target.store.DB, Dialect: target.dialect}
+
+			// applied 是最早的联系事件，早于统计窗口起点。
+			applied := sampleResaleRepriceEvent(ownerID, "acc1", 1700000100, "applied", true)
+			// onBoundary 是恰好落在统计窗口起点上的联系事件；漏计它会让单日上限被突破。
+			onBoundary := sampleResaleRepriceEvent(ownerID, "acc1", 1700000200, "rejected", true)
+			// skipped 是被本地闸门拦下的事件，零平台请求，因此不得计入任何频率统计。
+			skipped := sampleResaleRepriceEvent(ownerID, "acc1", 1700000300, "skipped", false)
+			// foreign 是另一个用户名下的事件，用来证明列表不跨用户泄漏。
+			foreign := sampleResaleRepriceEvent(otherID, "acc9", 1700000900, "applied", true)
+
+			// storedApplied、appliedErr 保存第一条事件的写入结果与失败原因。
+			storedApplied, appliedErr := events.Append(ctx, applied)
+			if appliedErr != nil || storedApplied.ID <= 0 {
+				t.Fatalf("追加联系事件必须返回自增主键: id=%d err=%v", storedApplied.ID, appliedErr)
+			}
+			// storedOnBoundary、onBoundaryErr 保存窗口边界事件的写入结果与失败原因。
+			storedOnBoundary, onBoundaryErr := events.Append(ctx, onBoundary)
+			if onBoundaryErr != nil || storedOnBoundary.ID <= storedApplied.ID {
+				t.Fatalf("自增主键必须递增: id=%d prev=%d err=%v", storedOnBoundary.ID, storedApplied.ID, onBoundaryErr)
+			}
+			// storedSkipped、skippedErr 保存被拦下事件的写入结果与失败原因。
+			storedSkipped, skippedErr := events.Append(ctx, skipped)
+			if skippedErr != nil || storedSkipped.ID <= storedOnBoundary.ID {
+				t.Fatalf("自增主键必须递增: id=%d prev=%d err=%v", storedSkipped.ID, storedOnBoundary.ID, skippedErr)
+			}
+			// storedForeign、foreignErr 保存另一个用户事件的写入结果与失败原因。
+			storedForeign, foreignErr := events.Append(ctx, foreign)
+			if foreignErr != nil || storedForeign.ID <= storedSkipped.ID {
+				t.Fatalf("自增主键必须递增: id=%d prev=%d err=%v", storedForeign.ID, storedSkipped.ID, foreignErr)
+			}
+
+			// list、listErr 保存用户名下按时间倒序读回的事件与失败原因。
+			list, listErr := events.ListByUser(ctx, ownerID, 10)
+			if listErr != nil || len(list) != 3 {
+				t.Fatalf("用户名下应有三条事件: %+v err=%v", list, listErr)
+			}
+			if list[0].ID != storedSkipped.ID || list[1].ID != storedOnBoundary.ID || list[2].ID != storedApplied.ID {
+				t.Fatalf("列表必须按事件时间倒序: %+v", list)
+			}
+			// wantApplied、wantOnBoundary、wantSkipped 是补上主键后的写入值，用于逐字段核对。
+			wantApplied, wantOnBoundary, wantSkipped := applied, onBoundary, skipped
+			wantApplied.ID, wantOnBoundary.ID, wantSkipped.ID = storedApplied.ID, storedOnBoundary.ID, storedSkipped.ID
+			if list[2] != wantApplied || list[1] != wantOnBoundary || list[0] != wantSkipped {
+				t.Fatalf("读回值与写入值不一致:\n newest=%+v\nmiddle=%+v\noldest=%+v", list[0], list[1], list[2])
+			}
+			// 布尔列必须在三方言下都归一为 Go bool：被拦下的事件读回 false，其余两条读回 true。
+			if list[0].PlatformContacted || !list[1].PlatformContacted || !list[2].PlatformContacted {
+				t.Fatalf("布尔列往返错误: skipped=%v onBoundary=%v applied=%v",
+					list[0].PlatformContacted, list[1].PlatformContacted, list[2].PlatformContacted)
+			}
+			// listed 是当前遍历的事件；任何一条都不属于另一个用户，也不带另一个账号。
+			for _, listed := range list {
+				if listed.UserID != ownerID || listed.CookieID == "acc9" {
+					t.Fatalf("跨用户泄漏: %+v", listed)
+				}
+			}
+
+			// total、totalErr 保存账号全窗口内的平台联系次数与失败原因；只应计入两条真正联系的事件。
+			total, totalErr := events.CountPlatformContactsSince(ctx, "acc1", 0)
+			if totalErr != nil || total != 2 {
+				t.Fatalf("只应统计真正联系过平台的两条事件: total=%d err=%v", total, totalErr)
+			}
+			// windowTotal、windowTotalErr 保存以边界事件时间为起点的统计结果与失败原因；
+			// 恰好落在起点上的联系必须计入，早于起点的联系不得计入。
+			windowTotal, windowTotalErr := events.CountPlatformContactsSince(ctx, "acc1", 1700000200)
+			if windowTotalErr != nil || windowTotal != 1 {
+				t.Fatalf("窗口起点边界必须计入且早于起点的不计入: total=%d err=%v", windowTotal, windowTotalErr)
+			}
+			// otherTotal、otherTotalErr 保存另一个账号的联系次数与失败原因；频率闸门是账号级的。
+			otherTotal, otherTotalErr := events.CountPlatformContactsSince(ctx, "acc9", 0)
+			if otherTotalErr != nil || otherTotal != 1 {
+				t.Fatalf("账号隔离错误: total=%d err=%v", otherTotal, otherTotalErr)
+			}
+			// last、lastErr 保存账号最近一次真正联系平台的时间与失败原因；
+			// 更晚的被拦下事件不得充当联系事实，否则会把永久熔断悄悄复位。
+			last, lastErr := events.LastPlatformContactAt(ctx, "acc1")
+			if lastErr != nil || last != 1700000200 {
+				t.Fatalf("必须返回最大的真正联系时间: last=%d err=%v", last, lastErr)
+			}
+			// unknownLast、unknownLastErr 保存从未联系过的账号的最近联系时间与失败原因；
+			// 0 表示「没有联系事实」而不等于 1970 年。
+			unknownLast, unknownLastErr := events.LastPlatformContactAt(ctx, "acc-none")
+			if unknownLastErr != nil || unknownLast != 0 {
+				t.Fatalf("无联系事实必须返回 0: last=%d err=%v", unknownLast, unknownLastErr)
+			}
+			// limited、limitedErr 保存 limit 生效后的结果与失败原因；截断必须保留最新事件。
+			limited, limitedErr := events.ListByUser(ctx, ownerID, 2)
+			if limitedErr != nil || len(limited) != 2 || limited[0].ID != storedSkipped.ID {
+				t.Fatalf("limit 必须生效且保留最新事件: %+v err=%v", limited, limitedErr)
+			}
+			// otherList、otherListErr 保存另一个用户名下的事件与失败原因。
+			otherList, otherListErr := events.ListByUser(ctx, otherID, 10)
+			if otherListErr != nil || len(otherList) != 1 || otherList[0].CookieID != "acc9" {
+				t.Fatalf("另一个用户名下应只有它自己的事件: %+v err=%v", otherList, otherListErr)
+			}
+			// zeroUser、zeroUserErr 保存用户标识为 0 时的列表与失败原因；
+			// 非正标识不是任何真实用户的主键，必须短路成空切片而不是误读全表。
+			zeroUser, zeroUserErr := events.ListByUser(ctx, 0, 10)
+			if zeroUserErr != nil || len(zeroUser) != 0 || zeroUser == nil {
+				t.Fatalf("用户标识为 0 必须返回空切片且不报错: %+v err=%v", zeroUser, zeroUserErr)
+			}
+		})
+	}
+}

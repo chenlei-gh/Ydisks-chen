@@ -95,6 +95,10 @@ type ClientImpl struct {
 	ChatItemSearchURL string
 	// DownShelfItemURL 覆盖在售商品下架端点，仅供本地 HTTP 回归测试注入替身；空值使用官方端点。
 	DownShelfItemURL string
+	// EditItemDetailURL 覆盖在售商品可编辑详情读取端点，仅供本地 HTTP 回归测试注入替身；空值使用官方端点。
+	EditItemDetailURL string
+	// EditItemPriceURL 覆盖在售商品改价端点，仅供本地 HTTP 回归测试注入替身；空值使用官方端点。
+	EditItemPriceURL string
 	// Pacer 是账号级请求节拍器；为空时使用进程共享的默认节拍器，测试可注入确定性实现。
 	Pacer *Pacer
 }

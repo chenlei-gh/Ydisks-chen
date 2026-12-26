@@ -75,3 +75,9 @@ export type ResaleProfitSummaryTransport = components['schemas']['ResaleProfitSu
 export type ResalePressureAdviceTransport = components['schemas']['ResalePressureAdvice'];
 /** ResalePressureTransport 表示生成的压货提醒响应；上架时间恒为正，仅提示而不触发任何改价。 */
 export type ResalePressureTransport = components['schemas']['ResalePressure'];
+/** ResaleRepriceRequestTransport 表示生成的受控改价请求；confirm 必须为 true 才会发起真实平台降价。 */
+export type ResaleRepriceRequestTransport = components['schemas']['ResaleRepriceRequest'];
+/** ResaleRepriceResponseTransport 表示生成的受控改价响应；skipped 为 true 时平台零请求，三个金额单位都是元。 */
+export type ResaleRepriceResponseTransport = components['schemas']['ResaleRepriceResponse'];
+/** ResaleRepriceEventTransport 表示生成的改价审计事件；uncertain 表示结果不确定，永久禁止自动重放。 */
+export type ResaleRepriceEventTransport = components['schemas']['ResaleRepriceEvent'];

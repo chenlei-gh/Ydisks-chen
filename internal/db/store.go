@@ -64,6 +64,9 @@ type Store struct {
 	ResaleSales *ResaleSales
 	// ResaleReturns 保存转卖工作台的退货对账记录；追加式，只新增不覆盖。
 	ResaleReturns *ResaleReturns
+	// ResaleReprice 保存转卖工作台的受控在售改价审计事件；追加式，只新增不覆盖，
+	// 同时是「同账号最小间隔」「单账号单日上限」与「不确定结果熔断」的权威数据源。
+	ResaleReprice *ResaleRepriceEvents
 	// ResaleWrites 保存销售单、退货记录与采购单状态跨仓储原子写入的窄 Unit of Work。
 	ResaleWrites *ResaleWriteUnitOfWork
 	Tokens       *AccountTokens
@@ -150,6 +153,7 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		ResaleDrafts:            &ResaleDrafts{DB: db, Dialect: dialect},
 		ResaleSales:             resaleSales,
 		ResaleReturns:           resaleReturns,
+		ResaleReprice:           &ResaleRepriceEvents{DB: db, Dialect: dialect},
 		ResaleWrites:            newResaleWriteUnitOfWork(db, resaleSales, resaleReturns, resalePurchases),
 		Tokens:                  &AccountTokens{DB: db, Dialect: dialect, codec: codec},
 		Renewal:                 &RenewalStore{DB: db, Dialect: dialect},

@@ -1828,6 +1828,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/drafts/{draft_id}/reprice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 对一件已上架商品执行一次受控降价 */
+        post: operations["postApiV1ResaleDraftsBydraft_idReprice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/reprice-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出当前用户的改价审计事件，按时间倒序 */
+        get: operations["getApiV1ResaleRepriceEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/publish-batches": {
         parameters: {
             query?: never;
@@ -5410,6 +5444,70 @@ export interface components {
              */
             listed_at: number;
             advice: components["schemas"]["ResalePressureAdvice"];
+        };
+        ResaleRepriceRequest: {
+            /** @description 改价目标价，元，两位小数，必须大于零且不得跌破冻结底价 */
+            price: string;
+            /** @description 使用者已在页面上二次确认本次降价；必须为 true 才会发起平台改价请求 */
+            confirm: boolean;
+        };
+        ResaleRepriceResponse: {
+            /**
+             * Format: int64
+             * @description 被改价的草稿主键
+             */
+            draft_id: number;
+            /** @description 改价前平台实际售价，元，两位小数；"0.00" 表示未取得可信平台快照，不等于零元 */
+            before_price: string;
+            /** @description 改价后平台实际生效售价，元，两位小数；"0.00" 表示价格未生效，不等于零元 */
+            applied_price: string;
+            /** @description 当时生效的冻结底价，元，两位小数；底价未确认时为 "0.00" */
+            floor_price: string;
+            /** @description 本次是否被本地闸门拦下；为 true 时平台零请求 */
+            skipped: boolean;
+            /** @description 中文原因摘要，可直接展示给使用者；不含任何凭证与平台原始错误文本 */
+            reason: string;
+        };
+        ResaleRepriceEvent: {
+            /**
+             * Format: int64
+             * @description 审计事件主键
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description 关联采购单主键；前置事实未确认时为 0
+             */
+            purchase_id: number;
+            /**
+             * Format: int64
+             * @description 关联草稿主键
+             */
+            draft_id: number;
+            /** @description 执行改价的账号标识；前置事实未确认时为空串 */
+            cookie_id: string;
+            /** @description 平台商品标识；前置事实未确认时为空串 */
+            item_id: string;
+            /** @description 改价前平台实际售价，元，两位小数；"0.00" 表示未取得可信快照 */
+            before_price: string;
+            /** @description 改价目标价，元，两位小数；价格未生效时为 "0.00" */
+            after_price: string;
+            /** @description 当时生效的冻结底价，元，两位小数；底价未确认时为 "0.00" */
+            floor_price: string;
+            /**
+             * @description applied 已生效；rejected 平台明确拒绝或零写请求；uncertain 结果不确定，永久禁止自动重放；skipped 被本地闸门拦下，零平台请求
+             * @enum {string}
+             */
+            status: "applied" | "rejected" | "uncertain" | "skipped";
+            /** @description 本次尝试是否真的向平台发出了请求；本地闸门拦下时为 false */
+            platform_contacted: boolean;
+            /** @description 中文原因摘要；不含任何凭证与商品标题正文 */
+            reason: string;
+            /**
+             * Format: int64
+             * @description 事件时间，Unix 秒
+             */
+            created_at: number;
         };
         ErrorResponse: {
             code: string;
@@ -14632,6 +14730,144 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleDraftsBydraft_idReprice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleRepriceRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleRepriceResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleRepriceEvents: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleRepriceEvent"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

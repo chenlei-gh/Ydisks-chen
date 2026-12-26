@@ -67,5 +67,11 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		// 退货对账：追加式事实记录，因此只有列表与追加两个入口，没有更新与删除。
 		r.Get("/api/v1/resale/purchases/{purchase_id}/returns", s.listResaleReturns)
 		r.Post("/api/v1/resale/purchases/{purchase_id}/returns", s.addResaleReturn)
+
+		// 受控在售改价：单件改价必须由使用者显式触发并二次确认，一次调用在平台层恰好对应
+		// 「读快照 → 写编辑 → 回读确认」三次请求；本路由组刻意不提供批量或按列表改价的入口。
+		r.Post("/api/v1/resale/drafts/{draft_id}/reprice", s.repriceResaleDraft)
+		// 改价审计：追加式事实记录，因此只有列表入口，没有更新与删除。
+		r.Get("/api/v1/resale/reprice-events", s.listResaleRepriceEvents)
 	})
 }

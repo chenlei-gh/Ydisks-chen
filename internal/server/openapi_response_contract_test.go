@@ -73,6 +73,7 @@ func TestOpenAPISuccessContractCoverage(t *testing.T) {
 		{name: "automation-audit-events", run: TestAutomationAuditEventsEndpoint},
 		{name: "resale-inspections-and-drafts", run: TestResaleInspectionAndDraftHandlersContract},
 		{name: "resale-sales-returns-profits", run: TestResaleSaleReturnProfitHandlersContract},
+		{name: "resale-reprice", run: TestResaleRepriceHandlersContract},
 	}
 	// scenario 是当前执行的领域真实响应场景。
 	for _, scenario := range scenarios {

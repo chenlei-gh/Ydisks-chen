@@ -150,8 +150,8 @@ func TestNewServiceSetCombinesEveryService(t *testing.T) {
 	if pipelineErr != nil {
 		t.Fatalf("NewPipelineService: %v", pipelineErr)
 	}
-	// set 是组合后的单一入口。
-	set := NewServiceSet(ledger.service, floors, market.service, candidates, screening.service, inspections, drafts, sales, returns, profits, pipeline)
+	// set 是组合后的单一入口；受控改价服务在本用例不参与，因此显式传 nil（未装配）。
+	set := NewServiceSet(ledger.service, floors, market.service, candidates, screening.service, inspections, drafts, sales, returns, profits, pipeline, nil)
 	// ctx 是测试上下文。
 	ctx := context.Background()
 	// saleList、saleListErr 保存通过组合入口读取销售单的结果与失败原因；尚无成交时必须是空切片而不是 nil。
@@ -211,14 +211,14 @@ func TestNewServiceSetKeepsNilServicesUnset(t *testing.T) {
 	// ledger 保存台账夹具；market 保存行情夹具。
 	ledger, market := newLedgerFixture(t), newMarketFixture(t)
 	// set 是只装配了台账与行情两个服务的组合入口。
-	set := NewServiceSet(ledger.service, nil, market.service, nil, nil, nil, nil, nil, nil, nil, nil)
+	set := NewServiceSet(ledger.service, nil, market.service, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if set.Service != ledger.service || set.MarketService != market.service {
 		t.Fatalf("已传入的服务必须原样装配: %+v", set)
 	}
 	if set.FloorLookupService != nil || set.CandidateService != nil || set.ScreeningService != nil ||
 		set.InspectionService != nil || set.DraftService != nil ||
 		set.SaleService != nil || set.ReturnService != nil || set.ProfitService != nil ||
-		set.PipelineService != nil {
+		set.PipelineService != nil || set.RepriceService != nil {
 		t.Fatalf("未传入的服务必须保持未装配: %+v", set)
 	}
 }

@@ -115,6 +115,24 @@ func (d *ResaleDependencies) NewResaleDraftDelister(clientProvider func() MTOPCl
 	return NewResaleDraftDelister(d.store, clientProvider)
 }
 
+// NewResaleRepriceRepository 创建改价审计与频率统计仓储适配器；nil 接收者返回 nil 以便组合根统一判空。
+func (d *ResaleDependencies) NewResaleRepriceRepository() *ResaleRepriceRepository {
+	if d == nil {
+		return nil
+	}
+	return NewResaleRepriceRepository(d.store)
+}
+
+// NewResaleRepricer 创建受控在售改价平台适配器；nil 接收者返回 nil 以便组合根统一判空。
+// clientProvider 由组合根传入平台客户端工厂：适配器内部不得自行构造平台客户端，也不得注入自带 HTTP 客户端，
+// 否则会绕开账号级节流器。
+func (d *ResaleDependencies) NewResaleRepricer(clientProvider func() MTOPClient) *ResaleRepricer {
+	if d == nil {
+		return nil
+	}
+	return NewResaleRepricer(d.store, clientProvider)
+}
+
 // NewResaleAIDraftConfigReader 创建上架写稿的 AI 配置读取适配器；nil 接收者返回 nil 以便组合根统一判空。
 // 与选品解析的配置读取器共用同一组系统设置，但审计资源名不同，因此必须分开构造。
 func (d *ResaleDependencies) NewResaleAIDraftConfigReader() *ResaleAIDraftConfigReader {

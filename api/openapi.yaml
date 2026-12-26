@@ -6433,6 +6433,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/drafts/{draft_id}/reprice":
+    post:
+      operationId: postApiV1ResaleDraftsBydraft_idReprice
+      summary: 对一件已上架商品执行一次受控降价
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: draft_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleRepriceRequest'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleRepriceResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/reprice-events":
+    get:
+      operationId: getApiV1ResaleRepriceEvents
+      summary: 列出当前用户的改价审计事件，按时间倒序
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleRepriceEvent'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   "/api/v1/items/publish-batches":
     get:
       operationId: getApiV1ItemsPublishBatches
@@ -12878,6 +12982,38 @@ components:
         listed_item_id: {type: string, description: 上架后的平台商品标识}
         listed_at: {type: integer, format: int64, description: 上架时间，Unix 秒，恒为正}
         advice: {$ref: '#/components/schemas/ResalePressureAdvice'}
+    ResaleRepriceRequest:
+      type: object
+      required: [price, confirm]
+      properties:
+        price: {type: string, description: 改价目标价，元，两位小数，必须大于零且不得跌破冻结底价}
+        confirm: {type: boolean, description: 使用者已在页面上二次确认本次降价；必须为 true 才会发起平台改价请求}
+    ResaleRepriceResponse:
+      type: object
+      required: [draft_id, before_price, applied_price, floor_price, skipped, reason]
+      properties:
+        draft_id: {type: integer, format: int64, description: 被改价的草稿主键}
+        before_price: {type: string, description: 改价前平台实际售价，元，两位小数；"0.00" 表示未取得可信平台快照，不等于零元}
+        applied_price: {type: string, description: 改价后平台实际生效售价，元，两位小数；"0.00" 表示价格未生效，不等于零元}
+        floor_price: {type: string, description: 当时生效的冻结底价，元，两位小数；底价未确认时为 "0.00"}
+        skipped: {type: boolean, description: 本次是否被本地闸门拦下；为 true 时平台零请求}
+        reason: {type: string, description: 中文原因摘要，可直接展示给使用者；不含任何凭证与平台原始错误文本}
+    ResaleRepriceEvent:
+      type: object
+      required: [id, purchase_id, draft_id, cookie_id, item_id, before_price, after_price, floor_price, status, platform_contacted, reason, created_at]
+      properties:
+        id: {type: integer, format: int64, description: 审计事件主键}
+        purchase_id: {type: integer, format: int64, description: 关联采购单主键；前置事实未确认时为 0}
+        draft_id: {type: integer, format: int64, description: 关联草稿主键}
+        cookie_id: {type: string, description: 执行改价的账号标识；前置事实未确认时为空串}
+        item_id: {type: string, description: 平台商品标识；前置事实未确认时为空串}
+        before_price: {type: string, description: 改价前平台实际售价，元，两位小数；"0.00" 表示未取得可信快照}
+        after_price: {type: string, description: 改价目标价，元，两位小数；价格未生效时为 "0.00"}
+        floor_price: {type: string, description: 当时生效的冻结底价，元，两位小数；底价未确认时为 "0.00"}
+        status: {type: string, enum: [applied, rejected, uncertain, skipped], description: applied 已生效；rejected 平台明确拒绝或零写请求；uncertain 结果不确定，永久禁止自动重放；skipped 被本地闸门拦下，零平台请求}
+        platform_contacted: {type: boolean, description: 本次尝试是否真的向平台发出了请求；本地闸门拦下时为 false}
+        reason: {type: string, description: 中文原因摘要；不含任何凭证与商品标题正文}
+        created_at: {type: integer, format: int64, description: 事件时间，Unix 秒}
     ErrorResponse:
       type: object
       required: [code, message]

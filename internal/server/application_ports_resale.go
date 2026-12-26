@@ -110,10 +110,27 @@ type ResalePipelinePort interface {
 	CreatePurchaseFromCandidate(context.Context, int64, int64, resaleapp.Purchase) (resaleapp.Purchase, error)
 }
 
+// ResaleRepricePort 定义受控在售改价与改价审计读取能力。
+//
+// RepriceDraft 是本批次唯一会发起平台写请求的转卖端点：一次调用在平台层恰好对应
+// 「读快照 → 写编辑 → 回读确认」三次请求，应用层本地闸门全部成立才会放行。
+// 它必须由使用者显式触发：端口刻意不提供「批量改价」「按列表改价」「自动巡检改价」这类扇出方法，
+// 否则一个调用方就能绕过应用层单账号频率闸门把平台请求密度抬高。
+//
+// ListRepriceEvents 只读本地审计事实，不发起任何平台请求，也不读取任何账号凭证。
+type ResaleRepricePort interface {
+	// RepriceDraft 把一件已上架商品降价到 newPriceCents（单位：分）。
+	// newPriceCents 必须为正且不得跌破冻结底价；频率与熔断闸门不通过时零平台请求。
+	// 平台结果不确定时返回 ErrRepriceUncertain，该状态下永久禁止自动重放。
+	RepriceDraft(ctx context.Context, userID, draftID, newPriceCents int64) (resaleapp.DraftRepriceResult, error)
+	// ListRepriceEvents 按时间倒序返回用户名下的改价审计事件；limit 非正时由持久层使用默认上限。
+	ListRepriceEvents(ctx context.Context, userID int64, limit int) ([]resaleapp.RepriceEvent, error)
+}
+
 // ResalePort 定义转卖工作台对外暴露的全部 HTTP 用例能力：采购台账与成本参数、行情搜索与样本统计、选品池、四层筛选、
-// 验货记录与上架草稿、销售单登记、退货对账与毛利看板、样本到采购单的闭环。
+// 验货记录与上架草稿、销售单登记、退货对账与毛利看板、样本到采购单的闭环、受控在售改价与改价审计。
 // 底价查询只供 engine 议价使用、类目流动性只供四层筛选使用，两者都不通过 HTTP 暴露，因此不在本接口内。
-// 九个子接口的方法名互不冲突，嵌入后组合根只需继续交付单一 resale 端口。
+// 十个子接口的方法名互不冲突，嵌入后组合根只需继续交付单一 resale 端口。
 type ResalePort interface {
 	ResaleMarketPort
 	ResaleCandidatePort
@@ -124,6 +141,7 @@ type ResalePort interface {
 	ResaleReturnPort
 	ResaleProfitPort
 	ResalePipelinePort
+	ResaleRepricePort
 
 	ListPurchases(context.Context, int64, string) ([]resaleapp.Purchase, error)
 	GetPurchase(context.Context, int64, int64) (resaleapp.Purchase, error)

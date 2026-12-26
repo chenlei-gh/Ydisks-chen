@@ -2,6 +2,7 @@ package composition
 
 import (
 	"fmt"
+	"time"
 
 	"xianyu-go/internal/adapter"
 	itemapp "xianyu-go/internal/application/items"
@@ -145,7 +146,20 @@ func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Se
 	if pipelineErr != nil {
 		return nil, fmt.Errorf("构造转卖闭环服务失败: %w", pipelineErr)
 	}
-	return resaleapp.NewServiceSet(ledger, floors, market, candidates, screening, inspections, drafts, sales, returns, profits, pipeline), nil
+	// repriceRepository 是改价审计与频率统计数据库适配器；缺失时频率闸门与熔断失去唯一数据来源，必须报错而不是半装配。
+	repriceRepository := dependencies.ResaleDependencies.NewResaleRepriceRepository()
+	if repriceRepository == nil {
+		return nil, fmt.Errorf("转卖改价审计数据库适配器未初始化")
+	}
+	// repricer 是受控在售改价平台适配器；nil 表示改价能力未接入的降级形态（见 buildResaleRepricer 说明）。
+	repricer := buildResaleRepricer(dependencies)
+	// repricing、repricingErr 是受控在售改价应用服务及其构造错误；审计仓储与底价、台账、草稿仓储都在上面构造，
+	// 时钟在这里显式注入以与应用层频率闸门共用同一时间基准。平台改价能力允许为 nil（只有改价调用会失败，审计列表照常可用）。
+	repricing, repricingErr := resaleapp.NewRepriceService(draftRepository, repository, repository, repriceRepository, repricer, func() int64 { return time.Now().Unix() })
+	if repricingErr != nil {
+		return nil, fmt.Errorf("构造受控在售改价服务失败: %w", repricingErr)
+	}
+	return resaleapp.NewServiceSet(ledger, floors, market, candidates, screening, inspections, drafts, sales, returns, profits, pipeline, repricing), nil
 }
 
 // buildResaleCandidateParser 构造选品解析适配器，任何失败都降级为 nil。
@@ -220,4 +234,24 @@ func buildResaleDraftDelister(dependencies Dependencies) resaleapp.DraftDelister
 		return nil
 	}
 	return delister
+}
+
+// buildResaleRepricer 构造受控在售改价平台适配器，任何失败都降级为 nil。
+//
+// 降级范围与下架适配器完全一致：转卖依赖缺失、平台客户端工厂缺失、适配器工厂返回 nil。
+// 三种情况都只是让「改价」这一步不可用（应用层会返回明确的「改价能力未接入」错误并写入 skipped 审计），
+// 改价审计列表、草稿、底价与其它转卖能力照常工作；不能让一个未接入的平台能力阻断整个转卖工作台启动。
+// 这里必须在调用适配器工厂之前判空：把 nil 指针装进端口接口后不等于 nil，
+// 应用层「repricer == nil 表示未接入」的判断会失效并在调用时触发空指针。
+// 平台客户端是否具备改价能力由适配器在运行时按需断言，组合根不做也无法做这项检查。
+func buildResaleRepricer(dependencies Dependencies) resaleapp.DraftRepricer {
+	if dependencies.MTopClient == nil {
+		return nil
+	}
+	// repricer 是受控在售改价适配器；nil 接收者返回 nil。
+	repricer := dependencies.ResaleDependencies.NewResaleRepricer(dependencies.MTopClient)
+	if repricer == nil {
+		return nil
+	}
+	return repricer
 }
