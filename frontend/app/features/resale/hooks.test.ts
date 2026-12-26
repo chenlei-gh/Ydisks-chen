@@ -13,6 +13,7 @@ import {
   deleteResaleCandidate,
   deleteResaleDraft,
   deleteResalePurchase,
+  delistResaleDraft,
   getLatestResaleInspection,
   getResaleCostSettings,
   listResaleAccountOptions,
@@ -71,6 +72,7 @@ vi.mock('./api', () => ({
   deleteResaleCandidate: vi.fn(),
   deleteResaleDraft: vi.fn(),
   deleteResalePurchase: vi.fn(),
+  delistResaleDraft: vi.fn(),
   getLatestResaleInspection: vi.fn(),
   getResaleCostSettings: vi.fn(),
   listResaleAccountOptions: vi.fn(),
@@ -144,6 +146,8 @@ const updateDraftMock = vi.mocked(updateResaleDraft);
 const removeDraftMock = vi.mocked(deleteResaleDraft);
 // publishDraftMock 是上架草稿发布请求的可控测试替身。
 const publishDraftMock = vi.mocked(publishResaleDraft);
+// delistDraftMock 是上架草稿下架请求的可控测试替身；一次调用恰好对应一次平台下架请求。
+const delistDraftMock = vi.mocked(delistResaleDraft);
 // recommendCategoryMock 是类目推荐平台请求的可控测试替身。
 const recommendCategoryMock = vi.mocked(recommendDraftCategory);
 // saleCandidateListMock 是可登记成交候选读取的可控测试替身。
@@ -1144,7 +1148,7 @@ const listing: ResaleDraft = {
   id: 31, purchaseId: 1, listedCookieId: 'cookie-1', title: 'iPad Pro 11 几乎全新', description: '自用闲置',
   price: '199.00', originalPrice: '0.00', quantity: 1, postageMode: 'free', postage: '0.00', location: null,
   catId: 'cat-1', catName: '平板电脑', channelCatId: 'channel-1', tbCatId: '', imageIds: [7],
-  status: 'draft', publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1, updatedAt: 2,
+  status: 'draft', publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1, updatedAt: 2, delistedAtUnix: 0,
 };
 
 // listingDraft 是上架草稿编辑测试使用的最小合法草稿；标题非空，因为编辑端口没有写稿兜底。
@@ -1168,6 +1172,7 @@ describe('useResaleDrafts', /* 当前测试组验证上架草稿的列表、可�
     updateDraftMock.mockResolvedValue(listing);
     removeDraftMock.mockResolvedValue();
     publishDraftMock.mockResolvedValue(listing);
+    delistDraftMock.mockResolvedValue(listing);
     recommendCategoryMock.mockResolvedValue(category);
   });
 
@@ -1293,7 +1298,7 @@ describe('useResaleDrafts', /* 当前测试组验证上架草稿的列表、可�
     hook.unmount();
   });
 
-  test('覆盖、删除与发布各自只发一次请求并刷新列表', /* 当前回调验证三种变更的请求形状与唯一刷新。 */ async () => {
+  test('覆盖、删除、发布与下架各自只发一次请求并刷新列表', /* 当前回调验证四种变更的请求形状与唯一刷新。 */ async () => {
     // hook 保存上架草稿 Hook 的当前测试状态。
     const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
     await act(/* updateAction 执行一次草稿覆盖。 */ async () => {
@@ -1305,10 +1310,27 @@ describe('useResaleDrafts', /* 当前测试组验证上架草稿的列表、可�
     await act(/* publishAction 执行一次草稿发布。 */ async () => {
       await hook.result.current.publishDraft(31);
     });
+    await act(/* delistAction 执行一次草稿下架。 */ async () => {
+      await hook.result.current.delistDraft(31);
+    });
     expect(updateDraftMock).toHaveBeenCalledWith(31, listingDraft, expect.anything());
     expect(removeDraftMock).toHaveBeenCalledWith(31, expect.anything());
     expect(publishDraftMock).toHaveBeenCalledWith(31, expect.anything());
-    expect(draftListMock).toHaveBeenCalledTimes(3);
+    expect(delistDraftMock).toHaveBeenCalledWith(31, expect.anything());
+    expect(draftListMock).toHaveBeenCalledTimes(4);
+    hook.unmount();
+  });
+
+  test('下架失败时不刷新列表且继续抛出错误', /* 当前回调验证平台拒绝或结果不确定都不会被静默成成功。 */ async () => {
+    delistDraftMock.mockRejectedValueOnce(new Error('下架结果不确定，需人工核对'));
+    // hook 保存上架草稿 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建上架草稿 Hook 测试实例。 */ () => useResaleDrafts());
+    await act(/* delistAction 发起一次必然失败的下架。 */ async () => {
+      await expect(hook.result.current.delistDraft(31)).rejects.toThrow('下架结果不确定，需人工核对');
+    });
+    expect(delistDraftMock).toHaveBeenCalledTimes(1);
+    expect(draftListMock).not.toHaveBeenCalled();
+    expect(hook.result.current.error).toContain('下架结果不确定，需人工核对');
     hook.unmount();
   });
 
@@ -1794,6 +1816,7 @@ describe('useResaleProfits', /* 当前测试组验证毛利看板与压货提醒
     expect(updateDraftMock).not.toHaveBeenCalled();
     expect(removeDraftMock).not.toHaveBeenCalled();
     expect(publishDraftMock).not.toHaveBeenCalled();
+    expect(delistDraftMock).not.toHaveBeenCalled();
     expect(saveSettingsMock).not.toHaveBeenCalled();
     expect(addCandidateMock).not.toHaveBeenCalled();
     expect(removeCandidateMock).not.toHaveBeenCalled();

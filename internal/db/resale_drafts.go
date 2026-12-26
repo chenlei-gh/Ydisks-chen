@@ -47,7 +47,9 @@ type ResaleDraft struct {
 	// ImageIDsJSON 是实拍图的图片库主键集合的 JSON 文本；为空串表示尚未选图。
 	// 只接受图片库主键，不接受外链 URL，也不保存图片字节。
 	ImageIDsJSON string
-	// Status 是草稿状态，取值为 draft、published 或 uncertain；取值合法性由应用层校验。
+	// Status 是草稿状态，取值为 draft、published、delisted 或 uncertain；取值合法性由应用层校验。
+	// delisted 只在平台确认下架成功后写入；平台结果不确定时写 uncertain 而不是 delisted，
+	// 因为不确定状态下商品可能仍在架上，把它记成已下架会让使用者误以为压货已经结束。
 	Status string
 	// PublishedItemID 是发布成功后平台返回的商品标识；未发布时为空串。
 	PublishedItemID string
@@ -62,6 +64,10 @@ type ResaleDraft struct {
 	CreatedAtUnix int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
 	UpdatedAtUnix int64
+	// DelistedAtUnix 是平台确认下架完成的时间（Unix 秒）；0 表示从未下架，不等于 1970 年。
+	// 只由下架成功路径写入：平台结果不确定时草稿进入 uncertain，本字段必须保持 0，
+	// 让「已下架」这一事实只对应平台明确成功的那一次请求。
+	DelistedAtUnix int64
 }
 
 // ResaleDrafts 是上架草稿的数据库访问入口。
@@ -76,7 +82,7 @@ type ResaleDrafts struct {
 const resaleDraftColumns = `id,user_id,purchase_id,listed_cookie_id,title,description,price_cents,` +
 	`original_price_cents,quantity,postage_mode,postage_cents,location_json,cat_id,cat_name,` +
 	`channel_category_id,tb_category_id,image_ids_json,status,published_item_id,published_item_url,` +
-	`write_degraded_reason,created_at_unix,updated_at_unix`
+	`write_degraded_reason,created_at_unix,updated_at_unix,delisted_at_unix`
 
 // resaleDraftMaxLimit 是单次列表查询允许返回的硬上限，防止一次拉取过多草稿撑爆内存。
 // 超出时直接截断为该上限而不是报错：草稿列表只用于人工审核，最新的若干条足以支撑决策；
@@ -94,7 +100,7 @@ func scanResaleDraft(scanner interface{ Scan(...any) error }) (ResaleDraft, erro
 		&draft.PostageMode, &draft.PostageCents, &draft.LocationJSON, &draft.CatID, &draft.CatName,
 		&draft.ChannelCatID, &draft.TBCatID, &draft.ImageIDsJSON, &draft.Status,
 		&draft.PublishedItemID, &draft.PublishedItemURL, &draft.WriteDegradedReason,
-		&draft.CreatedAtUnix, &draft.UpdatedAtUnix)
+		&draft.CreatedAtUnix, &draft.UpdatedAtUnix, &draft.DelistedAtUnix)
 	return draft, err
 }
 
@@ -148,14 +154,15 @@ func (r *ResaleDrafts) Create(ctx context.Context, draft ResaleDraft) (int64, er
 		`INSERT INTO resale_drafts
 		 (user_id, purchase_id, listed_cookie_id, title, description, price_cents, original_price_cents, quantity,
 		  postage_mode, postage_cents, location_json, cat_id, cat_name, channel_category_id, tb_category_id,
-		  image_ids_json, status, published_item_id, published_item_url, write_degraded_reason, created_at_unix, updated_at_unix)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		  image_ids_json, status, published_item_id, published_item_url, write_degraded_reason, created_at_unix, updated_at_unix,
+		  delisted_at_unix)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		draft.UserID, draft.PurchaseID, draft.ListedCookieID, draft.Title, draft.Description,
 		draft.PriceCents, draft.OriginalPriceCents, draft.Quantity,
 		draft.PostageMode, draft.PostageCents, draft.LocationJSON, draft.CatID, draft.CatName,
 		draft.ChannelCatID, draft.TBCatID, draft.ImageIDsJSON, draft.Status,
 		draft.PublishedItemID, draft.PublishedItemURL, draft.WriteDegradedReason,
-		draft.CreatedAtUnix, draft.UpdatedAtUnix)
+		draft.CreatedAtUnix, draft.UpdatedAtUnix, draft.DelistedAtUnix)
 	if err != nil {
 		return 0, err
 	}
@@ -165,21 +172,21 @@ func (r *ResaleDrafts) Create(ctx context.Context, draft ResaleDraft) (int64, er
 // Update 覆盖用户名下的草稿内容；记录不存在或不属于该用户时返回 ErrNotFound。
 // 只覆盖业务字段、状态与 updated_at_unix：创建时间与归属用户是不可变事实，
 // 允许改写它们会让历史草稿可被伪造归属。
-// write_degraded_reason 由调用方传入而不是从库内继承：降级事实的继承责任在应用层，
-// 编辑草稿必须从已存在记录继承，否则一次普通编辑就会静默抹掉降级原因。
+// write_degraded_reason 与 delisted_at_unix 由调用方传入而不是从库内继承：这两项都是不可再生的历史事实，
+// 继承责任在应用层——编辑草稿必须从已存在记录继承，否则一次普通编辑就会静默抹掉降级原因或下架时间。
 func (r *ResaleDrafts) Update(ctx context.Context, draft ResaleDraft) error {
 	// res、err 保存更新结果。
 	res, err := r.DB.ExecContext(ctx,
 		`UPDATE resale_drafts SET purchase_id=?, listed_cookie_id=?, title=?, description=?, price_cents=?,
 		 original_price_cents=?, quantity=?, postage_mode=?, postage_cents=?, location_json=?, cat_id=?, cat_name=?,
 		 channel_category_id=?, tb_category_id=?, image_ids_json=?, status=?, published_item_id=?, published_item_url=?,
-		 write_degraded_reason=?, updated_at_unix=?
+		 write_degraded_reason=?, delisted_at_unix=?, updated_at_unix=?
 		 WHERE id=? AND user_id=?`,
 		draft.PurchaseID, draft.ListedCookieID, draft.Title, draft.Description, draft.PriceCents,
 		draft.OriginalPriceCents, draft.Quantity, draft.PostageMode, draft.PostageCents, draft.LocationJSON,
 		draft.CatID, draft.CatName, draft.ChannelCatID, draft.TBCatID, draft.ImageIDsJSON, draft.Status,
 		draft.PublishedItemID, draft.PublishedItemURL, draft.WriteDegradedReason,
-		draft.UpdatedAtUnix, draft.ID, draft.UserID)
+		draft.DelistedAtUnix, draft.UpdatedAtUnix, draft.ID, draft.UserID)
 	if err != nil {
 		return err
 	}

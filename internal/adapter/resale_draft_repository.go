@@ -132,6 +132,7 @@ func resaleDraftModel(row db.ResaleDraft) (resaleapp.Draft, error) {
 		PublishedItemID: row.PublishedItemID, PublishedItemURL: row.PublishedItemURL,
 		WriteDegradedReason: row.WriteDegradedReason,
 		CreatedAtUnix:       row.CreatedAtUnix, UpdatedAtUnix: row.UpdatedAtUnix,
+		DelistedAtUnix: row.DelistedAtUnix,
 	}, nil
 }
 
@@ -158,6 +159,7 @@ func resaleDraftRow(draft resaleapp.Draft) (db.ResaleDraft, error) {
 		PublishedItemID: draft.PublishedItemID, PublishedItemURL: draft.PublishedItemURL,
 		WriteDegradedReason: draft.WriteDegradedReason,
 		CreatedAtUnix:       draft.CreatedAtUnix, UpdatedAtUnix: draft.UpdatedAtUnix,
+		DelistedAtUnix: draft.DelistedAtUnix,
 	}, nil
 }
 

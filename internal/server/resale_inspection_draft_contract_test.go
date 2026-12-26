@@ -10,12 +10,13 @@ import (
 	"xianyu-go/internal/xianyu/mtop"
 )
 
-// TestResaleInspectionAndDraftHandlersContract 覆盖验货记录与上架草稿九个端点的真实成功响应契约。
+// TestResaleInspectionAndDraftHandlersContract 覆盖验货记录与上架草稿十个端点的真实成功响应契约。
 //
-// 本场景必须在同一个真实 Router 上把九个端点全部跑到 2xx：验货门禁与草稿发布是同一条业务链，
+// 本场景必须在同一个真实 Router 上把十个端点全部跑到 2xx：验货门禁与草稿发布是同一条业务链，
 // 拆开验证会让「最新验货结论决定能否上架」这条唯一口径失去端到端证据。
-// 平台替身只覆盖单商品发布这一个方法：草稿发布必须走既有单品发布与操作账本，
-// 替身返回平台商品标识且不回写 Cookie，因此本场景全程不写入任何账号凭证。
+// 平台替身覆盖草稿发布与单件下架两个方法：草稿发布必须走既有单品发布与操作账本，
+// 下架能力不在 mtop.Client 接口内，必须由替身单独实现才能通过适配器的按需类型断言；
+// 两个方法都返回平台商品事实且不回写 Cookie，因此本场景全程不写入任何账号凭证。
 func TestResaleInspectionAndDraftHandlersContract(t *testing.T) {
 	t.Setenv("XIANYU_UPLOAD_DIR", t.TempDir())
 	// srv、_、cleanup 分别是测试 HTTP 服务、无需直接读取的存储和资源释放函数。
@@ -151,13 +152,19 @@ func TestResaleInspectionAndDraftHandlersContract(t *testing.T) {
 		t.Fatalf("草稿编辑结果不符合预期: %+v", updatedDraft)
 	}
 
-	// 发布替身只覆盖单商品发布：平台必须返回商品标识，否则账本会把结果判为不确定并让草稿永久禁止重放。
-	// stub 保存本次发布使用的平台替身。
-	stub := &stubPublishMTop{publish: func(context.Context, string, mtop.PublishItemRequest) (*mtop.PublishItemResult, error) {
-		return &mtop.PublishItemResult{
-			ItemID: "resale-item-1", ItemURL: "https://example.invalid/item/resale-item-1", Title: "二手显示器",
-		}, nil
-	}}
+	// 平台替身必须同时具备发布与下架能力：发布要返回平台商品标识，否则账本会把结果判为不确定并让草稿永久禁止重放；
+	// 下架要返回空凭证，否则适配器会把「平台下发的新凭证」当成事实写回测试数据库。
+	// stub 保存本次发布与下架共用的平台替身。
+	stub := &stubDraftPublishDownShelfMTop{
+		stubPublishMTop: &stubPublishMTop{publish: func(context.Context, string, mtop.PublishItemRequest) (*mtop.PublishItemResult, error) {
+			return &mtop.PublishItemResult{
+				ItemID: "resale-item-1", ItemURL: "https://example.invalid/item/resale-item-1", Title: "二手显示器",
+			}, nil
+		}},
+		downShelf: func(context.Context, string, string) (*mtop.ItemDownShelfResult, error) {
+			return &mtop.ItemDownShelfResult{}, nil
+		},
+	}
 	setTestMTop(srv, stub)
 	// 发布不接受请求体：发布内容全部来自已落库的草稿，调用方不得在发布时临时改价或改类目。
 	// published 保存草稿发布响应。
@@ -180,6 +187,57 @@ func TestResaleInspectionAndDraftHandlersContract(t *testing.T) {
 	// rec 保存 resaleRequest 的返回结果。
 	if rec := resaleRequest(t, handler, session, http.MethodDelete, draftPath, nil); rec.Code != http.StatusConflict {
 		t.Fatalf("删除已上架草稿 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 缺少二次确认时应用层必须拒绝执行：下架会真实改变平台在售状态，因此不允许隐式触发，
+	// 且这次拒绝必须发生在任何平台请求之前——发出去再拒绝等于让使用者在不知情时改动平台状态。
+	// unconfirmed 保存缺少二次确认时的下架响应。
+	unconfirmed := resaleRequest(t, handler, session, http.MethodPost, draftPath+"/delist", []byte(`{"confirm":false}`))
+	if unconfirmed.Code != http.StatusBadRequest || !strings.Contains(unconfirmed.Body.String(), "下架必须二次确认") {
+		t.Fatalf("缺少二次确认必须返回 400: status=%d body=%s", unconfirmed.Code, unconfirmed.Body.String())
+	}
+	if stub.downShelfCalls != 0 {
+		t.Fatalf("缺少二次确认时不得发起平台下架请求: calls=%d", stub.downShelfCalls)
+	}
+
+	// 二次确认后的下架必须恰好对应一次平台请求，并在同一个响应里给出可核对的下架事实。
+	// delisted 保存下架响应。
+	delisted := resaleRequest(t, handler, session, http.MethodPost, draftPath+"/delist", []byte(`{"confirm":true}`))
+	// delistedDraft 保存下架后的草稿。
+	var delistedDraft resaleDraftResponse
+	// err 保存 Unmarshal 调用的失败原因。
+	if err := json.Unmarshal(delisted.Body.Bytes(), &delistedDraft); err != nil || delisted.Code != http.StatusOK {
+		t.Fatalf("delist draft status=%d body=%s", delisted.Code, delisted.Body.String())
+	}
+	if delistedDraft.Status != "delisted" || delistedDraft.DelistedAt <= 0 || delistedDraft.PublishedItemID != "resale-item-1" {
+		t.Fatalf("草稿下架结果不符合预期: %+v", delistedDraft)
+	}
+	if stub.downShelfCalls != 1 {
+		t.Fatalf("一次下架操作必须恰好对应一次平台请求: calls=%d", stub.downShelfCalls)
+	}
+
+	// 下架必须把采购单置为已放弃，同时保留全部已发生事实：压货时长复盘与发货单号门禁仍然依赖它们，
+	// 清空上架时间或上架商品标识会让「这件货曾经上架过」这段历史无法复核。
+	// purchaseAfter 保存下架后的采购单响应。
+	purchaseAfter := resaleRequest(t, handler, session, http.MethodGet, purchasePath, nil)
+	// abandonedPurchase 保存下架后的采购单。
+	var abandonedPurchase resalePurchaseResponse
+	// err 保存 Unmarshal 调用的失败原因。
+	if err := json.Unmarshal(purchaseAfter.Body.Bytes(), &abandonedPurchase); err != nil || purchaseAfter.Code != http.StatusOK {
+		t.Fatalf("get purchase after delist status=%d body=%s", purchaseAfter.Code, purchaseAfter.Body.String())
+	}
+	if abandonedPurchase.Status != "abandoned" || abandonedPurchase.ListedItemID != "resale-item-1" ||
+		abandonedPurchase.ListedCookieID != "acc1" || abandonedPurchase.ListedAt <= 0 {
+		t.Fatalf("下架后的采购单必须已放弃且保留上架事实: %+v", abandonedPurchase)
+	}
+
+	// 已下架草稿必须锁定：重复下架返回 409，且不得再发出第二次平台请求。
+	// rec 保存 resaleRequest 的返回结果。
+	if rec := resaleRequest(t, handler, session, http.MethodPost, draftPath+"/delist", []byte(`{"confirm":true}`)); rec.Code != http.StatusConflict {
+		t.Fatalf("重复下架必须返回 409: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if stub.downShelfCalls != 1 {
+		t.Fatalf("重复下架不得再发起平台请求: calls=%d", stub.downShelfCalls)
 	}
 
 	// 草稿生成不校验采购单状态：同一采购单在首次上架后仍可再生成草稿，用于换账号或改价后重新上架。
@@ -205,4 +263,25 @@ func TestResaleInspectionAndDraftHandlersContract(t *testing.T) {
 	if rec := resaleRequest(t, handler, session, http.MethodGet, secondDraftPath, nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("删除后读取草稿 status=%d body=%s", rec.Code, rec.Body.String())
 	}
+}
+
+// stubDraftPublishDownShelfMTop 是同时具备草稿发布与单件下架能力的平台替身。
+//
+// 内嵌既有发布替身是为了原样继承 BeforePublish 闸门与发布返回，不复制第二份发布逻辑；
+// 下架能力刻意不加进 mtop.Client 接口，因此必须单独实现 DownShelfItem 才能通过适配器的类型断言，
+// 否则适配器会把成功路径判成「当前平台客户端不支持单件商品下架」并对外返回 502。
+type stubDraftPublishDownShelfMTop struct {
+	// stubPublishMTop 提供发布能力与 mtop.Client 的其余方法。
+	*stubPublishMTop
+	// downShelf 返回一次下架调用的结果；nil 结果表示平台已确认商品不再在售。
+	downShelf func(context.Context, string, string) (*mtop.ItemDownShelfResult, error)
+	// downShelfCalls 记录下架方法被调用的次数；一次用户操作必须恰好对应一次平台请求。
+	downShelfCalls int
+}
+
+// DownShelfItem 记录调用次数并返回下架替身结果。
+// cookiesStr 只在适配器与平台之间流转，禁止写入日志、错误或断言消息。
+func (s *stubDraftPublishDownShelfMTop) DownShelfItem(ctx context.Context, cookiesStr, itemID string) (*mtop.ItemDownShelfResult, error) {
+	s.downShelfCalls++
+	return s.downShelf(ctx, cookiesStr, itemID)
 }

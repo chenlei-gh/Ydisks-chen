@@ -62,7 +62,8 @@ type resaleDraftResponse struct {
 	TBCatID string `json:"tb_cat_id"`
 	// ImageIDs 是实拍图的图片库主键集合；没有附图时为空数组。
 	ImageIDs []int64 `json:"image_ids"`
-	// Status 是草稿状态：draft（可编辑）、published（已上架，锁定）或 uncertain（远端结果不确定，永久禁止自动重放）。
+	// Status 是草稿状态：draft（可编辑）、published（已上架，锁定）、delisted（已下架，锁定）
+	// 或 uncertain（远端结果不确定，永久禁止自动重放）。
 	Status string `json:"status"`
 	// PublishedItemID 是发布成功后平台返回的商品标识；未发布时为空串。
 	PublishedItemID string `json:"published_item_id"`
@@ -76,6 +77,16 @@ type resaleDraftResponse struct {
 	CreatedAt int64 `json:"created_at"`
 	// UpdatedAt 是最近更新时间（Unix 秒）。
 	UpdatedAt int64 `json:"updated_at"`
+	// DelistedAt 是平台确认下架完成的时间（Unix 秒）；0 表示从未下架，不等于 1970 年。
+	DelistedAt int64 `json:"delisted_at"`
+}
+
+// resaleDraftDelistRequest 是下架一条已上架草稿的请求 DTO。
+// 草稿主键、上架账号与平台商品标识全部来自服务端已落库事实，调用方不得指定；
+// 请求体只承载「使用者已二次确认」这一项人工意图，缺少它时应用层拒绝执行。
+type resaleDraftDelistRequest struct {
+	// Confirm 表示使用者已在页面上确认下架；必须为 true 才会执行平台下架。
+	Confirm bool `json:"confirm"`
 }
 
 // resaleDraftLocationRequest 是草稿发货地的请求 DTO。
@@ -166,6 +177,7 @@ func newResaleDraftResponse(draft resaleapp.Draft) resaleDraftResponse {
 		PublishedItemID: draft.PublishedItemID, PublishedItemURL: draft.PublishedItemURL,
 		WriteDegradedReason: draft.WriteDegradedReason,
 		CreatedAt:           draft.CreatedAtUnix, UpdatedAt: draft.UpdatedAtUnix,
+		DelistedAt: draft.DelistedAtUnix,
 	}
 }
 

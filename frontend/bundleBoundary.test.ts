@@ -35,8 +35,11 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   ResaleCandidates: 12 * 1024,
   // ResaleInspections 页面承载采购单选择、验货记录卡片与六字段验货编辑器，实际约 10.04 KiB，11 KiB 预算容纳该功能并保留少量余量。
   ResaleInspections: 11 * 1024,
-  // ResaleDrafts 页面承载门禁读数、十五项草稿编辑器、类目推荐与发布/删除入口，实际约 20.64 KiB，22 KiB 预算容纳该功能并保留少量余量。
-  ResaleDrafts: 22 * 1024,
+  // ResaleDrafts 页面承载门禁读数、十五项草稿编辑器、类目推荐与发布/删除入口，第六批前实际 22429 字节（21.90 KiB），22 KiB 预算。
+  // 第六批新增「受控单品下架」：已上架卡片的第二个操作块、下架二次确认文案、已下架状态段落与下架时间展示，
+  // 实际升至 23787 字节（23.23 KiB，净增 1358 字节）。零风险瘦身核查结论为无可删内容：未用导出已被 tree-shake 清除（0 残留）、
+  // 图标与格式化函数已拆到 icons-vendor / format 共享 chunk、页面内标识符全部至少使用三次，因此预算从 22 KiB 放宽到 24 KiB。
+  ResaleDrafts: 24 * 1024,
   // ResaleSales 页面承载候选订单卡片、销售单卡片、退货记录卡片与两个登记浮窗，实际约 17.57 KiB，19 KiB 预算容纳该功能并保留少量余量。
   ResaleSales: 19 * 1024,
   // ResaleProfits 页面承载三类毛利聚合卡片、截断与警示横幅与压货提醒卡片，实际约 10.14 KiB，11 KiB 预算容纳该功能并保留少量余量。

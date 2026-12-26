@@ -46,13 +46,14 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Get("/api/v1/resale/purchases/{purchase_id}/inspections/latest", s.getLatestResaleInspection)
 		r.Post("/api/v1/resale/purchases/{purchase_id}/inspections", s.addResaleInspection)
 
-		// 上架草稿：草稿本身不发起平台请求，只有 publish 会经发布端口发起一次平台发布请求。
+		// 上架草稿：草稿本身不发起平台请求，只有 publish 与 delist 会各自发起一次平台请求。
 		r.Get("/api/v1/resale/drafts", s.listResaleDrafts)
 		r.Post("/api/v1/resale/purchases/{purchase_id}/drafts", s.createResaleDraft)
 		r.Get("/api/v1/resale/drafts/{draft_id}", s.getResaleDraft)
 		r.Put("/api/v1/resale/drafts/{draft_id}", s.updateResaleDraft)
 		r.Delete("/api/v1/resale/drafts/{draft_id}", s.deleteResaleDraft)
 		r.Post("/api/v1/resale/drafts/{draft_id}/publish", s.publishResaleDraft)
+		r.Post("/api/v1/resale/drafts/{draft_id}/delist", s.delistResaleDraft)
 
 		// 成交登记：候选与成交金额全部由服务端从本地订单事实读取，请求体只接收订单标识与成交时间。
 		r.Get("/api/v1/resale/purchases/{purchase_id}/sale-candidates", s.listResaleSaleCandidates)

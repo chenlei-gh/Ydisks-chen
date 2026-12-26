@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,37 +24,10 @@ const (
 	draftStatusPublished = "published"
 	// draftStatusUncertain 是远端结果不确定状态；该状态永久禁止自动重放，只能由人工核对后处理。
 	draftStatusUncertain = "uncertain"
-	// maxDraftDegradedReasonRunes 是写稿降级原因的长度上限；降级原因来自外部错误，必须收敛后才能入库与回显。
-	maxDraftDegradedReasonRunes = 200
-	// degradedReasonUnconfiguredAI 是未配置 AI 时的降级原因。
-	degradedReasonUnconfiguredAI = "未配置 AI，标题与描述来自确定性模板，需人工审核"
-	// degradedReasonWriteFailedPrefix 是写稿失败降级原因的前缀，后面拼接的失败原因必须先脱敏再落库。
-	degradedReasonWriteFailedPrefix = "AI 写稿失败，标题与描述来自确定性模板，需人工审核："
+	// draftStatusDelisted 是已下架状态；该状态下草稿同样锁定，不允许再编辑或删除，
+	// 但与已上架不同：下架是使用者显式确认的收尾动作，草稿内容不再对应任何在售商品。
+	draftStatusDelisted = "delisted"
 )
-
-// degradedReasonSecretPatterns 是降级原因中必须擦除的凭证形态，按下标与 degradedReasonRedactions 一一对应。
-// 应用层不能信任写稿端口的错误文本：端口契约无法约束实现方，而降级原因会持久化并通过 API 回显，
-// 因此必须在这里做确定性脱敏，而不是依赖「当前适配器恰好不返回凭证」。
-// 匹配顺序不可调整：地址内嵌身份与 Cookie 头必须先整体擦除，否则其中的 user:pass 或分号分隔的
-// 多个键值会被后续窄规则切碎后残留；Bearer/Basic 必须先于键值规则，否则「Authorization: Bearer」
-// 会把授权方案当键值擦掉而留下后面的令牌本体。
-var degradedReasonSecretPatterns = []*regexp.Regexp{
-	// urlUserinfoPattern 匹配「协议://用户:密码@」形式的地址内嵌身份。
-	regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s?#@]*@`),
-	// cookieHeaderPattern 匹配 Cookie 头的整段值（含分号分隔的多个键值），直到空白或引号为止。
-	regexp.MustCompile(`(?i)\bcookie\s*[:=]\s*[^\s"',;]+(?:\s*;\s*[^\s"',;]+)*`),
-	// authSchemePattern 匹配 Bearer 与 Basic 授权方案后面的令牌本体。
-	regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]+`),
-	// secretKeyValuePattern 匹配「敏感键名 + 分隔符 + 值」形式；键名允许带前后缀，
-	// 否则 _tb_token_ 这类平台内部键会被漏掉而把值留在降级原因里。
-	regexp.MustCompile(`(?i)(api[_-]?key|token|secret|password|passwd|authorization)[\w\-]*\s*[:=]\s*["']?[^\s"',;&]+`),
-	// vendorKeyPattern 匹配 sk- 前缀的厂商密钥，覆盖没有键名的裸密钥形态。
-	regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`),
-}
-
-// degradedReasonRedactions 与 degradedReasonSecretPatterns 按下标对应，给出擦除后的占位文本。
-// 占位文本保留键名或协议前缀，让使用者仍能看出「这里原本是一个凭证」，而不是把整条原因抹成空白。
-var degradedReasonRedactions = []string{"${1}***@", "Cookie=***", "${1} ***", "${1}=***", "sk-***"}
 
 // draftPostageModes 是草稿邮费模式允许的全部取值，与平台发布接口支持的模式保持一致。
 var draftPostageModes = map[string]struct{}{
@@ -71,6 +43,12 @@ var ErrDraftLocked = errors.New("草稿已锁定，不能修改或删除")
 
 // ErrDraftPublishUncertain 表示远端发布结果不确定；草稿被标记为不确定后永久禁止自动重放。
 var ErrDraftPublishUncertain = errors.New("上架发布结果不确定，需人工核对")
+
+// ErrDraftDelistUncertain 表示远端下架结果不确定；草稿被标记为不确定后永久禁止自动重放。
+// 语义与 ErrDraftPublishUncertain 完全一致：只有「平台可能已收到请求且结果未知」的失败才允许置不确定。
+// 可证明平台未收到任何请求的失败（账号缺令牌、商品标识为空）与平台明确拒绝（商品仍在售）
+// 都不得使用本哨兵，否则使用者会永久失去再次点击下架的机会。
+var ErrDraftDelistUncertain = errors.New("下架结果不确定，需人工核对")
 
 // DraftLocation 是实物发布必需的八字段发货地。
 // 平台要求合法发货地才能发布实物商品，因此这八个字段必须由使用者在前端定位选择后写入；
@@ -131,7 +109,8 @@ type Draft struct {
 	TBCatID string
 	// ImageIDs 是实拍图的图片库主键集合；只接受图片库主键，不接受外链 URL，也不保存图片字节。
 	ImageIDs []int64
-	// Status 是草稿状态，取值为 draft（可编辑）、published（已上架，锁定）或 uncertain（远端结果不确定，永久禁止自动重放）。
+	// Status 是草稿状态，取值为 draft（可编辑）、published（已上架，锁定）、
+	// delisted（已下架，锁定）或 uncertain（远端结果不确定，永久禁止自动重放）。
 	Status string
 	// PublishedItemID 是发布成功后平台返回的商品标识；未发布时为空串。
 	PublishedItemID string
@@ -146,6 +125,10 @@ type Draft struct {
 	CreatedAtUnix int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
 	UpdatedAtUnix int64
+	// DelistedAtUnix 是成功下架的时间（Unix 秒），0 表示从未下架。
+	// 0 不等于 1970 年：它表示「没有下架事实」，因此不得被当成一个真实时间展示。
+	// 该列只由下架成功路径写入；平台结果不确定时必须保持 0，因为那时无法证明商品已不在售。
+	DelistedAtUnix int64
 }
 
 // DraftWriteInput 是 AI 写稿端口的输入，只包含允许被摘录的采购事实。
@@ -245,6 +228,33 @@ type DraftPublisher interface {
 	PublishDraft(ctx context.Context, input DraftPublishInput) (DraftPublishResult, error)
 }
 
+// DraftDelistInput 是草稿下架端口的入参，只携带定位一次平台下架请求所必需的四个事实。
+// 刻意不携带标题、描述、价格等草稿内容：下架不读也不写商品内容，
+// 多传字段只会让适配器多一条「可以顺便改写商品」的歧义路径。
+type DraftDelistInput struct {
+	// UserID 是发起下架的用户标识。
+	UserID int64
+	// CookieID 是执行下架的账号标识；必须是已上架商品的归属账号，不得由调用方改成其他账号。
+	CookieID string
+	// DraftID 是被下架的草稿主键，仅用于日志与审计定位。
+	DraftID int64
+	// ItemID 是平台上已上架商品的标识；空串必须被拒绝，不得降级为「按标题猜商品」。
+	ItemID string
+}
+
+// DraftDelister 是草稿下架端口，由本包（消费者）定义。
+// 实现方对一次调用必须恰好发起一次平台下架请求，且不得使用后台批量节流：
+// 下架是使用者显式确认的单件动作，放慢它不会降低风控风险（总共只有一次请求），
+// 只会让使用者多等。
+// 平台下架本身是幂等的，因此实现方不得走操作账本，也不得在失败后自行重放。
+type DraftDelister interface {
+	// DelistDraft 下架一件已上架商品。
+	// 返回 nil 表示平台已确认商品不再在售。
+	// 结果不确定（平台可能已收到请求且结果未知）时必须返回包装 ErrDraftDelistUncertain 的错误；
+	// 可证明平台未收到请求或平台明确拒绝时必须返回普通错误，不得包装该哨兵。
+	DelistDraft(ctx context.Context, input DraftDelistInput) error
+}
+
 // DraftRepository 是上架草稿持久化端口。
 type DraftRepository interface {
 	// List 按创建时间倒序返回用户名下的草稿。
@@ -272,21 +282,24 @@ type DraftService struct {
 	writer DraftWriter
 	// publisher 执行平台发布；nil 表示本服务不具备发布能力，调用发布时返回明确错误。
 	publisher DraftPublisher
+	// delister 执行平台下架；nil 表示本服务不具备下架能力，调用下架时返回明确错误。
+	delister DraftDelister
 	// now 返回当前 Unix 秒，用于写入创建与更新时间。
 	now clock
 }
 
 // NewDraftService 构造草稿服务并校验必需端口。
-// writer 与 publisher 为 nil 都是合法状态：前者表示未配置 AI 时走模板降级，
-// 后者表示组合根没有接入发布能力，此时只有发布调用会失败，草稿生成与编辑照常可用。
-func NewDraftService(drafts DraftRepository, purchases PurchaseRepository, inspections *InspectionService, writer DraftWriter, publisher DraftPublisher) (*DraftService, error) {
+// writer、publisher 与 delister 为 nil 都是合法状态：writer 为 nil 表示未配置 AI 时走模板降级，
+// publisher 或 delister 为 nil 表示组合根没有接入对应平台能力，
+// 此时只有对应的发布或下架调用会失败，草稿生成与编辑照常可用。
+func NewDraftService(drafts DraftRepository, purchases PurchaseRepository, inspections *InspectionService, writer DraftWriter, publisher DraftPublisher, delister DraftDelister) (*DraftService, error) {
 	if drafts == nil || purchases == nil || inspections == nil {
 		return nil, errors.New("上架草稿服务依赖端口不能为空")
 	}
 	// now 默认取系统时钟；秒级足够满足草稿时间粒度。
 	return &DraftService{
 		drafts: drafts, purchases: purchases, inspections: inspections,
-		writer: writer, publisher: publisher,
+		writer: writer, publisher: publisher, delister: delister,
 		now: func() int64 { return time.Now().Unix() },
 	}, nil
 }
@@ -366,6 +379,8 @@ func (s *DraftService) UpdateDraft(ctx context.Context, userID, id int64, input 
 	// 写稿降级原因同样是既有事实：编辑不重新写稿，因此必须继承，
 	// 否则一次普通编辑就会静默抹掉「文案来自模板而非 AI」的提示。
 	draft.WriteDegradedReason = existing.WriteDegradedReason
+	// 下架时间同样是既有事实：只有下架成功路径可以写它，编辑不得把它抹回 0。
+	draft.DelistedAtUnix = existing.DelistedAtUnix
 	draft.UpdatedAtUnix = s.now()
 	// updateErr 保存覆盖写入的失败原因。
 	if updateErr := s.drafts.Update(ctx, draft); updateErr != nil {
@@ -462,90 +477,93 @@ func (s *DraftService) PublishDraft(ctx context.Context, userID, id int64) (Draf
 	return published, nil
 }
 
-// writeDraftContent 调用写稿端口生成标题与描述；未配置 AI 或写稿失败时降级为确定性模板。
-// 降级不构成错误：草稿仍然生成，调用方必须人工审核后才发布。
-// 降级原因随结果一起返回并落库：使用者必须能直接看到「这份文案不是 AI 写的」，
-// 而不是只能从文案风格里猜；失败原因来自外部，脱敏与长度收敛由 normalizeDraft 统一完成。
-func (s *DraftService) writeDraftContent(ctx context.Context, userID int64, purchase Purchase, inspection Inspection) DraftWriteResult {
-	if s.writer == nil {
-		// template 是确定性模板文案，附带未配置 AI 的降级原因。
-		template := buildDraftTemplate(purchase, inspection)
-		template.DegradedReason = degradedReasonUnconfiguredAI
-		return template
+// DelistDraft 下架一条已上架草稿对应的平台商品，并把结果回写到草稿与采购单。
+//
+// 门禁顺序不可调整（先本地事实、后平台请求）：草稿必须存在且不属于不确定状态，
+// 草稿必须处于已上架状态，采购单必须仍处于已上架状态，使用者必须显式二次确认，
+// 最后才允许发起恰好一次平台下架请求。
+// 顺序一旦调换，就会出现「已经向平台发出请求但本地前置事实不成立」的不可收口状态。
+//
+// 下架成功后草稿进入已下架状态并锁定，采购单进入已放弃状态并停止压货提醒；
+// 下架结果不确定时草稿进入不确定状态并永久禁止自动重放，只能人工核对。
+// 采购单不清空上架时间、上架商品标识与来源候选：它们是已发生事实，
+// 压货时长复盘与发货单号门禁仍然需要它们。
+func (s *DraftService) DelistDraft(ctx context.Context, userID, id int64, confirm bool) (Draft, error) {
+	// existing、getErr 保存待下架的草稿与读取失败原因。
+	existing, getErr := s.drafts.Get(ctx, userID, id)
+	if getErr != nil {
+		return Draft{}, getErr
 	}
-	// written、writeErr 保存写稿结果与失败原因。
-	written, writeErr := s.writer.WriteDraft(ctx, userID, DraftWriteInput{
-		PurchaseTitle: purchase.Title,
-		Category:      purchase.Category,
-		ConditionNote: purchase.ConditionNote,
-		Accessories:   purchase.Accessories,
-		SerialNo:      inspection.SerialNo,
-		FlawNote:      inspection.FlawNote,
-		Unboxed:       inspection.Unboxed,
+	// 不确定状态下连下架都不允许：那时既不能证明商品在售，也不能证明商品已不在售，
+	// 再发一次请求只会把「不确定」变成「更不确定」。
+	if existing.Status == draftStatusUncertain {
+		return Draft{}, ErrDraftDelistUncertain
+	}
+	if existing.Status != draftStatusPublished {
+		return Draft{}, ErrDraftLocked
+	}
+	// purchase、purchaseGetErr 保存草稿对应的采购单与读取失败原因。
+	purchase, purchaseGetErr := s.purchases.Get(ctx, userID, existing.PurchaseID)
+	if purchaseGetErr != nil {
+		return Draft{}, purchaseGetErr
+	}
+	// 采购单必须仍处于已上架状态：已售出、已退货或已放弃的采购单不再对应一个可下架的在售商品，
+	// 此时强行下架会把已经成交的事实改成「没卖」。
+	if purchase.Status != "listed" {
+		return Draft{}, ErrDraftLocked
+	}
+	// confirm 是使用者在页面上二次确认的事实；下架会真实改变平台在售状态，因此不允许隐式触发。
+	if !confirm {
+		return Draft{}, invalid("下架必须二次确认")
+	}
+	if s.delister == nil {
+		return Draft{}, errors.New("下架能力未接入")
+	}
+	// delistErr 保存平台下架的失败原因；一次调用只发起一次平台请求，不在这里重试。
+	delistErr := s.delister.DelistDraft(ctx, DraftDelistInput{
+		UserID:   userID,
+		CookieID: existing.ListedCookieID,
+		DraftID:  existing.ID,
+		ItemID:   existing.PublishedItemID,
 	})
-	if writeErr != nil {
-		// template 是确定性模板文案，附带写稿失败原因；脱敏与长度收敛统一在 normalizeDraft 完成，
-		// 这里不能先裁剪：裁剪会把凭证切断成不完整形态，导致脱敏规则失配而残留。
-		template := buildDraftTemplate(purchase, inspection)
-		template.DegradedReason = degradedReasonWriteFailedPrefix + writeErr.Error()
-		return template
+	if delistErr != nil {
+		if errors.Is(delistErr, ErrDraftDelistUncertain) {
+			// uncertain 保存标记为不确定的草稿副本；不确定状态下永久禁止自动重放，只能人工核对。
+			uncertain := existing
+			uncertain.Status = draftStatusUncertain
+			uncertain.UpdatedAtUnix = s.now()
+			// markErr 保存标记不确定的失败原因；标记失败时仍然必须把不确定错误回传给调用方，
+			// 否则调用方会以为可以安全重试并重复发起平台请求。
+			if markErr := s.drafts.Update(ctx, uncertain); markErr != nil {
+				return Draft{}, fmt.Errorf("%w（同时标记草稿状态失败: %v）", ErrDraftDelistUncertain, markErr)
+			}
+			return Draft{}, ErrDraftDelistUncertain
+		}
+		// 可证明平台未收到请求或平台明确拒绝时，草稿保持已上架且不置不确定：
+		// 使用者修正条件后必须还能再次点击下架。
+		return Draft{}, delistErr
 	}
-	return written
-}
-
-// redactDraftDegradedReason 擦除写稿降级原因中可能出现的凭证形态，返回去除首尾空白后的文本。
-// 降级原因会持久化并通过 API 回显，而写稿端口的错误文本不受本包控制，
-// 因此必须在落库前做确定性脱敏，而不是依赖「当前适配器恰好不返回凭证」。
-// 规则按下标顺序依次套用：地址内嵌身份与 Cookie 头先整体擦除，避免后续窄规则切碎后残留；
-// Bearer/Basic 先于键值规则，避免把授权方案当键名擦掉而留下后面的令牌本体。
-// reason 是待脱敏的原始原因；脱敏只做替换不改写其余文本，因此非凭证内容保持原样。
-func redactDraftDegradedReason(reason string) string {
-	// redacted 保存逐步擦除后的文本，初始为去除首尾空白的原始原因。
-	redacted := strings.TrimSpace(reason)
-	// index 是当前套用的规则下标，与占位文本下标一一对应。
-	for index, pattern := range degradedReasonSecretPatterns {
-		redacted = pattern.ReplaceAllString(redacted, degradedReasonRedactions[index])
+	// now 是本次下架收口使用的 Unix 秒，草稿与采购单共用同一时间戳。
+	now := s.now()
+	// delisted 保存写入下架事实的草稿副本。
+	delisted := existing
+	delisted.Status = draftStatusDelisted
+	delisted.DelistedAtUnix = now
+	delisted.UpdatedAtUnix = now
+	// updateErr 保存草稿状态回写的失败原因；平台下架已成功，返回可重试错误让调用方重放收口。
+	if updateErr := s.drafts.Update(ctx, delisted); updateErr != nil {
+		return Draft{}, fmt.Errorf("下架已成功但保存草稿状态失败，可安全重试: %w", updateErr)
 	}
-	return redacted
-}
-
-// buildDraftTemplate 生成不依赖 AI 的确定性标题与描述。
-// 模板只摘录采购台账与验货记录里的原文，不生成任何主观断言，不判断真伪，也不判断真实成色。
-func buildDraftTemplate(purchase Purchase, inspection Inspection) DraftWriteResult {
-	// title 是确定性模板标题：优先使用采购标题，缺失时退化为类目。
-	title := strings.TrimSpace(purchase.Title)
-	if title == "" {
-		title = strings.TrimSpace(purchase.Category)
+	// 采购单直接置为已放弃并绕过 normalize：normalize 会清空上架时间并重算底价，
+	// 而下架不得抹掉这两个既有事实（压货时长复盘与 AI 议价底价历史都依赖它们）。
+	// 置已放弃后压货提醒自然停止：压货统计只计已上架且有上架时间的行。
+	purchase.Status = "abandoned"
+	purchase.UpdatedAtUnix = now
+	// purchaseUpdateErr 保存采购单回写的失败原因；同样返回可重试错误。
+	if purchaseUpdateErr := s.purchases.Update(ctx, purchase); purchaseUpdateErr != nil {
+		return Draft{}, fmt.Errorf("下架已成功但保存采购单状态失败，可安全重试: %w", purchaseUpdateErr)
 	}
-	if title == "" {
-		title = "闲置实物"
-	}
-	// lines 保存描述的各个段落，按固定顺序拼接。
-	lines := make([]string, 0, 4)
-	// condition 是采购台账记录的成色备注原文；模板只摘录，不得改写为断言。
-	condition := strings.TrimSpace(purchase.ConditionNote)
-	if condition != "" {
-		lines = append(lines, "成色："+condition)
-	}
-	// accessories 是验货时实际到货的配件清单原文；验货事实优先于采购台账记录。
-	accessories := strings.TrimSpace(inspection.Accessories)
-	if accessories == "" {
-		accessories = strings.TrimSpace(purchase.Accessories)
-	}
-	if accessories != "" {
-		lines = append(lines, "配件："+accessories)
-	}
-	// flaw 是验货时记录的瑕疵说明原文；模板必须如实摘录，不得淡化或省略。
-	flaw := strings.TrimSpace(inspection.FlawNote)
-	if flaw != "" {
-		lines = append(lines, "瑕疵："+flaw)
-	}
-	// serial 是验货时记录的实物序列号；供买家核对与后续售后使用。
-	serial := strings.TrimSpace(inspection.SerialNo)
-	if serial != "" {
-		lines = append(lines, "序列号："+serial)
-	}
-	return DraftWriteResult{Title: title, Description: strings.Join(lines, "\n")}
+	return delisted, nil
 }
 
 // normalizeDraft 清理文本、套用写稿结果并校验草稿字段，返回可入库的草稿。

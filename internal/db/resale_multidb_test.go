@@ -1041,6 +1041,25 @@ func TestMultiDB_ResaleInspectionAndDraft(t *testing.T) {
 			if afterUpdateErr != nil || *afterUpdate != published {
 				t.Fatalf("更新后草稿读回不符:\n got=%+v\nwant=%+v err=%v", afterUpdate, published, afterUpdateErr)
 			}
+
+			// 下架时间只能由下架成功路径写入；已上架阶段必须保持 0，因此这里先核对上一阶段读回的值确实为 0。
+			if afterUpdate.DelistedAtUnix != 0 {
+				t.Fatalf("未下架的草稿下架时间必须为 0: %+v", *afterUpdate)
+			}
+			// delisted 是把草稿标记为已下架并写入下架时间的更新内容。
+			delisted := *afterUpdate
+			delisted.Status = "delisted"
+			delisted.DelistedAtUnix = 500
+			delisted.UpdatedAtUnix = 500
+			// delistUpdateErr 保存写入下架事实的失败原因。
+			if delistUpdateErr := target.store.ResaleDrafts.Update(ctx, delisted); delistUpdateErr != nil {
+				t.Fatalf("写入下架事实: %v", delistUpdateErr)
+			}
+			// afterDelist、afterDelistErr 保存下架后读回结果与失败原因；整结构体相等才能证明下架时间逐值往返。
+			afterDelist, afterDelistErr := target.store.ResaleDrafts.Get(ctx, ownerID, draftID)
+			if afterDelistErr != nil || *afterDelist != delisted {
+				t.Fatalf("下架后草稿读回不符（下架时间必须逐值往返）:\n got=%+v\nwant=%+v err=%v", afterDelist, delisted, afterDelistErr)
+			}
 			// foreignDraft、foreignDraftErr 保存跨用户读取草稿的结果与失败原因。
 			if foreignDraft, foreignDraftErr := target.store.ResaleDrafts.Get(ctx, otherID, draftID); !errors.Is(foreignDraftErr, ErrNotFound) || foreignDraft != nil {
 				t.Fatalf("跨用户读取草稿必须返回 ErrNotFound: got=%+v err=%v", foreignDraft, foreignDraftErr)

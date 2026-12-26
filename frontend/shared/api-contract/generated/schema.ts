@@ -1708,6 +1708,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/drafts/{draft_id}/delist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 下架一条已上架草稿对应的平台商品 */
+        post: operations["postApiV1ResaleDraftsBydraft_idDelist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/resale/purchases/{purchase_id}/sale-candidates": {
         parameters: {
             query?: never;
@@ -5033,10 +5050,10 @@ export interface components {
             /** @description 实拍图的图片库主键集合；没有附图时为空数组 */
             image_ids: number[];
             /**
-             * @description 草稿状态；uncertain 永久禁止自动重放
+             * @description 草稿状态；delisted 为已下架，uncertain 永久禁止自动重放
              * @enum {string}
              */
-            status: "draft" | "published" | "uncertain";
+            status: "draft" | "published" | "delisted" | "uncertain";
             /** @description 发布成功后平台返回的商品标识；未发布时为空串 */
             published_item_id: string;
             /** @description 发布成功后平台返回的商品详情地址；未发布时为空串 */
@@ -5053,6 +5070,15 @@ export interface components {
              * @description 最近更新时间，Unix 秒
              */
             updated_at: number;
+            /**
+             * Format: int64
+             * @description 平台确认下架完成的时间，Unix 秒；0 表示从未下架，不等于 1970 年
+             */
+            delisted_at: number;
+        };
+        ResaleDraftDelistRequest: {
+            /** @description 使用者已在页面上二次确认下架；必须为 true 才会发起平台下架请求 */
+            confirm: boolean;
         };
         ResaleDraftRequest: {
             /**
@@ -14145,6 +14171,86 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleDraftsBydraft_idDelist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleDraftDelistRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDraft"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

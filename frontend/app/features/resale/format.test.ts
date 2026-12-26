@@ -296,6 +296,7 @@ const draft: ResaleDraft = {
   location: { area: '滨江区', city: '杭州市', divisionId: '330108', longitude: 120.2, latitude: 30.2, poiId: 'poi-1', poiName: '某小区', province: '浙江省' },
   catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '7001', imageIds: [7, 9], status: 'draft',
   publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1700000200, updatedAt: 1700000300,
+  delistedAtUnix: 0,
 };
 
 describe('验货与上架草稿展示格式化', /* 当前测试组验证门禁相关状态与发货地缺失不会被渲染成可发布的样子。 */ () => {
@@ -307,9 +308,10 @@ describe('验货与上架草稿展示格式化', /* 当前测试组验证门禁�
     expect(formatUnboxed(false)).toBe('原封未拆');
   });
 
-  test('草稿状态标签区分已上架与结果不确定', /* 当前回调验证不确定状态不会被渲染成普通文字。 */ () => {
+  test('草稿状态标签区分已上架、已下架与结果不确定', /* 当前回调验证不确定状态不会被渲染成普通文字，已下架也不会被渲染成已上架。 */ () => {
     expect(formatDraftStatus('draft')).toBe('草稿');
     expect(formatDraftStatus('published')).toBe('已上架');
+    expect(formatDraftStatus('delisted')).toBe('已下架');
     expect(formatDraftStatus('uncertain')).toBe('结果不确定');
     expect(formatDraftStatus('future')).toBe('future');
   });

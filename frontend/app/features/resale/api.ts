@@ -9,6 +9,7 @@ import type {
   ResaleDraftCategoryRecommendationRequestTransport,
   ResaleDraftCategoryRecommendationResponseTransport,
   ResaleDraftCategoryTransport,
+  ResaleDraftDelistRequestTransport,
   ResaleDraftLocationTransport,
   ResaleDraftRequestTransport,
   ResaleDraftTransport,
@@ -494,6 +495,7 @@ export const toDraft = (dto: ResaleDraftTransport): ResaleDraft => ({
   writeDegradedReason: dto.write_degraded_reason,
   createdAt: dto.created_at,
   updatedAt: dto.updated_at,
+  delistedAtUnix: dto.delisted_at,
 });
 
 /** toDraftRequest 把上架草稿编辑草稿转换为契约请求体；尚未选择发货地时整体省略该字段，省略与全空发货地在服务端语义不同。 */
@@ -589,6 +591,19 @@ export const deleteResaleDraft = async (id: number, options?: RequestControlOpti
 export const publishResaleDraft = async (id: number, options?: RequestControlOptions): Promise<ResaleDraft> => {
   // response 是发布成功后的上架草稿传输对象；状态为不确定时服务端返回 409 且永久禁止自动重放。
   const response = await runContractRequest(/* signal 控制草稿发布请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/drafts/{draft_id}/publish', { params: { path: { draft_id: id } }, signal }), options);
+  return toDraft(response);
+};
+
+/**
+ * delistResaleDraft 下架一条已上架草稿对应的平台商品。
+ * 该端点恰好对应一次平台下架请求，因此只允许在用户二次确认后调用一次：confirm 恒为 true，
+ * 页面不得为了重试而重复调用；结果不确定时服务端返回 409 且永久禁止重放，必须人工核对。
+ */
+export const delistResaleDraft = async (id: number, options?: RequestControlOptions): Promise<ResaleDraft> => {
+  // body 是下架确认请求体；confirm 恒为 true，表示调用方已经过用户显式二次确认。
+  const body: ResaleDraftDelistRequestTransport = { confirm: true };
+  // response 是下架成功后的上架草稿传输对象；状态为不确定时服务端返回 409 且永久禁止自动重放。
+  const response = await runContractRequest(/* signal 控制草稿下架请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/drafts/{draft_id}/delist', { params: { path: { draft_id: id } }, body, signal }), options);
   return toDraft(response);
 };
 

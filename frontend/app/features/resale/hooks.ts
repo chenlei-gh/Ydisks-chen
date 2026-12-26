@@ -9,6 +9,7 @@ import {
   deleteResaleCandidate,
   deleteResaleDraft,
   deleteResalePurchase,
+  delistResaleDraft,
   getLatestResaleInspection,
   getResaleCostSettings,
   listResaleAccountOptions,
@@ -863,7 +864,7 @@ export const useResaleInspections = (): ResaleInspectionsHookResult => {
   return { purchases, purchaseId, inspections, loading, saving, error, loadPurchases, changePurchaseId, loadInspections, addInspection };
 };
 
-// ResaleDraftsHookResult 描述上架草稿页面需要的列表、可选数据、门禁读数、变更、发布与类目推荐状态。
+// ResaleDraftsHookResult 描述上架草稿页面需要的列表、可选数据、门禁读数、变更、发布、下架与类目推荐状态。
 export type ResaleDraftsHookResult = {
   /** drafts 是当前最新列表请求返回的上架草稿，按创建时间倒序排列。 */
   drafts: ResaleDraft[];
@@ -879,7 +880,7 @@ export type ResaleDraftsHookResult = {
   loading: boolean;
   /** loadingOptions 表示采购台账与账号摘要并行读取是否正在等待。 */
   loadingOptions: boolean;
-  /** saving 表示生成、覆盖、删除或发布请求是否正在等待。 */
+  /** saving 表示生成、覆盖、删除、发布或下架请求是否正在等待。 */
   saving: boolean;
   /** recommending 表示类目推荐的平台请求是否正在等待；该请求只能由用户明确点击触发。 */
   recommending: boolean;
@@ -899,6 +900,11 @@ export type ResaleDraftsHookResult = {
   removeDraft: (id: number) => Promise<void>;
   /** publishDraft 发布一条已通过验货的草稿并刷新列表；一次调用最多对应一次平台发布请求。 */
   publishDraft: (id: number) => Promise<void>;
+  /**
+   * delistDraft 下架一条已上架草稿对应的平台商品并刷新列表；一次调用恰好对应一次平台下架请求。
+   * 只有已上架草稿可调用；结果不确定时服务端返回 409 且永久禁止重放，调用方不得为了重试而重复调用。
+   */
+  delistDraft: (id: number) => Promise<void>;
   /**
    * recommendCategory 用上架账号与关键词向平台请求一次类目推荐。
    * 该函数是真实平台请求：只能在用户明确点击时调用一次，在飞期间重复调用直接返回 null，
@@ -1101,6 +1107,13 @@ export const useResaleDrafts = (): ResaleDraftsHookResult => {
     }, '上架草稿已发布');
   }, [runDraftAction]);
 
+  // delistDraft 下架一条已上架草稿对应的平台商品并刷新列表；一次调用恰好对应一次平台下架请求，失败不得自动重放。
+  const delistDraft = useCallback(/* delistDraftCallback 下架草稿对应的平台商品并刷新列表。 */ async (id: number): Promise<void> => {
+    await runDraftAction(/* delistAction 按草稿主键发起已二次确认的下架请求。 */ async signal => {
+      await delistResaleDraft(id, { signal });
+    }, '上架草稿已下架');
+  }, [runDraftAction]);
+
   // recommendCategory 在用户明确点击时发起一次类目推荐；在飞守卫保证同一时刻最多一个平台请求（平台频率约束要求从源头限流，
   // 不能靠取消已发出的请求），因此不存在并发推荐需要代次保护；晚到响应只能来自卸载，由取消信号与挂载标记共同拦住。
   const recommendCategory = useCallback(/* recommendCategoryCallback 执行一次类目推荐并返回平台给出的类目。 */ async (cookieId: string, keyword: string): Promise<ResaleDraftCategory | null> => {
@@ -1144,7 +1157,7 @@ export const useResaleDrafts = (): ResaleDraftsHookResult => {
   return {
     drafts, purchases, accounts, latestInspection, latestInspectionPurchaseId,
     loading, loadingOptions, saving, recommending, error,
-    loadDrafts, loadOptions, checkGate, createDraft, updateDraft, removeDraft, publishDraft, recommendCategory,
+    loadDrafts, loadOptions, checkGate, createDraft, updateDraft, removeDraft, publishDraft, delistDraft, recommendCategory,
   };
 };
 

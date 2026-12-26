@@ -21,6 +21,10 @@ func TestNewResaleDraftResponseNormalizesNilImages(t *testing.T) {
 	if response.Location != nil {
 		t.Fatalf("零值草稿不得伪造发货地: %+v", response.Location)
 	}
+	// 0 表示「从未下架」这一事实而不是 1970 年：前端按 0 隐藏下架时间，输出别的时间会让使用者误读。
+	if response.DelistedAt != 0 {
+		t.Fatalf("零值草稿的下架时间必须为 0: %+v", response)
+	}
 }
 
 // TestNewResaleDraftResponseFormatsMoneyAndKeepsFacts 验证金额按分转元、其余字段原样转换。
@@ -35,7 +39,7 @@ func TestNewResaleDraftResponseFormatsMoneyAndKeepsFacts(t *testing.T) {
 		CatID: "cat-1", CatName: "数码", ChannelCatID: "chan-1", TBCatID: "tb-1",
 		ImageIDs: []int64{31, 32}, Status: "published",
 		PublishedItemID: "item-9", PublishedItemURL: "https://example.invalid/item-9",
-		CreatedAtUnix: 1700000000, UpdatedAtUnix: 1700000002,
+		CreatedAtUnix: 1700000000, UpdatedAtUnix: 1700000002, DelistedAtUnix: 1700000400,
 	}
 	// response 是该草稿转换出的响应 DTO。
 	response := newResaleDraftResponse(draft)
@@ -61,6 +65,10 @@ func TestNewResaleDraftResponseFormatsMoneyAndKeepsFacts(t *testing.T) {
 	}
 	if response.CreatedAt != 1700000000 || response.UpdatedAt != 1700000002 {
 		t.Fatalf("创建与更新时间必须原样保留: %+v", response)
+	}
+	// 下架时间只由下架成功路径写入，转换层不得把它当作可推导字段重新计算或归零。
+	if response.DelistedAt != 1700000400 {
+		t.Fatalf("下架时间必须原样保留: %+v", response)
 	}
 }
 

@@ -77,6 +77,7 @@ func TestResaleHandlersRejectAnonymousRequests(t *testing.T) {
 		{name: "update draft", hand: srv.updateResaleDraft, method: http.MethodPut, target: "/api/v1/resale/drafts/1"},
 		{name: "delete draft", hand: srv.deleteResaleDraft, method: http.MethodDelete, target: "/api/v1/resale/drafts/1"},
 		{name: "publish draft", hand: srv.publishResaleDraft, method: http.MethodPost, target: "/api/v1/resale/drafts/1/publish"},
+		{name: "delist draft", hand: srv.delistResaleDraft, method: http.MethodPost, target: "/api/v1/resale/drafts/1/delist"},
 		{name: "list sale candidates", hand: srv.listResaleSaleCandidates, method: http.MethodGet, target: "/api/v1/resale/purchases/1/sale-candidates"},
 		{name: "register sale", hand: srv.registerResaleSale, method: http.MethodPost, target: "/api/v1/resale/purchases/1/sales"},
 		{name: "list sales", hand: srv.listResaleSales, method: http.MethodGet, target: "/api/v1/resale/sales"},
@@ -145,12 +146,16 @@ func TestResaleHandlersRejectInvalidPathAndBody(t *testing.T) {
 			target: "/api/v1/resale/drafts/abc", param: "draft_id", value: "abc", message: "草稿标识无效"},
 		{name: "publish draft", hand: srv.publishResaleDraft, method: http.MethodPost,
 			target: "/api/v1/resale/drafts/abc/publish", param: "draft_id", value: "abc", message: "草稿标识无效"},
+		{name: "delist draft", hand: srv.delistResaleDraft, method: http.MethodPost,
+			target: "/api/v1/resale/drafts/abc/delist", param: "draft_id", value: "abc", message: "草稿标识无效"},
 		// 主键为零同样非法：零值主键去查库只会得到「不存在」，但应用层会先拿到一个语义不明的零值，
 		// 因此传输层必须在查库之前就把它拦成输入错误。
 		{name: "list inspections zero id", hand: srv.listResaleInspections, method: http.MethodGet,
 			target: "/api/v1/resale/purchases/0/inspections", param: "purchase_id", value: "0", message: "采购单标识无效"},
 		{name: "get draft zero id", hand: srv.getResaleDraft, method: http.MethodGet,
 			target: "/api/v1/resale/drafts/0", param: "draft_id", value: "0", message: "草稿标识无效"},
+		{name: "delist draft zero id", hand: srv.delistResaleDraft, method: http.MethodPost,
+			target: "/api/v1/resale/drafts/0/delist", param: "draft_id", value: "0", message: "草稿标识无效"},
 		{name: "list sale candidates", hand: srv.listResaleSaleCandidates, method: http.MethodGet,
 			target: "/api/v1/resale/purchases/abc/sale-candidates", param: "purchase_id", value: "abc", message: "采购单标识无效"},
 		{name: "register sale", hand: srv.registerResaleSale, method: http.MethodPost,
@@ -203,7 +208,7 @@ func TestResaleHandlersRejectInvalidPathAndBody(t *testing.T) {
 	}
 
 	// bodyCases 保存请求体损坏时必须返回 400 的写入型 Handler。
-	// 这三个 Handler 都先解请求体再调应用层：损坏的请求体只会得到零值 DTO，
+	// 这些 Handler 都先解请求体再调应用层：损坏的请求体只会得到零值 DTO，
 	// 若不拦下，零值验货结论与零值草稿会被当成「使用者提交的内容」交给应用层校验，
 	// 错误文案会变成业务校验文案（标题必填、类目必填），使用者完全无法定位到真正的原因。
 	bodyCases := []struct {
@@ -224,6 +229,8 @@ func TestResaleHandlersRejectInvalidPathAndBody(t *testing.T) {
 			target: "/api/v1/resale/purchases/1/drafts", params: map[string]string{"purchase_id": "1"}},
 		{name: "update draft", hand: srv.updateResaleDraft, method: http.MethodPut,
 			target: "/api/v1/resale/drafts/1", params: map[string]string{"draft_id": "1"}},
+		{name: "delist draft", hand: srv.delistResaleDraft, method: http.MethodPost,
+			target: "/api/v1/resale/drafts/1/delist", params: map[string]string{"draft_id": "1"}},
 		{name: "register sale", hand: srv.registerResaleSale, method: http.MethodPost,
 			target: "/api/v1/resale/purchases/1/sales", params: map[string]string{"purchase_id": "1"}},
 		{name: "add return", hand: srv.addResaleReturn, method: http.MethodPost,

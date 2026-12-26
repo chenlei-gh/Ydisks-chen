@@ -1,4 +1,4 @@
-import { AlertTriangle, ClipboardCheck, Edit3, ImagePlus, MapPin, PackageCheck, Plus, Save, Send, ShieldAlert, Sparkles, Store, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ClipboardCheck, Edit3, ImagePlus, MapPin, PackageCheck, PackageX, Plus, Save, Send, ShieldAlert, Sparkles, Store, Trash2, X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ConfirmDialog from '../../../../shared/ui/ConfirmDialog';
@@ -13,6 +13,7 @@ import {
   formatDraftStatus,
   formatImageCount,
   formatInspectionResult,
+  formatUnixSeconds,
   formatYuan,
 } from '../format';
 import { useResaleDrafts } from '../hooks';
@@ -31,10 +32,11 @@ import {
   type ResaleDraftsProps,
 } from '../types';
 
-/** RESALE_DRAFT_STATUS_BADGES 保存草稿状态到徽标配色的固定映射，让列表一眼区分可编辑、已上架与不可自动重放。 */
+/** RESALE_DRAFT_STATUS_BADGES 保存草稿状态到徽标配色的固定映射，让列表一眼区分可编辑、已上架、已下架与不可自动重放。 */
 const RESALE_DRAFT_STATUS_BADGES: Readonly<Record<ResaleDraftStatus, string>> = {
   draft: 'bg-amber-50 text-amber-700',
   published: 'bg-emerald-50 text-emerald-700',
+  delisted: 'bg-slate-100 text-slate-600',
   uncertain: 'bg-rose-50 text-rose-700',
 };
 
@@ -49,6 +51,13 @@ const RESALE_DRAFT_PUBLISH_CONFIRM = '确定发布这条上架草稿吗？发布
 
 /** RESALE_DRAFT_DELETE_CONFIRM 是删除前的确认文案；删除不可恢复。 */
 const RESALE_DRAFT_DELETE_CONFIRM = '确定删除这条上架草稿吗？删除后无法恢复。';
+
+/**
+ * RESALE_DRAFT_DELIST_CONFIRM 是下架前的确认文案。
+ * 下架会真实改变平台在售状态并让对应采购单转为已放弃（不再计入压货提醒与 AI 议价底价），
+ * 因此必须由使用者显式二次确认；文案必须同时说明这两项后果，否则使用者无法判断是否要点下去。
+ */
+const RESALE_DRAFT_DELIST_CONFIRM = '确定下架这件已上架商品吗？下架会向平台发起一次真实请求，草稿随即锁定，对应采购单转为已放弃且不再计入压货提醒。';
 
 /**
  * RESALE_DRAFT_DEGRADED_PREFIX 是写稿降级提示的固定前缀。
@@ -105,7 +114,7 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
   const {
     drafts, purchases, accounts, latestInspection, latestInspectionPurchaseId,
     loading, loadingOptions, saving, recommending, error,
-    loadDrafts, loadOptions, checkGate, createDraft, updateDraft, removeDraft, publishDraft, recommendCategory,
+    loadDrafts, loadOptions, checkGate, createDraft, updateDraft, removeDraft, publishDraft, delistDraft, recommendCategory,
   } = useResaleDrafts();
   // draft 保存上架草稿编辑器中的草稿；新建时标题与描述可留空由写稿端口填充，编辑时标题必须非空。
   const [draft, setDraft] = useState<ResaleDraftDraft>(emptyResaleDraftDraft);
@@ -133,6 +142,8 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
   const [pendingPublishId, setPendingPublishId] = useState<number | null>(null);
   // pendingRemovalId 保存等待二次确认删除的草稿主键；null 表示当前没有待确认的删除。
   const [pendingRemovalId, setPendingRemovalId] = useState<number | null>(null);
+  // pendingDelistId 保存等待二次确认下架的草稿主键；null 表示当前没有待确认的下架。
+  const [pendingDelistId, setPendingDelistId] = useState<number | null>(null);
   // editingDegradedReason 保存正在编辑的草稿的写稿降级原因；空串表示该草稿文案由 AI 正常生成，无需人工审核提示。
   const [editingDegradedReason, setEditingDegradedReason] = useState('');
 
@@ -404,6 +415,35 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
     }
   };
 
+  // requestDraftDelist 校验下架前置事实并记录待确认的主键；真正的下架必须等用户在确认框里再次确认。
+  // 缺少平台商品标识时本地就必然被拒（适配器拒绝空商品标识且不发出任何平台请求），因此直接拦在确认框之前。
+  const requestDraftDelist = (item: /* item 是使用者点击下架的那条草稿。 */ ResaleDraft): void => {
+    if (item.status !== 'published') {
+      showNotice('只有已上架的草稿才能下架', 'warning');
+      return;
+    }
+    if (item.publishedItemId.trim() === '') {
+      showNotice('平台未返回商品标识，无法下架；请人工到平台核对该商品是否在售', 'warning');
+      return;
+    }
+    setPendingDelistId(item.id);
+  };
+
+  // confirmDraftDelist 执行用户已确认的下架；下架后无论成败都关闭确认框，避免重复提交。
+  // 下架恰好对应一次平台请求，因此这里不重试、不重放；失败原因由页内提示交给使用者判断。
+  const confirmDraftDelist = async (): Promise<void> => {
+    // targetId 是本次已确认下架的草稿主键；确认框关闭后该值不再可用，因此先读出。
+    const targetId = pendingDelistId;
+    setPendingDelistId(null);
+    if (targetId === null) return;
+    try {
+      await delistDraft(targetId);
+      showNotice('已下架该平台商品', 'success');
+    } catch (/* delistError 是下架失败原因，Hook 已保存用户可见错误。 */ delistError) {
+      showNotice(`下架失败：${(delistError as Error).message}`, 'warning');
+    }
+  };
+
   return (
     <div className="min-w-0 space-y-8 animate-fade-in">
       {error && <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
@@ -457,12 +497,18 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
               {item.writeDegradedReason.trim() !== '' && <p className="mt-3 text-xs text-amber-700">{`${RESALE_DRAFT_DEGRADED_PREFIX}${item.writeDegradedReason}`}</p>}
               {item.status === 'uncertain' && <p className="mt-3 flex items-center gap-2 text-xs font-bold text-rose-700"><AlertTriangle className="h-4 w-4" />远端结果不确定，禁止自动重放，必须人工核对后再处理。</p>}
               {item.status === 'published' && <p className="mt-3 text-xs text-emerald-700">已上架商品：{item.publishedItemId || '平台未返回商品标识'}{item.publishedItemUrl ? ` · ${item.publishedItemUrl}` : ''}</p>}
+              {item.status === 'delisted' && <p className="mt-3 text-xs text-slate-600">已下架：{formatUnixSeconds(item.delistedAtUnix)}；草稿已锁定，对应采购单已转为已放弃。</p>}
               {missing.length > 0 && <p className="mt-3 text-xs text-amber-700">发布前还缺：{missing.join('、')}</p>}
               {item.status === 'draft' && (
                 <div className="mt-5 flex gap-2">
                   <button type="button" onClick={/* callback 打开当前草稿编辑器。 */ () => openEditEditor(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700"><Edit3 className="h-3.5 w-3.5" />编辑</button>
                   <button type="button" disabled={saving} onClick={/* callback 请求发布当前草稿，由确认框二次确认。 */ () => requestDraftPublish(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"><Send className="h-3.5 w-3.5" />发布上架</button>
                   <button type="button" disabled={saving} onClick={/* callback 请求删除当前草稿，由确认框二次确认。 */ () => requestDraftRemoval(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" />删除</button>
+                </div>
+              )}
+              {item.status === 'published' && (
+                <div className="mt-5 flex gap-2">
+                  <button type="button" disabled={saving} onClick={/* callback 请求下架当前已上架商品，由确认框二次确认。 */ () => requestDraftDelist(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50"><PackageX className="h-3.5 w-3.5" />下架</button>
                 </div>
               )}
             </article>
@@ -604,6 +650,15 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({ libraryImageIDPicker: Libra
         cancelLabel="取消"
         onConfirm={/* confirmRemoval 用户确认后执行删除。 */ () => void confirmDraftRemoval()}
         onCancel={/* cancelRemoval 用户放弃删除，草稿保持不变。 */ () => setPendingRemovalId(null)}
+      />
+      <ConfirmDialog
+        open={pendingDelistId !== null}
+        title="下架已上架商品"
+        message={RESALE_DRAFT_DELIST_CONFIRM}
+        confirmLabel="确认下架该商品"
+        cancelLabel="取消"
+        onConfirm={/* confirmDelist 用户确认后执行下架。 */ () => void confirmDraftDelist()}
+        onCancel={/* cancelDelist 用户放弃下架，商品保持在售。 */ () => setPendingDelistId(null)}
       />
     </div>
   );

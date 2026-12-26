@@ -29,6 +29,10 @@ import (
 // 图片字节必须来自图片库（带归属校验）。两者都允许为 nil，此时发布能力降级为缺失，
 // 草稿生成与编辑照常可用，只有发布调用会失败——发布能力缺失不能阻断整个转卖工作台启动。
 //
+// 草稿下架适配器只依赖平台客户端工厂，因此只要转卖依赖与平台客户端工厂存在就一定可用；
+// 它仍然走降级为 nil 的构造路径，是为了让「未接入平台」与「平台客户端不支持下架」共用同一套降级口径，
+// 而不是让组合根在这里多一条无法验证的分支。
+//
 // AI 解析器与 AI 写稿器构造失败都不会阻断启动：两者都是增强项，缺失时选品池保留原文、草稿退回确定性模板。
 func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Service, singlePublish *itemapp.Service) (*resaleapp.ServiceSet, error) {
 	// repository 是采购台账、成本参数、底价读取、验货归属校验与草稿回写共用的数据库适配器。
@@ -128,8 +132,10 @@ func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Se
 	writer := buildResaleAIDraftWriter(dependencies)
 	// publisher 是上架草稿发布适配器；nil 表示发布能力未接入的降级形态（见 buildResaleDraftPublisher 说明）。
 	publisher := buildResaleDraftPublisher(dependencies, libraryService, singlePublish)
+	// delister 是上架草稿下架适配器；nil 表示下架能力未接入的降级形态（见 buildResaleDraftDelister 说明）。
+	delister := buildResaleDraftDelister(dependencies)
 	// drafts、draftsErr 是上架草稿与发布编排应用服务及其构造错误；门禁依赖上面已构造的验货服务。
-	drafts, draftsErr := resaleapp.NewDraftService(draftRepository, repository, inspections, writer, publisher)
+	drafts, draftsErr := resaleapp.NewDraftService(draftRepository, repository, inspections, writer, publisher, delister)
 	if draftsErr != nil {
 		return nil, fmt.Errorf("构造上架草稿服务失败: %w", draftsErr)
 	}
@@ -196,4 +202,22 @@ func buildResaleDraftPublisher(dependencies Dependencies, libraryService *librar
 		return nil
 	}
 	return publisher
+}
+
+// buildResaleDraftDelister 构造上架草稿下架适配器，任何失败都降级为 nil。
+//
+// 降级范围包括：转卖依赖缺失、平台客户端工厂缺失、适配器工厂返回 nil。三种情况都只是让「下架」这一步不可用，
+// 草稿生成、编辑、发布与验货门禁照常工作；下架调用会返回明确错误而不是让整个转卖工作台无法启动。
+// 这里必须在调用适配器工厂之前判空：把 nil 指针装进端口接口后不等于 nil，应用层的「下架能力未接入」判断会失效。
+// 平台客户端是否具备下架能力由适配器在运行时按需断言，组合根不做也无法做这项检查。
+func buildResaleDraftDelister(dependencies Dependencies) resaleapp.DraftDelister {
+	if dependencies.MTopClient == nil {
+		return nil
+	}
+	// delister 是草稿下架适配器；nil 接收者返回 nil。
+	delister := dependencies.ResaleDependencies.NewResaleDraftDelister(dependencies.MTopClient)
+	if delister == nil {
+		return nil
+	}
+	return delister
 }

@@ -121,8 +121,8 @@ func TestNewServiceSetCombinesEveryService(t *testing.T) {
 	if inspectionErr != nil {
 		t.Fatalf("NewInspectionService: %v", inspectionErr)
 	}
-	// drafts、draftErr 保存上架草稿服务与构造失败原因；writer 与 publisher 传 nil 表示未接入 AI 与发布能力。
-	drafts, draftErr := NewDraftService(newFakeDraftRepository(), newFakePurchaseRepository(), inspections, nil, nil)
+	// drafts、draftErr 保存上架草稿服务与构造失败原因；writer、publisher 与 delister 传 nil 表示未接入 AI、发布与下架能力。
+	drafts, draftErr := NewDraftService(newFakeDraftRepository(), newFakePurchaseRepository(), inspections, nil, nil, nil)
 	if draftErr != nil {
 		t.Fatalf("NewDraftService: %v", draftErr)
 	}

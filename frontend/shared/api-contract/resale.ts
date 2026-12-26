@@ -39,8 +39,10 @@ export type ResaleInspectionTransport = components['schemas']['ResaleInspection'
 export type ResaleInspectionRequestTransport = components['schemas']['ResaleInspectionRequest'];
 /** ResaleDraftLocationTransport 表示生成的草稿发货地响应；发布实物时行政区划与省市必须非空且经纬度不能同时为零。 */
 export type ResaleDraftLocationTransport = components['schemas']['ResaleDraftLocation'];
-/** ResaleDraftTransport 表示生成的上架草稿响应；uncertain 状态永久禁止自动重放。 */
+/** ResaleDraftTransport 表示生成的上架草稿响应；delisted 为已下架，uncertain 状态永久禁止自动重放。 */
 export type ResaleDraftTransport = components['schemas']['ResaleDraft'];
+/** ResaleDraftDelistRequestTransport 表示生成的草稿下架请求；confirm 必须为 true 才会发起平台下架请求。 */
+export type ResaleDraftDelistRequestTransport = components['schemas']['ResaleDraftDelistRequest'];
 /** ResaleDraftRequestTransport 表示生成的上架草稿请求；类目三字段与上架账号必填，标题与描述可留空由写稿端口填充。 */
 export type ResaleDraftRequestTransport = components['schemas']['ResaleDraftRequest'];
 /** ResaleDraftCategoryTransport 表示生成的发布类目；频道类目与淘宝类目在生成类型里可选，草稿校验却要求频道类目必填。 */

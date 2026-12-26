@@ -311,7 +311,7 @@ func newDraftFixture(t *testing.T, writer DraftWriter, publisher DraftPublisher)
 		t.Fatalf("写入夹具验货记录: %v", passErr)
 	}
 	// service、serviceErr 是草稿服务及其构造错误。
-	service, serviceErr := NewDraftService(drafts, purchases, inspectionService, writer, publisher)
+	service, serviceErr := NewDraftService(drafts, purchases, inspectionService, writer, publisher, nil)
 	if serviceErr != nil {
 		t.Fatalf("NewDraftService: %v", serviceErr)
 	}
@@ -478,7 +478,7 @@ func TestCreateDraftRequiresPassedInspection(t *testing.T) {
 		// emptyInspections 是没有任何记录的验货仓储。
 		emptyInspections := newFakeInspectionRepository()
 		// emptyService、emptyErr 是只装配空验货仓储的草稿服务及其构造错误。
-		emptyService, emptyErr := NewDraftService(drafts, purchaseRepo, mustInspectionService(t, emptyInspections, purchaseRepo), nil, nil)
+		emptyService, emptyErr := NewDraftService(drafts, purchaseRepo, mustInspectionService(t, emptyInspections, purchaseRepo), nil, nil, nil)
 		if emptyErr != nil {
 			t.Fatalf("NewDraftService: %v", emptyErr)
 		}
@@ -1002,7 +1002,7 @@ func TestDraftServiceValidatesPorts(t *testing.T) {
 		// t.Run 以用例名称为子测试名。
 		t.Run(testCase.name, func(t *testing.T) {
 			// _, err 保存构造失败原因。
-			if _, err := NewDraftService(testCase.drafts, testCase.purchases, testCase.inspect, nil, nil); err == nil {
+			if _, err := NewDraftService(testCase.drafts, testCase.purchases, testCase.inspect, nil, nil, nil); err == nil {
 				t.Fatal("空端口必须被拒绝")
 			}
 		})
@@ -1034,7 +1034,7 @@ func TestListDraftsAndLatestInspectionPropagateErrors(t *testing.T) {
 	// inspectionService 是验货服务。
 	inspectionService := mustInspectionService(t, repo, purchases)
 	// draftService、draftServiceErr 是草稿服务及其构造错误。
-	draftService, draftServiceErr := NewDraftService(drafts, purchases, inspectionService, nil, nil)
+	draftService, draftServiceErr := NewDraftService(drafts, purchases, inspectionService, nil, nil, nil)
 	if draftServiceErr != nil {
 		t.Fatalf("NewDraftService: %v", draftServiceErr)
 	}

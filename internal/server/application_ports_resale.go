@@ -47,8 +47,9 @@ type ResaleInspectionPort interface {
 	AddInspection(context.Context, int64, int64, resaleapp.Inspection) (resaleapp.Inspection, error)
 }
 
-// ResaleDraftPort 定义上架草稿的生成、编辑、删除与发布能力。
-// 草稿本身不触发任何平台请求；只有 PublishDraft 会经发布端口发起一次平台发布请求。
+// ResaleDraftPort 定义上架草稿的生成、编辑、删除、发布与下架能力。
+// 草稿本身不触发任何平台请求；只有 PublishDraft 与 DelistDraft 会各自发起一次平台请求，
+// 两者都必须由使用者显式触发，不得由调度器或批量任务代替。
 type ResaleDraftPort interface {
 	// ListDrafts 返回用户名下的全部草稿，按创建时间倒序排列。
 	ListDrafts(context.Context, int64) ([]resaleapp.Draft, error)
@@ -62,6 +63,9 @@ type ResaleDraftPort interface {
 	DeleteDraft(context.Context, int64, int64) error
 	// PublishDraft 发布一条草稿并把结果回写到草稿与采购单；远端结果不确定时返回 ErrDraftPublishUncertain。
 	PublishDraft(context.Context, int64, int64) (resaleapp.Draft, error)
+	// DelistDraft 下架一条已上架草稿对应的平台商品并把结果回写到草稿与采购单；
+	// confirm 必须为 true 才会执行；远端结果不确定时返回 ErrDraftDelistUncertain。
+	DelistDraft(context.Context, int64, int64, bool) (resaleapp.Draft, error)
 }
 
 // ResaleSalePort 定义成交候选读取、销售单登记与销售单列表能力。

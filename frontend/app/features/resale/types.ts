@@ -443,8 +443,8 @@ export interface ResaleInspectionDraft {
   inspectedAt: number;
 }
 
-/** ResaleDraftStatus 是上架草稿状态；uncertain 表示远端结果不确定，永久禁止自动重放。 */
-export type ResaleDraftStatus = 'draft' | 'published' | 'uncertain';
+/** ResaleDraftStatus 是上架草稿状态；delisted 表示平台已确认下架完成，uncertain 表示远端结果不确定，永久禁止自动重放。 */
+export type ResaleDraftStatus = 'draft' | 'published' | 'delisted' | 'uncertain';
 
 /** ResaleDraftPostageMode 是草稿邮费模式；包邮时邮费金额必须为零，固定邮费时必须大于零。 */
 export type ResaleDraftPostageMode = 'free' | 'fixed';
@@ -503,7 +503,7 @@ export interface ResaleDraft {
   tbCatId: string;
   /** imageIds 是实拍图的图片库主键集合，按首次出现顺序去重；没有附图时为空数组。 */
   imageIds: number[];
-  /** status 是草稿状态；uncertain 永久禁止自动重放。 */
+  /** status 是草稿状态；delisted 表示平台已确认下架完成，uncertain 永久禁止自动重放。 */
   status: ResaleDraftStatus;
   /** publishedItemId 是发布成功后平台返回的商品标识；未发布时为空串。 */
   publishedItemId: string;
@@ -515,6 +515,8 @@ export interface ResaleDraft {
   createdAt: number;
   /** updatedAt 是最近更新时间（Unix 秒）。 */
   updatedAt: number;
+  /** delistedAtUnix 是平台确认下架完成的时间（Unix 秒）；0 表示从未下架，页面必须渲染成未填写而不是 1970 年。 */
+  delistedAtUnix: number;
 }
 
 /** ResaleDraftDraft 是上架草稿编辑器提交的草稿；状态与发布结果都是服务端事实，因此不在草稿中。 */
@@ -588,11 +590,12 @@ export const RESALE_INSPECTION_RESULT_OPTIONS: readonly ResaleInspectionResult[]
 export const RESALE_DRAFT_STATUS_LABELS: Readonly<Record<ResaleDraftStatus, string>> = {
   draft: '草稿',
   published: '已上架',
+  delisted: '已下架',
   uncertain: '结果不确定',
 };
 
 /** RESALE_DRAFT_STATUS_OPTIONS 保存状态筛选下拉使用的状态顺序，与草稿生命周期顺序一致。 */
-export const RESALE_DRAFT_STATUS_OPTIONS: readonly ResaleDraftStatus[] = ['draft', 'published', 'uncertain'];
+export const RESALE_DRAFT_STATUS_OPTIONS: readonly ResaleDraftStatus[] = ['draft', 'published', 'delisted', 'uncertain'];
 
 /** RESALE_POSTAGE_MODE_LABELS 保存邮费模式到中文标签的固定映射。 */
 export const RESALE_POSTAGE_MODE_LABELS: Readonly<Record<ResaleDraftPostageMode, string>> = {

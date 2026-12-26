@@ -93,6 +93,8 @@ type ClientImpl struct {
 	ChatUserQueryURL      string
 	// ChatItemSearchURL 允许测试将聊天商品查询指向本地 HTTP 服务；生产空值使用官方端点。
 	ChatItemSearchURL string
+	// DownShelfItemURL 覆盖在售商品下架端点，仅供本地 HTTP 回归测试注入替身；空值使用官方端点。
+	DownShelfItemURL string
 	// Pacer 是账号级请求节拍器；为空时使用进程共享的默认节拍器，测试可注入确定性实现。
 	Pacer *Pacer
 }

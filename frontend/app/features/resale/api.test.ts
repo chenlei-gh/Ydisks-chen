@@ -21,6 +21,7 @@ import {
   deleteResaleCandidate,
   deleteResaleDraft,
   deleteResalePurchase,
+  delistResaleDraft,
   getLatestResaleInspection,
   getResaleCandidate,
   getResaleCostSettings,
@@ -470,6 +471,7 @@ const draftTransport = {
   original_price: '199.00', quantity: 1, postage_mode: 'fixed' as const, postage: '12.00', location: draftLocationTransport,
   cat_id: '5001', cat_name: '数码', channel_cat_id: '6001', tb_cat_id: '7001', image_ids: [7, 9], status: 'draft' as const,
   published_item_id: '', published_item_url: '', write_degraded_reason: '', created_at: 1700000200, updated_at: 1700000300,
+  delisted_at: 0,
 };
 
 // inspectionDraft 是追加验货测试使用的最小合法草稿，结论已显式选定。
@@ -547,8 +549,36 @@ describe('验货门禁与上架草稿 API 适配器', /* 验货与草稿测试�
       location: { area: '滨江区', city: '杭州市', divisionId: '330108', longitude: 120.2, latitude: 30.2, poiId: 'poi-1', poiName: '某小区', province: '浙江省' },
       catId: '5001', catName: '数码', channelCatId: '6001', tbCatId: '7001', imageIds: [7, 9], status: 'draft',
       publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1700000200, updatedAt: 1700000300,
+      delistedAtUnix: 0,
     });
     expect(toDraft({ ...draftTransport, location: null, image_ids: null as never })).toMatchObject({ location: null, imageIds: [] });
+  });
+
+  test('草稿转换透传下架时间且未下架时保留零值', /* 当前回调验证从未下架不会被伪造出一个 1970 年的时间。 */ () => {
+    expect(toDraft(draftTransport).delistedAtUnix).toBe(0);
+    expect(toDraft({ ...draftTransport, status: 'delisted' as const, delisted_at: 1700000400 }).delistedAtUnix).toBe(1700000400);
+  });
+
+  test('下架草稿按草稿主键提交 confirm 为 true 的请求体', /* 当前回调验证下架必须携带显式二次确认事实且只发一次请求。 */ async () => {
+    postMock.mockResolvedValue({ data: { ...draftTransport, status: 'delisted' as const, delisted_at: 1700000400 } });
+    // delisted 是下架成功后的草稿 UI 模型。
+    const delisted = await delistResaleDraft(21);
+    expect(delisted.status).toBe('delisted');
+    expect(delisted.delistedAtUnix).toBe(1700000400);
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/drafts/{draft_id}/delist', expect.objectContaining({
+      params: { path: { draft_id: 21 } },
+      body: { confirm: true },
+      signal: expect.any(AbortSignal),
+    }));
+    expect(postMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('下架失败时原样抛出且不追加第二次请求', /* 当前回调验证结果不确定不会被适配器静默重放。 */ async () => {
+    // delistFailure 是下架结果不确定的接口错误。
+    const delistFailure = new ApiError(409, { code: 'conflict', message: '下架结果不确定，需人工核对' });
+    postMock.mockRejectedValue(delistFailure);
+    await expect(delistResaleDraft(21)).rejects.toBe(delistFailure);
+    expect(postMock).toHaveBeenCalledTimes(1);
   });
 
   test('草稿转换透传写稿降级原因且不把它当可编辑字段', /* 当前回调验证降级原因是服务端事实，非空时必须原样带回页面提示人工审核。 */ () => {

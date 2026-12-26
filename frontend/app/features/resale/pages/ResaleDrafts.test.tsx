@@ -6,6 +6,7 @@ import type { ResaleLocationPickerComponent } from '../../../../shared/ui/resale
 import {
   createResaleDraft,
   deleteResaleDraft,
+  delistResaleDraft,
   getLatestResaleInspection,
   listResaleAccountOptions,
   listResaleDrafts,
@@ -22,11 +23,13 @@ import type {
   ResaleInspection,
   ResalePurchase,
 } from '../types';
+import { formatUnixSeconds } from '../format';
 import ResaleDrafts from './ResaleDrafts';
 
 vi.mock('../api', /* resaleDraftsApiMockFactory 提供上架草稿页面所需的全部接口替身。 */ () => ({
   createResaleDraft: vi.fn(),
   deleteResaleDraft: vi.fn(),
+  delistResaleDraft: vi.fn(),
   getLatestResaleInspection: vi.fn(),
   listResaleAccountOptions: vi.fn(),
   listResaleDrafts: vi.fn(),
@@ -52,6 +55,8 @@ const updateMock = vi.mocked(updateResaleDraft);
 const removeMock = vi.mocked(deleteResaleDraft);
 // publishMock 是发布上架草稿请求的可控替身；一次点击最多对应一次平台发布请求。
 const publishMock = vi.mocked(publishResaleDraft);
+// delistMock 是下架已上架商品请求的可控替身；一次点击恰好对应一次平台下架请求。
+const delistMock = vi.mocked(delistResaleDraft);
 // recommendMock 是类目推荐平台请求的可控替身；只有用户明确点击才会调用一次。
 const recommendMock = vi.mocked(recommendDraftCategory);
 
@@ -93,7 +98,7 @@ const incompleteDraft: ResaleDraft = {
   id: 21, purchaseId: 7, listedCookieId: 'cookie-a', title: 'iPad Pro 11 256G 几乎全新', description: '原装充电器齐全',
   price: '1999.00', originalPrice: '0.00', quantity: 1, postageMode: 'free', postage: '0.00',
   location: null, catId: '', catName: '', channelCatId: '', tbCatId: '', imageIds: [],
-  status: 'draft', publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1, updatedAt: 2,
+  status: 'draft', publishedItemId: '', publishedItemUrl: '', writeDegradedReason: '', createdAt: 1, updatedAt: 2, delistedAtUnix: 0,
 };
 
 // readyDraft 是门禁项齐全、可以直接发布的上架草稿。
@@ -103,11 +108,17 @@ const readyDraft: ResaleDraft = {
   location: draftLocation, catId: 'cat-1', catName: '耳机', channelCatId: 'chan-1', tbCatId: 'tb-1', imageIds: [1, 2],
 };
 
-// publishedDraft 是已上架草稿；平台返回的商品标识与详情地址必须展示，且不再提供编辑、发布与删除入口。
+// publishedDraft 是已上架草稿；平台返回的商品标识与详情地址必须展示，不再提供编辑、发布与删除入口，只提供下架入口。
 const publishedDraft: ResaleDraft = {
   ...readyDraft, id: 23, title: '已上架的 AirPods Pro 2', status: 'published',
   publishedItemId: 'item-9001', publishedItemUrl: 'https://example.invalid/item/9001',
 };
+
+// publishedDraftWithoutItemID 是平台未返回商品标识的已上架草稿；下架必须被拦在确认框之前，因为本地就能判定必然被拒。
+const publishedDraftWithoutItemID: ResaleDraft = { ...publishedDraft, id: 26, title: '缺商品标识的已上架草稿', publishedItemId: '', publishedItemUrl: '' };
+
+// delistedDraft 是平台已确认下架完成的草稿；它必须锁定、不提供任何操作入口，并展示下架时间。
+const delistedDraft: ResaleDraft = { ...publishedDraft, id: 27, title: '已下架的 AirPods Pro 2', status: 'delisted', delistedAtUnix: 1700000400 };
 
 // uncertainDraft 是远端结果不确定的草稿；它永久禁止自动重放，必须提示人工核对。
 const uncertainDraft: ResaleDraft = { ...readyDraft, id: 24, title: '结果不确定的草稿', status: 'uncertain' };
@@ -175,6 +186,7 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     updateMock.mockResolvedValue(incompleteDraft);
     removeMock.mockResolvedValue(undefined);
     publishMock.mockResolvedValue(publishedDraft);
+    delistMock.mockResolvedValue(delistedDraft);
     recommendMock.mockResolvedValue({ catId: 'cat-9', catName: '平板电脑', channelCatId: 'chan-9', tbCatId: 'tb-9' });
     alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
     confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(/* confirmStub 禁止页面使用原生确认框，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生确认框'); });
@@ -703,46 +715,108 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(degradedAfterSave).toBeTruthy();
   });
 
-  test('草稿卡片按三种状态渲染发布结果与不可重放提示且只有可编辑草稿提供操作按钮', /* 当前回调验证已上架与结果不确定的草稿不再提供编辑、发布与删除入口。 */ async () => {
-    draftsMock.mockResolvedValue([incompleteDraft, readyDraft, publishedDraft, uncertainDraft]);
+  test('草稿卡片按四种状态渲染发布结果与不可重放提示且只有可编辑与已上架草稿提供操作按钮', /* 当前回调验证已下架与结果不确定的草稿不提供任何操作入口，已上架草稿只提供下架入口。 */ async () => {
+    draftsMock.mockResolvedValue([incompleteDraft, readyDraft, publishedDraft, delistedDraft, uncertainDraft]);
     render(<ResaleDrafts />);
     await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
 
     expect(screen.getByText('iPad Pro 11 256G 几乎全新')).toBeTruthy();
     expect(screen.getByText('AirPods Pro 2 全新未拆')).toBeTruthy();
     expect(screen.getByText('已上架的 AirPods Pro 2')).toBeTruthy();
+    expect(screen.getByText('已下架的 AirPods Pro 2')).toBeTruthy();
     expect(screen.getByText('结果不确定的草稿')).toBeTruthy();
     expect(screen.getAllByText('草稿')).toHaveLength(2);
     expect(screen.getAllByText('已上架')).toHaveLength(1);
+    expect(screen.getAllByText('已下架')).toHaveLength(1);
     expect(screen.getAllByText('结果不确定')).toHaveLength(1);
     expect(screen.getByText('已上架商品：item-9001 · https://example.invalid/item/9001')).toBeTruthy();
+    expect(screen.getByText(`已下架：${formatUnixSeconds(1700000400)}；草稿已锁定，对应采购单已转为已放弃。`)).toBeTruthy();
     expect(screen.getByText('远端结果不确定，禁止自动重放，必须人工核对后再处理。')).toBeTruthy();
     expect(screen.getByText('发布前还缺：类目三项、发货地、实拍图')).toBeTruthy();
 
     expect(screen.getAllByRole('button', { name: '编辑' })).toHaveLength(2);
     expect(screen.getAllByRole('button', { name: '发布上架' })).toHaveLength(2);
     expect(screen.getAllByRole('button', { name: '删除' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: '下架' })).toHaveLength(1);
 
-    expect(screen.getAllByText('售价')).toHaveLength(4);
-    expect(screen.getAllByText('原价')).toHaveLength(4);
-    expect(screen.getAllByText('邮费')).toHaveLength(4);
-    expect(screen.getAllByText('库存')).toHaveLength(4);
-    expect(screen.getAllByText('发货地')).toHaveLength(4);
-    expect(screen.getAllByText('类目')).toHaveLength(4);
-    expect(screen.getAllByText('实拍图')).toHaveLength(4);
-    expect(screen.getAllByText('频道类目')).toHaveLength(4);
+    expect(screen.getAllByText('售价')).toHaveLength(5);
+    expect(screen.getAllByText('原价')).toHaveLength(5);
+    expect(screen.getAllByText('邮费')).toHaveLength(5);
+    expect(screen.getAllByText('库存')).toHaveLength(5);
+    expect(screen.getAllByText('发货地')).toHaveLength(5);
+    expect(screen.getAllByText('类目')).toHaveLength(5);
+    expect(screen.getAllByText('实拍图')).toHaveLength(5);
+    expect(screen.getAllByText('频道类目')).toHaveLength(5);
     expect(screen.getByText('¥1999.00')).toBeTruthy();
     expect(screen.getByText('不展示原价')).toBeTruthy();
-    expect(screen.getAllByText('¥1299.00')).toHaveLength(3);
+    expect(screen.getAllByText('¥1299.00')).toHaveLength(4);
     expect(screen.getByText('包邮')).toBeTruthy();
-    expect(screen.getAllByText('固定邮费 ¥12.00')).toHaveLength(3);
+    expect(screen.getAllByText('固定邮费 ¥12.00')).toHaveLength(4);
     expect(screen.getByText('尚未选择发货地')).toBeTruthy();
-    expect(screen.getAllByText('浙江省 杭州市 西湖区 西溪大厦')).toHaveLength(3);
+    expect(screen.getAllByText('浙江省 杭州市 西湖区 西溪大厦')).toHaveLength(4);
     expect(screen.getByText('未填类目')).toBeTruthy();
     expect(screen.getByText('未填')).toBeTruthy();
     expect(screen.getByText('尚无实拍图')).toBeTruthy();
-    expect(screen.getAllByText('2 张实拍图')).toHaveLength(3);
-    expect(screen.getAllByText('采购单 #7 · 上架账号 cookie-a')).toHaveLength(4);
+    expect(screen.getAllByText('2 张实拍图')).toHaveLength(4);
+    expect(screen.getAllByText('采购单 #7 · 上架账号 cookie-a')).toHaveLength(5);
+  });
+
+  test('下架确认被取消时不发起下架请求', /* 当前回调验证下架会真实改变平台在售状态，因此必须得到显式确认。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '下架' }));
+    // confirmDialog 是下架二次确认框；确认前不得发起任何平台下架请求。
+    const confirmDialog = screen.getByRole('alertdialog');
+    expect(confirmDialog.textContent).toContain('确定下架这件已上架商品吗？');
+    expect(confirmDialog.textContent).toContain('对应采购单转为已放弃且不再计入压货提醒');
+    expect(delistMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(delistMock).not.toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  test('下架成功后只发起一次下架请求并刷新一次列表', /* 当前回调验证一次点击恰好对应一次平台下架请求。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '下架' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认下架该商品' }));
+    await waitFor(/* delistAssertion 等待下架请求完成。 */ () => expect(delistMock).toHaveBeenCalledTimes(1));
+    expect(delistMock).toHaveBeenCalledWith(23, expect.anything());
+    await waitFor(/* refreshAssertion 等待下架后的唯一一次列表刷新。 */ () => expect(draftsMock).toHaveBeenCalledTimes(2));
+    // successNotice 是下架成功后的页内提示；确认框已关闭，提示必须回到页面顶部。
+    expect(screen.getByRole('status').textContent).toContain('已下架该平台商品');
+  });
+
+  test('下架失败时提示原因且不重复发起下架请求', /* 当前回调验证结果不确定时不得自动重放。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    delistMock.mockRejectedValueOnce(new Error('下架结果不确定，需人工核对'));
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '下架' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认下架该商品' }));
+    await waitFor(/* noticeAssertion 等待下架失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('下架失败：下架结果不确定，需人工核对'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(delistMock).toHaveBeenCalledTimes(1);
+    expect(draftsMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('平台未返回商品标识时下架在确认框与平台请求之前被拦', /* 当前回调验证本地就能判定必然被拒的请求不得走到平台。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraftWithoutItemID]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '下架' }));
+    expect(screen.getByRole('status').textContent).toContain('平台未返回商品标识，无法下架');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(delistMock).not.toHaveBeenCalled();
   });
 
   test('没有上架草稿时展示空态而不是加载失败', /* 当前回调验证空列表不会被当成错误。 */ async () => {
