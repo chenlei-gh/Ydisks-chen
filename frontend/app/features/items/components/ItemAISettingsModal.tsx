@@ -10,6 +10,26 @@ export const ITEM_CONTEXT_LIMIT = 12_000;
 // itemContextLength 按 Unicode code point 计数，与服务端的 utf8.RuneCountInString 保持一致。
 const itemContextLength = (value: string): number => Array.from(value).length;
 
+// normalizeItemAISettings 把读取或保存结果补齐为完整 UI 模型：系统区三字段缺失时按零值兜底，
+// 保证界面不会因为旧数据或部分替身而渲染出 undefined，也不会把缺失误当成「已同步」。
+const normalizeItemAISettings = (value: Partial<ItemAISettings> | undefined): ItemAISettings => ({
+  ai_override: value?.ai_override ?? 'inherit',
+  item_context: value?.item_context ?? '',
+  synced_context: value?.synced_context ?? '',
+  context_manual_locked: value?.context_manual_locked ?? false,
+  synced_at_unix: value?.synced_at_unix ?? 0,
+});
+
+// formatSyncedAt 把系统区同步时间（Unix 秒）换算为本地时区文本；0、负数与非法值统一显示为「从未同步」，
+// 因为服务端用 0 表示从未同步，直接渲染会把「未同步」伪装成 1970 年的真实同步时刻。
+const formatSyncedAt = (unixSeconds: number): string => {
+  if (!Number.isFinite(unixSeconds) || unixSeconds <= 0) return '从未同步';
+  // date 是把 Unix 秒按本地时区还原后的同步时刻；非法时间戳同样回落到「从未同步」而不抛出。
+  const date = new Date(unixSeconds * 1000);
+  if (Number.isNaN(date.getTime())) return '从未同步';
+  return date.toLocaleString('zh-CN', { hour12: false });
+};
+
 // ItemAIOverrideOption 描述三态控件中的单个可选策略。
 interface ItemAIOverrideOption {
   // value 是提交给服务端的商品级覆盖值。
@@ -41,8 +61,8 @@ export interface ItemAISettingsModalProps {
 
 // ItemAISettingsModal 负责按需加载、编辑并保存单件商品的 AI 客服配置。
 export const ItemAISettingsModal: React.FC<ItemAISettingsModalProps> = ({ item, open, onClose, onSaved }) => {
-  // [settings, setSettings] 保存弹窗内可编辑且在失败后继续保留的配置草稿。
-  const [settings, setSettings] = useState<ItemAISettings>({ ai_override: 'inherit', item_context: '' });
+  // [settings, setSettings] 保存弹窗内可编辑且在失败后继续保留的配置草稿；系统区三字段只读展示，不提供任何编辑入口。
+  const [settings, setSettings] = useState<ItemAISettings>(() => normalizeItemAISettings(undefined));
   // [loading, setLoading] 表示弹窗是否正在读取服务端配置。
   const [loading, setLoading] = useState(false);
   // [saving, setSaving] 表示用户提交是否仍在进行。
@@ -76,7 +96,7 @@ export const ItemAISettingsModal: React.FC<ItemAISettingsModalProps> = ({ item, 
     // controller 允许关闭弹窗或切换商品时取消本次读取。
     const controller = new AbortController();
     loadController.current = controller;
-    setSettings({ ai_override: item.ai_override || 'inherit', item_context: '' });
+    setSettings(normalizeItemAISettings({ ai_override: item.ai_override || 'inherit', item_context: '' }));
     setErrorMessage('');
     setLoadFailed(false);
     setLoading(true);
@@ -84,7 +104,7 @@ export const ItemAISettingsModal: React.FC<ItemAISettingsModalProps> = ({ item, 
     void getItemAISettings(item.cookie_id, item.item_id, { signal: controller.signal })
       .then(/* settingsResponseHandler 仅接收当前商品仍有效的读取结果。 */ response => {
         if (generation !== requestGeneration.current || controller.signal.aborted) return;
-        setSettings(response);
+        setSettings(normalizeItemAISettings(response));
         setLoadFailed(false);
       })
       .catch(/* settingsLoadErrorHandler 忽略主动取消，并展示仍有效的加载失败。 */ error => {
@@ -126,8 +146,8 @@ export const ItemAISettingsModal: React.FC<ItemAISettingsModalProps> = ({ item, 
     setSaving(true);
     setErrorMessage('');
     try {
-      // savedSettings 是服务端校验并持久化后的商品级 AI 配置。
-      const savedSettings = await updateItemAISettings(item.cookie_id, item.item_id, settings, { signal: controller.signal });
+      // savedSettings 是服务端校验并持久化后的商品级 AI 配置；补齐后回写列表，避免列表拿到缺字段对象。
+      const savedSettings = normalizeItemAISettings(await updateItemAISettings(item.cookie_id, item.item_id, { ai_override: settings.ai_override, item_context: settings.item_context }, { signal: controller.signal }));
       if (generation !== requestGeneration.current || controller.signal.aborted) return;
       onSaved(savedSettings);
       closeModal();
@@ -215,6 +235,19 @@ export const ItemAISettingsModal: React.FC<ItemAISettingsModalProps> = ({ item, 
                   placeholder={'例如：\n- 材质：全新未拆封，黑色款\n- 发货：付款后 24 小时内寄出\n- 使用方式：收到后按包装内说明操作'}
                   className="ios-input min-h-56 w-full resize-y rounded-xl px-4 py-3 text-sm leading-6"
                 />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-end justify-between gap-3">
+                  <span className="text-sm font-extrabold text-gray-900">上架同步事实（只读）</span>
+                  <span data-testid="item-ai-synced-at" className="text-xs font-bold text-gray-400">{formatSyncedAt(settings.synced_at_unix)}</span>
+                </div>
+                <p data-testid="item-ai-synced-context" className="min-h-24 w-full whitespace-pre-wrap break-words rounded-xl bg-gray-100 px-4 py-3 text-sm leading-6 text-gray-600">
+                  {settings.synced_context.trim() === '' ? '尚未同步上架事实；上架成功后由系统自动写入。' : settings.synced_context}
+                </p>
+                <p data-testid="item-ai-manual-lock" className="text-xs leading-5 text-gray-500">
+                  {settings.context_manual_locked ? '人工区已接管：该标记只升不降，表示人工资料已生效。' : '人工区尚未接管：尚未保存过人工资料。'}
+                </p>
               </div>
 
               {errorMessage && (

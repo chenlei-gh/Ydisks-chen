@@ -90,11 +90,12 @@ func TestItemAISettingsHandlersEnforceOwnershipAndValidation(t *testing.T) {
 			t.Errorf("%s: 状态码=%d want %d body=%s", tc.name, recorder.Code, tc.want, recorder.Body.String())
 		}
 	}
-	// 所有失败请求之后，商品仍应是默认继承配置。
+	// 所有失败请求之后，商品仍应是默认继承配置，且系统区保持零值。
 	var afterFailures itemAISettingsResponse
 	// recorder 保存 call 调用的返回结果，供随后的断言使用。
 	recorder := call(http.MethodGet, "/api/v1/items/acc1/item-1/ai-settings", "")
-	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &afterFailures) != nil || afterFailures.AIOverride != "inherit" || afterFailures.ItemContext != "" {
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &afterFailures) != nil || afterFailures.AIOverride != "inherit" || afterFailures.ItemContext != "" ||
+		afterFailures.SyncedContext != "" || afterFailures.ContextManualLocked || afterFailures.SyncedAtUnix != 0 {
 		t.Fatalf("失败请求不得留下配置: code=%d %+v", recorder.Code, afterFailures)
 	}
 
@@ -119,8 +120,84 @@ func TestItemAISettingsHandlersEnforceOwnershipAndValidation(t *testing.T) {
 	var resetValue itemAISettingsResponse
 	// resetRecorder 保存 call 调用的返回结果，供随后的断言使用。
 	resetRecorder := call(http.MethodGet, "/api/v1/items/acc1/item-1/ai-settings", "")
-	if json.Unmarshal(resetRecorder.Body.Bytes(), &resetValue) != nil || resetValue.AIOverride != "inherit" || resetValue.ItemContext != "" {
+	if json.Unmarshal(resetRecorder.Body.Bytes(), &resetValue) != nil || resetValue.AIOverride != "inherit" || resetValue.ItemContext != "" ||
+		resetValue.SyncedContext != "" || resetValue.ContextManualLocked || resetValue.SyncedAtUnix != 0 {
 		t.Fatalf("重置后必须是默认继承: %s", resetRecorder.Body.String())
+	}
+}
+
+// TestItemAISettingsHandlersExposeSyncedFactsReadOnly 验证系统区三字段恒定出现在响应里，
+// 且 PUT 无论请求体是否伪造这三个字段都无法改写系统区与同步时间。
+func TestItemAISettingsHandlersExposeSyncedFactsReadOnly(t *testing.T) {
+	// srv、store、cleanup 是带管理员账号 acc1 的 HTTP 测试服务及其存储。
+	srv, store, cleanup := newTestServer(t)
+	defer cleanup()
+	// ctx 是写入商品与系统区夹具时使用的独立上下文。
+	ctx := context.Background()
+	// 管理员账号 acc1 下有一件已上架商品，用于验证系统区只读。
+	if _, execErr := store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id, item_id, item_title) VALUES ('acc1','item-sync','相机')`); execErr != nil {
+		t.Fatal(execErr)
+	}
+	// syncedErr 保存写入系统区夹具的失败原因；系统区只能由上架同步写入，这里模拟一次同步结果。
+	if syncedErr := store.ItemAISettings.UpsertSyncedFacts(ctx, "acc1", "item-sync", "验货结论：已通过", 1700000000); syncedErr != nil {
+		t.Fatal(syncedErr)
+	}
+	// handler 是完整路由树；sessionCookie 是管理员会话。
+	handler := srv.Router()
+	// sessionCookie 保存 loginHelper 调用的返回结果，供随后的断言使用。
+	sessionCookie := loginHelper(t, handler)
+	// call 发送带管理员会话的请求并返回响应记录；body 为空表示无请求体。
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		// request 保存按是否带正文构造出的测试请求。
+		var request *http.Request
+		if body == "" {
+			request = httptest.NewRequest(method, path, nil)
+		} else {
+			request = httptest.NewRequest(method, path, strings.NewReader(body))
+		}
+		request.AddCookie(sessionCookie)
+		// recorder 保存 NewRecorder 调用的返回结果，供随后的断言使用。
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	// syncedGet 保存读取已同步商品的响应记录。
+	syncedGet := call(http.MethodGet, "/api/v1/items/acc1/item-sync/ai-settings", "")
+	if syncedGet.Code != http.StatusOK {
+		t.Fatalf("读取已同步商品应返回 200: %d %s", syncedGet.Code, syncedGet.Body.String())
+	}
+	// syncedValue 保存读取到的商品 AI 配置响应。
+	var syncedValue itemAISettingsResponse
+	if // decodeErr 是已同步商品 AI 配置响应解码错误。
+	decodeErr := json.Unmarshal(syncedGet.Body.Bytes(), &syncedValue); decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	if syncedValue.SyncedContext != "验货结论：已通过" || syncedValue.SyncedAtUnix != 1700000000 || syncedValue.ContextManualLocked {
+		t.Fatalf("系统区三字段必须原样出现在响应里: %+v", syncedValue)
+	}
+	if syncedValue.AIOverride != "inherit" || syncedValue.ItemContext != "" {
+		t.Fatalf("系统同步不得伪造人工区事实: %+v", syncedValue)
+	}
+
+	// forgedBody 是刻意在请求体里伪造系统区三字段的人工保存载荷，用于证明 PUT 写不进系统区。
+	forgedBody := `{"ai_override":"enabled","item_context":"人工资料","synced_context":"伪造事实","context_manual_locked":false,"synced_at_unix":999}`
+	// savedRecorder 保存携带伪造系统区的人工保存响应记录。
+	savedRecorder := call(http.MethodPut, "/api/v1/items/acc1/item-sync/ai-settings", forgedBody)
+	if savedRecorder.Code != http.StatusOK {
+		t.Fatalf("人工保存应返回 200: %d %s", savedRecorder.Code, savedRecorder.Body.String())
+	}
+	// savedValue 保存人工保存后的商品 AI 配置响应。
+	var savedValue itemAISettingsResponse
+	if // savedDecodeErr 是人工保存响应解码错误。
+	savedDecodeErr := json.Unmarshal(savedRecorder.Body.Bytes(), &savedValue); savedDecodeErr != nil {
+		t.Fatal(savedDecodeErr)
+	}
+	if savedValue.SyncedContext != "验货结论：已通过" || savedValue.SyncedAtUnix != 1700000000 {
+		t.Fatalf("PUT 不得写入系统区: %+v", savedValue)
+	}
+	if savedValue.AIOverride != "enabled" || savedValue.ItemContext != "人工资料" || !savedValue.ContextManualLocked {
+		t.Fatalf("PUT 必须写入人工区并置位接管标记: %+v", savedValue)
 	}
 }
 

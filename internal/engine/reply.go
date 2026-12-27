@@ -62,6 +62,9 @@ type AIPriceQuoteProposal struct {
 // aiQuoteValidity 是 AI 报价从成功发送开始允许自动应用到新订单的时长。
 const aiQuoteValidity = 30 * time.Minute
 
+// aiReplySource 标记回复来源为 AI；承诺安全阀只扫描该来源，也是报价落库的来源判定。
+const aiReplySource = "AI"
+
 // replyRecordPersistTimeout 是发送结果不确定时写入隔离状态允许使用的最长时间。
 const replyRecordPersistTimeout = 5 * time.Second
 
@@ -248,8 +251,21 @@ func (r *ReplyService) records(res *ReplyResult) onceRecordStore {
 
 // handleWithDelivery 把完整回复交给聊天应用，并把其分段结果同步到 reply_once 状态。
 func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, res *ReplyResult, record db.DefaultReplyRecord) error {
+	// sendText、sendQuote 是本次真正交给聊天应用的可见文字与可执行报价；
+	// 只用局部变量保存，不改写调用方传入的 res，避免与复用同一结果指针的调用方产生别名副作用。
+	sendText, sendQuote := res.Text, res.AutoPriceQuote
+	if res.Source == aiReplySource {
+		// guardText、guardHits 是承诺安全阀改写后的可见文字与本次命中的承诺类别。
+		// 仅 AI 来源采用改写结果；使用者自己撰写的 API/关键词/默认回复不拦截，以免覆盖使用者意愿。
+		guardText, guardHits := applyPromiseGuard(sendText, sendQuote != nil)
+		if len(guardHits) > 0 {
+			r.logger.WarnContext(ctx, "AI 回复命中承诺安全阀，已改写为安全话术", "chat_id", m.ChatID, "item_id", m.ItemID, "categories", guardHits)
+			// 可见文字已不再包含原报价，必须同时作废可执行报价，避免改价与文字不一致。
+			sendText, sendQuote = guardText, nil
+		}
+	}
 	// message 保存本次仍需发送的完整回复；已成功的 reply_once 分段会被剔除。
-	message := ReplyMessage{AccountID: r.cookieID, ChatID: m.ChatID, ToUserID: m.SenderUserID, Text: res.Text, ImageURL: res.ImageURL, LibraryImageID: res.LibraryImageID}
+	message := ReplyMessage{AccountID: r.cookieID, ChatID: m.ChatID, ToUserID: m.SenderUserID, Text: sendText, ImageURL: res.ImageURL, LibraryImageID: res.LibraryImageID}
 	if record.ImageSent {
 		message.ImageURL = ""
 		message.LibraryImageID = 0
@@ -288,9 +304,9 @@ func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, re
 		}
 		return sendErr
 	}
-	if sent.TextSent && res.Source == "AI" && res.AutoPriceQuote != nil && m.ChatID != "" && m.SenderUserID != "" && m.ItemID != "" {
+	if sent.TextSent && res.Source == aiReplySource && sendQuote != nil && m.ChatID != "" && m.SenderUserID != "" && m.ItemID != "" {
 		// quote 保存完整回复文字已确认后才允许执行的 AI 报价。
-		quote := db.AIBargainQuote{CookieID: r.cookieID, ChatID: m.ChatID, BuyerID: m.SenderUserID, ItemID: m.ItemID, PriceCents: res.AutoPriceQuote.PriceCents}
+		quote := db.AIBargainQuote{CookieID: r.cookieID, ChatID: m.ChatID, BuyerID: m.SenderUserID, ItemID: m.ItemID, PriceCents: sendQuote.PriceCents}
 		// expiresAt 保存固定 30 分钟报价有效期的 Unix 秒时间。
 		expiresAt := time.Now().UTC().Add(aiQuoteValidity).Unix()
 		// quoteErr 保存已发送报价写入失败原因。
@@ -365,7 +381,7 @@ func (r *ReplyService) resolve(ctx context.Context, m ChatMessage) *ReplyResult 
 		res, err := r.ai.Reply(ctx, m); err != nil {
 			r.logger.ErrorContext(ctx, "AI 回复失败", "err", err)
 		} else if res != nil {
-			res.Source = "AI"
+			res.Source = aiReplySource
 			return res
 		}
 	}

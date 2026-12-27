@@ -10758,11 +10758,12 @@ components:
       items: {$ref: '#/components/schemas/ItemReplyResponse'}
     AIReplySettingsResponse:
       type: object
-      required: [ai_enabled, auto_adjust_price_enabled, max_discount_percent, max_discount_amount, max_bargain_rounds, max_completion_tokens, custom_prompts, ai_mode, max_calls_per_chat, max_calls_per_message, max_duration_ms_per_chat, max_duration_ms_per_message]
+      required: [ai_enabled, auto_adjust_price_enabled, reverse_price_enabled, max_discount_percent, max_discount_amount, max_bargain_rounds, max_completion_tokens, custom_prompts, ai_mode, max_calls_per_chat, max_calls_per_message, max_duration_ms_per_chat, max_duration_ms_per_message]
       properties:
         cookie_id: {type: string}
         ai_enabled: {type: boolean}
         auto_adjust_price_enabled: {type: boolean}
+        reverse_price_enabled: {type: boolean, example: false, description: 「先拍后砍」反向自动改订单价开关；默认关闭，需与 auto_adjust_price_enabled 同时为真才生效，不参与 AI 议价与固定规则改价的互斥判定，也不要求 ai_enabled 为真；开启后会在买家已拍下未付款且聊天谈妥价格时自动修改真实订单价格，该平台路径尚未在真实未付款订单上实测}
         max_discount_percent: {type: integer}
         max_discount_amount: {type: integer}
         max_bargain_rounds: {type: integer}
@@ -10777,18 +10778,19 @@ components:
       type: object
       required: [ai_enabled, auto_adjust_price_enabled, max_discount_percent, max_discount_amount, max_bargain_rounds, custom_prompts]
       properties:
-        ai_enabled: {type: boolean}
-        auto_adjust_price_enabled: {type: boolean}
-        max_discount_percent: {type: integer, minimum: 0, maximum: 100}
-        max_discount_amount: {type: integer, minimum: 0}
-        max_bargain_rounds: {type: integer, minimum: 1, maximum: 10}
-        max_completion_tokens: {type: integer, minimum: 0}
-        custom_prompts: {type: string}
-        ai_mode: {type: string, enum: [bargain_only, full_service]}
-        max_calls_per_chat: {type: integer, minimum: 0, description: 单会话允许的模型调用次数上限；省略则保留旧值，0 表示不限制}
-        max_calls_per_message: {type: integer, minimum: 0, description: 单条买家消息允许的模型调用次数上限；省略则保留旧值，0 表示不限制}
-        max_duration_ms_per_chat: {type: integer, format: int64, minimum: 0, description: 单会话允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制}
-        max_duration_ms_per_message: {type: integer, format: int64, minimum: 0, description: 单条买家消息允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制}
+        ai_enabled: {type: boolean, example: true, description: 账号 AI 自动回复开关}
+        auto_adjust_price_enabled: {type: boolean, example: true, description: 是否把有效 AI 报价自动应用到买家新拍订单；必须与 ai_enabled 同时为真}
+        reverse_price_enabled: {type: boolean, example: false, description: 「先拍后砍」反向自动改订单价开关；省略则保留旧值，绝不静默关闭商家已开启的能力；默认关闭，需与 auto_adjust_price_enabled 同时为真才生效，不参与 AI 议价与固定规则改价的互斥判定，也不要求 ai_enabled 为真；该平台路径尚未在真实未付款订单上实测}
+        max_discount_percent: {type: integer, minimum: 0, maximum: 100, example: 10, description: 允许自动接受的最大折扣百分比}
+        max_discount_amount: {type: integer, minimum: 0, example: 100, description: 允许自动让价的最大金额}
+        max_bargain_rounds: {type: integer, minimum: 1, maximum: 10, example: 3, description: 自动砍价允许的最大轮次}
+        max_completion_tokens: {type: integer, minimum: 0, example: 0, description: 账号可选的最大输出 Token 数；省略则保留旧值，0 表示不设置应用层上限}
+        custom_prompts: {type: string, example: 契约测试, description: 账号专用的补充提示词或客服规则}
+        ai_mode: {type: string, enum: [bargain_only, full_service], example: bargain_only, description: AI 工作模式；省略或空值按 bargain_only 处理}
+        max_calls_per_chat: {type: integer, minimum: 0, example: 0, description: 单会话允许的模型调用次数上限；省略则保留旧值，0 表示不限制}
+        max_calls_per_message: {type: integer, minimum: 0, example: 0, description: 单条买家消息允许的模型调用次数上限；省略则保留旧值，0 表示不限制}
+        max_duration_ms_per_chat: {type: integer, format: int64, minimum: 0, example: 0, description: 单会话允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制}
+        max_duration_ms_per_message: {type: integer, format: int64, minimum: 0, example: 0, description: 单条买家消息允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制}
     AIUsageCostResponse:
       type: object
       required: [prompt_micros, completion_micros, total_micros]
@@ -10803,7 +10805,7 @@ components:
         date: {type: string, description: 聚合日期（YYYY-MM-DD）}
         provider: {type: string}
         model: {type: string}
-        task_type: {type: string, enum: [text, vision]}
+        task_type: {type: string, enum: [text, vision, intent], description: 任务类型：text 为文本回复，vision 为图片理解，intent 为意图提取与会话异常分诊共用的模型调用}
         calls: {type: integer, format: int64}
         failed_calls: {type: integer, format: int64}
         prompt_tokens: {type: integer, format: int64}
@@ -11243,15 +11245,18 @@ components:
       required: [ai_override, item_context]
       properties:
         ai_override: {$ref: '#/components/schemas/ItemAIOverride'}
-        item_context: {type: string, maxLength: 12000}
+        item_context: {type: string, maxLength: 12000, description: 人工区：使用者在商品页维护的商品专属客服资料, example: "材质：全新未拆封"}
     ItemAISettingsResponse:
       type: object
-      required: [cookie_id, item_id, ai_override, item_context]
+      required: [cookie_id, item_id, ai_override, item_context, synced_context, context_manual_locked, synced_at_unix]
       properties:
         cookie_id: {type: string}
         item_id: {type: string}
         ai_override: {$ref: '#/components/schemas/ItemAIOverride'}
-        item_context: {type: string, maxLength: 12000}
+        item_context: {type: string, maxLength: 12000, description: 人工区：使用者在商品页维护的商品专属客服资料, example: "材质：全新未拆封"}
+        synced_context: {type: string, description: 系统区：上架成功后由同步流程写入的公开商品事实；只读，PUT 不接受该字段, example: "验货结论：已通过"}
+        context_manual_locked: {type: boolean, description: 人工区是否已被人工接管；只升不降，PUT 不接受该字段, example: false}
+        synced_at_unix: {type: integer, format: int64, description: 系统区最近一次同步时间，Unix 秒；0 表示从未同步，PUT 不接受该字段, example: 1700000000}
     ItemListResponse:
       type: object
       required: [id, cookie_id, item_id, item_title, item_description, item_category, item_price, item_detail, item_image, is_multi_spec, multi_quantity_delivery, is_multi_qty_ship, ai_override]

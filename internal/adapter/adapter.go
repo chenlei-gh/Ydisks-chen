@@ -111,6 +111,13 @@ type notifyEventNotifier interface {
 	NotifyAccountEvent(cookieID, eventType, level, title, body string)
 }
 
+// notifyManualInterventionNotifier 是 *notify.Notifier 的人工处理入口最小接口，避免 adapter 直接依赖 notify 包。
+// 分诊旁路只在类型断言成功时写入「需要人工处理」通知；旧通知器不支持该入口时只记日志并放弃本次通知。
+type notifyManualInterventionNotifier interface {
+	// NotifyManualIntervention 按稳定业务键写入一条必须人工处理的通知；去重由通知侧唯一约束保证，入队失败不阻塞调用方。
+	NotifyManualIntervention(ctx context.Context, triggerType, accountID, orderID, itemID, buyerID, action, reason, chatID, idempotencyKey string)
+}
+
 // New 构造可隔离测试的 Adapter；生产进程必须使用 NewRuntimeBundle 完成不可变运行时装配。
 func New(store *db.Store, bm *browser.Manager, logger *slog.Logger) *Adapter {
 	return newAdapter(store, bm, logger, NewOrderDetailCoordinator(logger))
@@ -175,9 +182,14 @@ func NewRuntimeBundle(store *db.Store, bm *browser.Manager, logger *slog.Logger,
 	chatService := chat.New(store)
 	// replyDelivery 保存消息页面完整发送端口；它在账号启动前由下方聊天应用服务完成赋值。
 	var replyDelivery engine.ReplyDelivery
+	// floorPort 是转卖采购台账适配出的 engine 侧冻结底价只读端口。
+	floorPort := NewEngineFloorReader(NewResaleRepository(store))
 	// manager 是自动化中心的在线发送器来源，同时在启动期把 Adapter 固定为账号事件处理器。
+	// 底价端口在每个账号实例构造时固定注入；台账不可用时由 validate 返回错误，议价自动退回折扣边界。
 	manager := accountmanager.NewManagerWithReplyDelivery(store, runtimeAdapter, logger, func() engine.ReplyDelivery {
 		return replyDelivery
+	}, func() engine.FloorReader {
+		return floorPort
 	})
 	// chatApplication 是人工消息页面和自动回复共用的聊天应用服务。
 	chatApplication := NewChatSendingApplication(chatService, store, manager, func() mtop.Client { return mtop.NewClient() })

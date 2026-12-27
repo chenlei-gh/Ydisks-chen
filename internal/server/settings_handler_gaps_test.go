@@ -22,6 +22,10 @@ type settingsGapPort struct {
 	publicErr error
 	// aiGetErr 是 GetAIReply 的错误。
 	aiGetErr error
+	// aiReverseEnabled 表示桩返回的已保存配置中反向改价开关的值，用于验证「省略保留旧值」。
+	aiReverseEnabled bool
+	// aiUpserted 保存最近一次 UpsertAIReply 实际收到的应用层设置，用于验证字段投影不丢失。
+	aiUpserted settingsapp.AIReplySettings
 	// aiUpsertErr 是 UpsertAIReply 的错误。
 	aiUpsertErr error
 	// aiListErr 是 ListAIReply 的错误。
@@ -52,11 +56,12 @@ func (p *settingsGapPort) PublicSystem(context.Context) (map[string]string, erro
 
 // GetAIReply 返回预设错误。
 func (p *settingsGapPort) GetAIReply(context.Context, int64, string) (settingsapp.AIReplySettings, error) {
-	return settingsapp.AIReplySettings{CookieID: "acc1"}, p.aiGetErr
+	return settingsapp.AIReplySettings{CookieID: "acc1", ReversePriceEnabled: p.aiReverseEnabled}, p.aiGetErr
 }
 
-// UpsertAIReply 返回预设错误。
-func (p *settingsGapPort) UpsertAIReply(context.Context, int64, string, settingsapp.AIReplySettings) error {
+// UpsertAIReply 记录实际收到的应用层设置并返回预设错误。
+func (p *settingsGapPort) UpsertAIReply(_ context.Context, _ int64, _ string, settings settingsapp.AIReplySettings) error {
+	p.aiUpserted = settings
 	return p.aiUpsertErr
 }
 
@@ -243,6 +248,7 @@ func TestAIReplyAndModelHandlersGapBranches(t *testing.T) {
 			t.Errorf("%s bad json status=%d", path, rec.Code)
 		}
 	}
+
 	port.modelsErr, port.testErr = errors.New("upstream"), errors.New("upstream")
 	// path 当前遍历的请求路径
 	for _, path := range []string{"/ai-models", "/ai-test"} {
@@ -250,6 +256,78 @@ func TestAIReplyAndModelHandlersGapBranches(t *testing.T) {
 		if rec := serveChatCoverageRequest(handler, cookie, "POST", path, `{"base_url":"https://x","api_key":"k"}`); rec.Code != http.StatusBadGateway {
 			t.Errorf("%s upstream status=%d", path, rec.Code)
 		}
+	}
+}
+
+// TestAIReplyReversePriceHandlerPreservesOmittedValue 验证 HTTP 层反向改价开关的「省略保留旧值」链路：
+// 已保存为开启时，旧客户端省略该字段的保存不得静默关闭；显式 false 才是真正的关闭；
+// 从未保存过配置时省略该字段按关闭处理；该开关不参与 AI 议价与自动改价的校验。
+func TestAIReplyReversePriceHandlerPreservesOmittedValue(t *testing.T) {
+	// srv、cleanup 是基础测试服务及资源释放函数。
+	srv, _, cleanup := newTestServer(t)
+	defer cleanup()
+	// port 是可变系统设置桩。
+	port := &settingsGapPort{}
+	srv.applications.settings = port
+	// handler 是真实路由。
+	handler := srv.Router()
+	// cookie 是管理员会话。
+	cookie := loginHelper(t, handler)
+	// validBody 是除反向改价外全部合法的 AI 回复设置；ai_enabled 为假用于证明反向改价不绑定 AI 议价。
+	const validBody = `{"ai_enabled":false,"auto_adjust_price_enabled":false,"max_discount_percent":10,"max_discount_amount":10,"max_bargain_rounds":3}`
+	// validBodyPrefix 是 validBody 去掉末尾右花括号的前缀，用于在闭合对象前追加反向改价字段；
+	// 直接在完整 JSON 后面拼接字段会产生第二个顶层值，被 decodeJSON 的单值校验拒绝。
+	const validBodyPrefix = `{"ai_enabled":false,"auto_adjust_price_enabled":false,"max_discount_percent":10,"max_discount_amount":10,"max_bargain_rounds":3`
+
+	// 已保存为开启且旧客户端省略该字段时，必须保留开启状态。
+	port.aiReverseEnabled = true
+	// rec 本次请求返回的 HTTP 响应记录，用于断言状态码与正文
+	if rec := serveChatCoverageRequest(handler, cookie, "PUT", "/ai-reply-settings/acc1", validBody); rec.Code != http.StatusOK {
+		t.Fatalf("省略字段保存 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !port.aiUpserted.ReversePriceEnabled {
+		t.Fatalf("省略字段必须保留已开启的反向改价: %+v", port.aiUpserted)
+	}
+	// 显式 false 才是真正的关闭。
+	// rec 本次请求返回的 HTTP 响应记录，用于断言状态码与正文
+	if rec := serveChatCoverageRequest(handler, cookie, "PUT", "/ai-reply-settings/acc1", validBodyPrefix+`,"reverse_price_enabled":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("显式关闭保存 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if port.aiUpserted.ReversePriceEnabled {
+		t.Fatalf("显式 false 必须真正关闭反向改价: %+v", port.aiUpserted)
+	}
+	// 显式 true 可以重新开启，且不要求 ai_enabled 为真。
+	// rec 本次请求返回的 HTTP 响应记录，用于断言状态码与正文
+	if rec := serveChatCoverageRequest(handler, cookie, "PUT", "/ai-reply-settings/acc1", validBodyPrefix+`,"reverse_price_enabled":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("显式开启保存 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !port.aiUpserted.ReversePriceEnabled {
+		t.Fatalf("显式 true 必须开启反向改价: %+v", port.aiUpserted)
+	}
+	// 从未保存过配置时，省略该字段按关闭处理。
+	port.aiGetErr = settingsapp.ErrConfigNotFound
+	port.aiReverseEnabled = true
+	// rec 本次请求返回的 HTTP 响应记录，用于断言状态码与正文
+	if rec := serveChatCoverageRequest(handler, cookie, "PUT", "/ai-reply-settings/acc1", validBody); rec.Code != http.StatusOK {
+		t.Fatalf("新账号保存 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if port.aiUpserted.ReversePriceEnabled {
+		t.Fatalf("从未保存过配置的账号省略字段必须为关闭: %+v", port.aiUpserted)
+	}
+	// 未保存配置时读取到的默认响应必须显式关闭反向改价。
+	// rec 本次请求返回的 HTTP 响应记录，用于断言状态码与正文
+	rec := serveChatCoverageRequest(handler, cookie, "GET", "/ai-reply-settings/acc1", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("默认读取 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// defaults 是未保存配置时读取到的默认响应 DTO。
+	var defaults aiReplySettingsResponse
+	// decodeErr 是默认响应 JSON 反序列化失败的原因。
+	if decodeErr := json.Unmarshal(rec.Body.Bytes(), &defaults); decodeErr != nil {
+		t.Fatalf("decode defaults: %v", decodeErr)
+	}
+	if defaults.ReversePriceEnabled {
+		t.Fatalf("未保存配置的默认响应必须关闭反向改价: %+v", defaults)
 	}
 }
 

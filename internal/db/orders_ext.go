@@ -319,6 +319,53 @@ func (o *Orders) ByCookieCursor(ctx context.Context, cookieID string, limit int,
 	return scanOrderRows(rows, cookieID)
 }
 
+// FindUnpaidByBuyerAndItem 返回指定账号下「同一买家 + 同一商品」的全部未付款订单候选。
+//
+// ctx 是调用方上下文，取消时查询中止；cookieID 是订单归属账号；buyerID 是买家标识，
+// 库内同时存在裸值与带 @goofish 后缀两种存量写法，因此按两个值匹配；
+// itemID 是商品标识。返回值按创建时间与订单号倒序排列，没有候选时返回空切片而不是 nil。
+//
+// 本方法刻意不加 LIMIT：候选多于一笔时调用方必须判为歧义并转人工，
+// 由仓储在数据层替调用方猜单会把改价打到错误订单上，因此多候选必须全部返回。
+// 三个入参任一为空白时返回空切片且不报错：空白条件不可能定位到任何真实订单，短路避免无谓全表扫描。
+// 软删除订单一律排除，与其他订单查询口径一致。
+func (o *Orders) FindUnpaidByBuyerAndItem(ctx context.Context, cookieID, buyerID, itemID string) ([]OrderRow, error) {
+	// accountID 是经过空白清理的账号标识，限制订单归属范围。
+	accountID := strings.TrimSpace(cookieID)
+	// normalizedBuyerID 是去除协议后缀的买家标识，用于兼容裸值和带后缀值两种存量写法。
+	normalizedBuyerID := strings.TrimSuffix(strings.TrimSpace(buyerID), "@goofish")
+	// productID 是经过空白清理的商品标识，防止同一买家跨商品串单。
+	productID := strings.TrimSpace(itemID)
+	if accountID == "" || normalizedBuyerID == "" || productID == "" {
+		return []OrderRow{}, nil
+	}
+	// args 保存 where 条件对应的绑定参数，顺序与 where 拼接顺序严格一致。
+	args := []any{accountID, normalizedBuyerID, normalizedBuyerID + "@goofish", productID}
+	// query 保存未付款候选查询；状态集合用 unpaidOrderStatusSQLList 展开，与常量定义同源。
+	query := `SELECT order_id, item_id, buyer_id, spec_name, spec_value, quantity, amount,
+		        order_status, is_bargain, system_shipped, receiver_name, receiver_phone,
+		        receiver_address, receiver_city, created_at, updated_at, tracking_no, carrier
+		 FROM orders
+		 WHERE cookie_id=? AND buyer_id IN (?,?) AND item_id=? AND deleted_at IS NULL
+		   AND order_status IN ` + unpaidOrderStatusSQLList() + `
+		 ORDER BY created_at DESC, order_id DESC`
+	// rows、err 保存候选查询结果与数据库错误。
+	rows, err := o.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	// candidates 保存扫描出的全部未付款候选；scanOrderRows 无行时返回 nil，此处归一为空切片以便调用方区分「无候选」与「查询失败」。
+	candidates, scanErr := scanOrderRows(rows, accountID)
+	if scanErr != nil {
+		return nil, scanErr
+	}
+	if candidates == nil {
+		return []OrderRow{}, nil
+	}
+	return candidates, nil
+}
+
 // normalizeOrderCursorTime 将订单行时间转换为跨数据库可比较的 UTC 文本。
 func normalizeOrderCursorTime(value string) string {
 	// parsed 表示驱动层返回的标准时间值。
@@ -426,6 +473,22 @@ func pendingShipStatusSQLList() string {
 	quoted := make([]string, 0, len(pendingShipStatuses))
 	// status 是待发货存量取值之一。
 	for _, status := range pendingShipStatuses {
+		quoted = append(quoted, "'"+status+"'")
+	}
+	return "(" + strings.Join(quoted, ",") + ")"
+}
+
+// unpaidOrderStatuses 是库内可能出现的全部「买家已拍下但尚未付款」存量取值：
+// 规范文本 processing 与平台数字码 1。已付款、已发货、已取消等任何后续阶段都不在此列，
+// 因为反向改价只对平台尚未收款的订单有意义。
+var unpaidOrderStatuses = []string{"processing", "1"}
+
+// unpaidOrderStatusSQLList 返回未付款取值的 SQL 字面量列表（含括号），内容全部来自 unpaidOrderStatuses 常量，不含用户输入。
+func unpaidOrderStatusSQLList() string {
+	// quoted 保存逐项加单引号后的取值。
+	quoted := make([]string, 0, len(unpaidOrderStatuses))
+	// status 是未付款存量取值之一。
+	for _, status := range unpaidOrderStatuses {
 		quoted = append(quoted, "'"+status+"'")
 	}
 	return "(" + strings.Join(quoted, ",") + ")"

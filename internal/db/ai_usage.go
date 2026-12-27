@@ -42,6 +42,7 @@ type AIUsage struct {
 }
 
 // Record 记录一次模型请求；错误信息只保存受控分类，绝不保存原始错误文本。
+// TaskType 只接受 text、vision、intent 三种取值；intent 供意图提取与会话异常分诊共用同一套用量账本。
 func (a *AIUsage) Record(ctx context.Context, record AIUsageRecord) error {
 	if a == nil || a.DB == nil {
 		return errors.New("AI 用量存储未初始化")
@@ -53,7 +54,8 @@ func (a *AIUsage) Record(ctx context.Context, record AIUsageRecord) error {
 	if record.CookieID == "" || record.Model == "" {
 		return errors.New("AI 用量记录缺少账号或模型")
 	}
-	if record.TaskType != "text" && record.TaskType != "vision" {
+	// 任务类型白名单必须与 OpenAPI 契约的 task_type enum 同步；新增取值的字符数不得超过 task_type 列的 16 字符上限。
+	if record.TaskType != "text" && record.TaskType != "vision" && record.TaskType != "intent" {
 		return errors.New("AI 用量任务类型无效")
 	}
 	if record.Status != "success" && record.Status != "failed" {

@@ -137,8 +137,9 @@ func (a *Account) cleanupDedupLocked(now time.Time) {
 	a.messageDispatcher.cleanupDedupLocked(now)
 }
 
-// scheduleDebouncedReply 为 chat_id 调度防抖回复：
-// 同一 chat_id 连续来消息时取消旧定时器、用最新消息重新计时，1s 后投递最后一条。
+// scheduleDebouncedReply 为 chat_id 调度聚合回复：
+// 同一 chat_id 在聚合窗口内连发的多条消息按到达顺序累积，停止输入后统一投递一次；
+// 累积达到条数或 rune 上限时立即投递当前全部累积并开启新窗口，投递期间到达的消息进入 pending，本轮结束后立即投递。
 // scheduleDebouncedReply 封装scheduleDebounced回复业务协调。
 func (a *Account) scheduleDebouncedReply(chat ChatMessage) {
 	a.messageDispatcher.scheduleDebouncedReply(chat)

@@ -227,7 +227,10 @@ func (r *SettingsRepository) UpsertAIReply(ctx context.Context, cookieID string,
 	}
 	return r.store.AIReply.UpsertSettings(ctx, cookieID, db.AIReplySettings{
 		CookieID: cookieID, AIEnabled: settings.AIEnabled, AutoAdjustPriceEnabled: settings.AutoAdjustPriceEnabled,
-		MaxDiscountPercent: settings.MaxDiscountPercent, MaxDiscountAmount: settings.MaxDiscountAmount,
+		// 反向改价开关随本次写入独立落库：它不参与上方 AI 议价与固定规则改价的冲突判定，
+		// 不得因为账号处于任一互斥分支而被拒绝或被改写。
+		ReversePriceEnabled: settings.ReversePriceEnabled,
+		MaxDiscountPercent:  settings.MaxDiscountPercent, MaxDiscountAmount: settings.MaxDiscountAmount,
 		MaxBargainRounds: settings.MaxBargainRounds, MaxCompletionTokens: settings.MaxCompletionTokens,
 		MaxCallsPerChat: settings.MaxCallsPerChat, MaxCallsPerMessage: settings.MaxCallsPerMessage,
 		MaxDurationMSPerChat: settings.MaxDurationMSPerChat, MaxDurationMSPerMessage: settings.MaxDurationMSPerMessage,
@@ -307,7 +310,10 @@ func (r *SettingsRepository) validateAudit() error {
 func aiReplyModel(record db.AIReplySettings) settingsapp.AIReplySettings {
 	return settingsapp.AIReplySettings{
 		CookieID: record.CookieID, AIEnabled: record.AIEnabled, AutoAdjustPriceEnabled: record.AutoAdjustPriceEnabled,
-		MaxDiscountPercent: record.MaxDiscountPercent, MaxDiscountAmount: record.MaxDiscountAmount,
+		// 反向改价开关必须随读取一并还原：HTTP 层「省略该字段则保留旧值」依赖它拿到已保存值，
+		// 丢失该字段会让旧客户端的一次普通保存把商家已开启的反向改价静默关闭。
+		ReversePriceEnabled: record.ReversePriceEnabled,
+		MaxDiscountPercent:  record.MaxDiscountPercent, MaxDiscountAmount: record.MaxDiscountAmount,
 		MaxBargainRounds: record.MaxBargainRounds, MaxCompletionTokens: record.MaxCompletionTokens,
 		MaxCallsPerChat: record.MaxCallsPerChat, MaxCallsPerMessage: record.MaxCallsPerMessage,
 		MaxDurationMSPerChat: record.MaxDurationMSPerChat, MaxDurationMSPerMessage: record.MaxDurationMSPerMessage,

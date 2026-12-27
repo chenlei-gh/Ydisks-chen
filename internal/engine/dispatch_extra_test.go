@@ -24,7 +24,7 @@ func TestHandleMessage_SystemEventRoutesToAutomation(t *testing.T) {
 	// 系统事件应交给 handler.HandleSystemEvent（recordingHandler 目前不记录系统事件，
 	// 但自动化 ExtractTaskFromWS 应识别为 TriggerOrderPaid——这里通过 handler 间接断言）。
 	// 直接验证：handleMessage 不应触发任何防抖回复投递。
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 200*time.Millisecond)
 	h.mu.Lock()
 	// chats 用于本次流程后续判断的chats
 	chats := len(h.chats)
@@ -82,7 +82,7 @@ func TestHandleMessage_PlainChatRoutesToDebounce(t *testing.T) {
 	decrypted := plainChatMessage(t, "你好老板", "buyer1", "chat-plain")
 	acc.handleMessage(decrypted)
 
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 200*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 1 {
@@ -101,7 +101,7 @@ func TestHandleMessage_ContentType14Filtered(t *testing.T) {
 	defer acc.Stop()
 
 	acc.handleMessage(mustContentType14Notice(t))
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 200*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 0 {
@@ -117,7 +117,7 @@ func TestHandleMessage_RefundCardFiltered(t *testing.T) {
 	defer acc.Stop()
 
 	acc.handleMessage(mustRefundTradeCard(t))
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 200*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 0 {
@@ -138,7 +138,7 @@ func TestHandleMessage_DedupSkipsRepeat(t *testing.T) {
 	acc.handleMessage(decrypted) // 重复
 	acc.handleMessage(decrypted) // 再次重复
 
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 200*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 1 {
@@ -162,7 +162,7 @@ func TestHandleMessage_RecordsOwnWebSocketEchoWithoutAutoReply(t *testing.T) {
 	extension := envelope["10"].(map[string]any)
 	extension["reminderUrl"] = "fleamarket://message_chat?itemId=item-chat-own&peerUserId=buyer-own"
 	acc.handleMessage(decrypted)
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 200*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 0 {
@@ -195,7 +195,7 @@ func TestHandleMessage_NoReminderNoOp(t *testing.T) {
 		},
 	}
 	acc.handleMessage(decrypted)
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 200*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 0 {
@@ -331,7 +331,7 @@ func TestScheduleDebouncedReply_DifferentChatIDsNotCoalesced(t *testing.T) {
 	acc.scheduleDebouncedReply(chat1)
 	acc.scheduleDebouncedReply(chat2)
 
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 200*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 2 {
@@ -348,33 +348,36 @@ func TestScheduleDebouncedReply_DifferentChatIDsNotCoalesced(t *testing.T) {
 	}
 }
 
-// TestScheduleDebouncedReply_TimerReset 同一 chat_id 连续消息重置定时器，旧消息被跳过。
+// TestScheduleDebouncedReply_TimerReset 同一 chat_id 在聚合窗口内连发的消息按到达顺序累积为一条投递，前文不丢弃。
 func TestScheduleDebouncedReply_TimerReset(t *testing.T) {
 	// acc、h、cleanup 用于本次流程后续判断的acc、h、cleanup
 	acc, h, _, cleanup := newAccountForTest(t)
 	defer cleanup()
 	defer acc.Stop()
 
-	// 第一条立即调度。
+	// 第一条立即调度，开启聚合窗口。
 	first := ChatMessage{AccountID: "cid", ChatID: "chat-reset", Text: "first", SenderUserID: "b1"}
 	first.CookieStr = "cookie"
 	acc.scheduleDebouncedReply(first)
 
-	// 在防抖延迟内再投递第二条，应取消第一条的定时器。
-	time.Sleep(MessageDebounceDelay / 2)
+	// 在聚合窗口内再投递第二条；窗口应重新计时，两条都保留。
+	time.Sleep(MessageAggregateWindow / 4)
 	// second 用于本次流程后续判断的second
 	second := ChatMessage{AccountID: "cid", ChatID: "chat-reset", Text: "second", SenderUserID: "b1"}
 	second.CookieStr = "cookie"
 	acc.scheduleDebouncedReply(second)
 
-	time.Sleep(MessageDebounceDelay + 300*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 500*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 1 {
-		t.Fatalf("应只投递最后一条，got %d: %+v", len(h.chats), h.chats)
+		t.Fatalf("窗口内两条应聚合为一条投递，got %d: %+v", len(h.chats), h.chats)
 	}
-	if h.chats[0].Text != "second" {
-		t.Errorf("应投递 second，got %q", h.chats[0].Text)
+	if h.chats[0].Text != "first\nsecond" {
+		t.Errorf("应按到达顺序累积投递全部消息，got %q", h.chats[0].Text)
+	}
+	if len(h.chats[0].Parts) != 2 || h.chats[0].Parts[0].Text != "first" || h.chats[0].Parts[1].Text != "second" {
+		t.Errorf("Parts 应按到达顺序保留两条原始消息，got %+v", h.chats[0].Parts)
 	}
 }
 
@@ -391,7 +394,7 @@ func TestScheduleDebouncedReply_StopClearsTimers(t *testing.T) {
 	// 立即 Stop，定时器应被取消。
 	acc.Stop()
 
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 300*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 0 {
@@ -436,7 +439,7 @@ func TestStopCancelsInFlightReplyHandler(t *testing.T) {
 	acc.scheduleDebouncedReply(ChatMessage{ChatID: "cancel-chat", SenderUserID: "buyer", Text: "hi"})
 	select {
 	case <-handler.started:
-	case <-time.After(MessageDebounceDelay + time.Second):
+	case <-time.After(MessageAggregateWindow + time.Second):
 		t.Fatal("handler did not start")
 	}
 	// done 用于本次流程后续判断的done
@@ -596,7 +599,7 @@ func TestScheduleDebouncedReply_HandlerErrorLogged(t *testing.T) {
 		SenderUserID: "b1", CookieStr: "unb=123;",
 	}
 	acc.scheduleDebouncedReply(chat)
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	time.Sleep(MessageAggregateWindow + 200*time.Millisecond)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 1 {

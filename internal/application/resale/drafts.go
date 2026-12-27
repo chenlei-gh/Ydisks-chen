@@ -255,6 +255,16 @@ type DraftDelister interface {
 	DelistDraft(ctx context.Context, input DraftDelistInput) error
 }
 
+// ItemKnowledgeSyncer 是上架事实同步端口，由本包（消费者）定义：它把本次上架成立的可披露事实写入商品 AI 知识库系统区。
+// 端口只接收应用层已按白名单组装好的文本，实现方不得新增或补充字段，否则「系统区只含可披露事实」会在适配器一侧被绕过。
+// 同步是纯本地数据库写，失败不代表平台发布失败，本包据此保证同步错误绝不影响发布结果。
+type ItemKnowledgeSyncer interface {
+	// SyncItemFacts 写入指定商品的知识库系统区；ctx 是调用方上下文，cookieID、itemID 是上架账号与平台商品标识，
+	// facts 是已通过白名单过滤的公开事实文本，syncedAtUnix 是同步时间（Unix 秒）；返回值是写入错误。
+	// 实现方绝不触碰人工区与三态覆盖。
+	SyncItemFacts(ctx context.Context, cookieID, itemID, facts string, syncedAtUnix int64) error
+}
+
 // DraftRepository 是上架草稿持久化端口。
 type DraftRepository interface {
 	// List 按创建时间倒序返回用户名下的草稿。
@@ -284,22 +294,24 @@ type DraftService struct {
 	publisher DraftPublisher
 	// delister 执行平台下架；nil 表示本服务不具备下架能力，调用下架时返回明确错误。
 	delister DraftDelister
+	// knowledgeSyncer 把上架成立的可披露事实写入商品 AI 知识库系统区；nil 表示未接入同步能力，发布成功后跳过同步。
+	knowledgeSyncer ItemKnowledgeSyncer
 	// now 返回当前 Unix 秒，用于写入创建与更新时间。
 	now clock
 }
 
 // NewDraftService 构造草稿服务并校验必需端口。
-// writer、publisher 与 delister 为 nil 都是合法状态：writer 为 nil 表示未配置 AI 时走模板降级，
-// publisher 或 delister 为 nil 表示组合根没有接入对应平台能力，
-// 此时只有对应的发布或下架调用会失败，草稿生成与编辑照常可用。
-func NewDraftService(drafts DraftRepository, purchases PurchaseRepository, inspections *InspectionService, writer DraftWriter, publisher DraftPublisher, delister DraftDelister) (*DraftService, error) {
+// writer、publisher、delister 与 knowledgeSyncer 为 nil 都是合法状态：writer 为 nil 表示未配置 AI 时走模板降级，
+// publisher 或 delister 为 nil 表示组合根没有接入对应平台能力，knowledgeSyncer 为 nil 表示未接入同步能力、发布成功后跳过同步；
+// 这四种降级都只影响对应的那一步，草稿生成与编辑照常可用。
+func NewDraftService(drafts DraftRepository, purchases PurchaseRepository, inspections *InspectionService, writer DraftWriter, publisher DraftPublisher, delister DraftDelister, knowledgeSyncer ItemKnowledgeSyncer) (*DraftService, error) {
 	if drafts == nil || purchases == nil || inspections == nil {
 		return nil, errors.New("上架草稿服务依赖端口不能为空")
 	}
 	// now 默认取系统时钟；秒级足够满足草稿时间粒度。
 	return &DraftService{
 		drafts: drafts, purchases: purchases, inspections: inspections,
-		writer: writer, publisher: publisher, delister: delister,
+		writer: writer, publisher: publisher, delister: delister, knowledgeSyncer: knowledgeSyncer,
 		now: func() int64 { return time.Now().Unix() },
 	}, nil
 }
@@ -406,7 +418,8 @@ func (s *DraftService) DeleteDraft(ctx context.Context, userID, id int64) error 
 //
 // 门禁顺序不可调整：先确认草稿处于可发布状态，再确认最新验货结论为通过，最后才调用平台发布。
 // 发布成功后草稿进入已上架状态并锁定；结果不确定时草稿进入不确定状态并永久禁止自动重放。
-// 平台发布本身走操作账本，因此本地收口失败可以安全重试，不需要与发布同事务。
+// 平台发布本身走操作账本，因此本地收口失败可以安全重试，不需要与发布同事务；
+// 收口完成之后才做商品 AI 知识库同步：同步失败不影响发布结果，也不影响返回给调用方的草稿。
 func (s *DraftService) PublishDraft(ctx context.Context, userID, id int64) (Draft, error) {
 	// existing、getErr 保存待发布的草稿与读取失败原因。
 	existing, getErr := s.drafts.Get(ctx, userID, id)
@@ -474,7 +487,73 @@ func (s *DraftService) PublishDraft(ctx context.Context, userID, id int64) (Draf
 	if purchaseUpdateErr := s.purchases.Update(ctx, purchase); purchaseUpdateErr != nil {
 		return Draft{}, fmt.Errorf("上架已成功但保存采购单状态失败，可安全重试: %w", purchaseUpdateErr)
 	}
+	// 知识库同步必须排在草稿与采购单回写之后：同步内容来自已落库的「已上架」事实，草稿未回写就同步会写入并未成立的商品。
+	s.syncKnowledgeFacts(ctx, userID, existing, purchase, result.ItemID)
 	return published, nil
+}
+
+// syncKnowledgeFacts 把本次上架成立的公开商品事实同步到商品 AI 知识库系统区；ctx、userID 是发布上下文与发起者，
+// draft 是已上架的草稿（提供邮费与发货地），purchase 是已回写为 listed 的采购单（提供成色），itemID 是平台商品标识。
+// 同步是纯本地数据库写，失败绝不影响平台事实：本方法不返回错误、不包装 ErrDraftPublishUncertain、
+// 不把草稿改成 uncertain，也不把已成功的发布响应改成失败；同步缺失只会让 AI 少一条事实。
+func (s *DraftService) syncKnowledgeFacts(ctx context.Context, userID int64, draft Draft, purchase Purchase, itemID string) {
+	if s.knowledgeSyncer == nil {
+		return
+	}
+	// 账号或商品标识缺失时无法定位知识库条目：宁可不写，也不允许写出一条无法被任何商品认领的孤儿事实。
+	if draft.ListedCookieID == "" || itemID == "" {
+		return
+	}
+	// inspection、inspectionErr 保存与发布门禁同源的最新验货记录与读取失败原因；门禁已在发布前确认通过，这里再读一次是为了取到同一条记录的事实。
+	inspection, inspectionErr := s.inspections.requirePassedInspection(ctx, userID, draft.PurchaseID)
+	if inspectionErr != nil {
+		// 查不到验货记录（或结论已变）时跳过同步：同步是增强项，不允许因此改变发布结果。
+		return
+	}
+	// facts 是按白名单组装的公开事实文本；同步写入的错误被刻意丢弃，它只意味着 AI 少一条公开事实。
+	facts := buildItemKnowledgeFacts(draft, purchase, inspection)
+	_ = s.knowledgeSyncer.SyncItemFacts(ctx, draft.ListedCookieID, itemID, facts, s.now())
+}
+
+// buildItemKnowledgeFacts 按严格白名单组装可对买家披露的商品事实文本：draft 提供邮费与发货地，purchase 提供成色，
+// inspection 提供验货结论、瑕疵与配件；返回值是可直接写入知识库系统区的文本，字段之间用换行分隔，每项一行。
+// 白名单只有六项：验货结论、成色、瑕疵说明、配件清单、包邮方式与邮费金额、发货地；成本、底价、毛利、买入价、
+// 目标毛利等经营数值绝对禁止出现，因为知识库内容会被注入 AI 提示词，买家可以通过对话把它套出来。
+func buildItemKnowledgeFacts(draft Draft, purchase Purchase, inspection Inspection) string {
+	// lines 保存按固定顺序组装的事实行；顺序固定是为了让同一商品重复上架时内容可比较。
+	lines := make([]string, 0, 6)
+	// resultLabel 是面向买家的验货结论中文说明。
+	resultLabel := "未通过"
+	if inspection.Result == inspectionResultPass {
+		resultLabel = "已通过"
+	}
+	lines = append(lines, "验货结论："+resultLabel)
+	// condition 是成色备注去空白后的文本；空值不产生事实行，避免知识库出现「成色：」这类空标签。
+	if condition := strings.TrimSpace(purchase.ConditionNote); condition != "" {
+		lines = append(lines, "成色："+condition)
+	}
+	// flaw 是瑕疵说明去空白后的文本；空值不产生事实行。
+	if flaw := strings.TrimSpace(inspection.FlawNote); flaw != "" {
+		lines = append(lines, "瑕疵："+flaw)
+	}
+	// accessories 是配件清单去空白后的文本；空值不产生事实行。
+	if accessories := strings.TrimSpace(inspection.Accessories); accessories != "" {
+		lines = append(lines, "配件："+accessories)
+	}
+	// postage 是面向买家的邮费说明；固定邮费按整数换算成元，避免浮点格式化带来的舍入误差。
+	postage := "包邮"
+	if draft.PostageMode == "fixed" && draft.PostageCents > 0 {
+		postage = fmt.Sprintf("%d.%02d 元", draft.PostageCents/100, draft.PostageCents%100)
+	}
+	lines = append(lines, "邮费："+postage)
+	if draft.Location != nil {
+		// location 是本次上架实际使用的发货地；只取省市区文本，不写入经纬度与兴趣点标识。
+		location := strings.TrimSpace(draft.Location.Province) + strings.TrimSpace(draft.Location.City) + strings.TrimSpace(draft.Location.Area)
+		if location != "" {
+			lines = append(lines, "发货地："+location)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // DelistDraft 下架一条已上架草稿对应的平台商品，并把结果回写到草稿与采购单。

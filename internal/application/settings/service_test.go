@@ -382,6 +382,40 @@ func TestServiceRejectsConflictingPricingModes(t *testing.T) {
 	}
 }
 
+// TestServiceReversePriceStaysOutsidePricingMutex 验证反向改价开关刻意不进入「AI 议价 ↔ 固定规则改价」互斥体系：
+// 账号已有启用的固定改价规则时，未开 AI 议价的反向改价仍可独立保存；未开 AI 议价时开启反向改价不被依赖校验拒绝；
+// 开关值原样落到仓储，不被互斥判定改写。
+func TestServiceReversePriceStaysOutsidePricingMutex(t *testing.T) {
+	// ctx 是反向改价互斥边界测试共用的请求上下文。
+	ctx := context.Background()
+	// repository 模拟账号已存在启用的固定自动改价规则，且尚未保存任何 AI 配置。
+	repository := &settingsRepositoryFake{ownerID: 7, adjustRuleEnabled: true, aiSettings: make(map[string]AIReplySettings)}
+	// service 是待验证的设置应用服务。
+	service := NewService(repository, nil)
+	// settings 是未开 AI 议价、未开自动改价、但显式开启反向改价的合法数值配置。
+	settings := AIReplySettings{ReversePriceEnabled: true, MaxDiscountPercent: 10, MaxDiscountAmount: 100, MaxBargainRounds: 3}
+	// err 是保存反向改价时返回的错误；固定规则存在且 AI 议价关闭时不得触发互斥冲突。
+	if err := service.UpsertAIReply(ctx, 7, "account-1", settings); err != nil {
+		t.Fatalf("反向改价不得被固定改价规则互斥阻止: %v", err)
+	}
+	// saved 是仓储中实际落下的账号设置，用于验证开关值未被互斥判定改写。
+	saved := repository.aiSettings["account-1"]
+	if !saved.ReversePriceEnabled {
+		t.Fatalf("反向改价开关必须原样落库: %+v", saved)
+	}
+	// aiEnabledSettings 是开启 AI 议价与自动改价、同时开启反向改价的配置；它仍必须受既有互斥约束。
+	aiEnabledSettings := AIReplySettings{AIEnabled: true, AutoAdjustPriceEnabled: true, ReversePriceEnabled: true, MaxDiscountPercent: 10, MaxDiscountAmount: 100, MaxBargainRounds: 3}
+	// err 是开启 AI 议价且账号已有固定改价规则时返回的互斥错误。
+	if err := service.UpsertAIReply(ctx, 7, "account-1", aiEnabledSettings); !errors.Is(err, ErrPricingModeConflict) {
+		t.Fatalf("反向改价不得放宽既有 AI 议价互斥: %v", err)
+	}
+	// preserved 是互斥拒绝后仓储中仍然保留的账号设置，用于验证拒绝写入不改动已保存的反向改价。
+	preserved := repository.aiSettings["account-1"]
+	if !preserved.ReversePriceEnabled || preserved.AIEnabled {
+		t.Fatalf("互斥拒绝不得改写已保存的反向改价: %+v", preserved)
+	}
+}
+
 // TestServiceCoversSettingsAndAIReadWrite 验证系统、用户和账号 AI 设置的成功读写路径。
 func TestServiceCoversSettingsAndAIReadWrite(t *testing.T) {
 	// ctx 是设置成功路径共用的请求上下文。

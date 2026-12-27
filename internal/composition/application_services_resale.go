@@ -135,8 +135,11 @@ func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Se
 	publisher := buildResaleDraftPublisher(dependencies, libraryService, singlePublish)
 	// delister 是上架草稿下架适配器；nil 表示下架能力未接入的降级形态（见 buildResaleDraftDelister 说明）。
 	delister := buildResaleDraftDelister(dependencies)
+	// knowledgeSyncer 是商品 AI 知识库同步适配器；nil 表示未接入同步能力的降级形态，发布成功后跳过同步。
+	// 它复用商品依赖工厂里的商品 AI 配置仓储，因此只能写系统区，人工区与三态覆盖不受影响。
+	knowledgeSyncer := buildItemKnowledgeSyncer(dependencies)
 	// drafts、draftsErr 是上架草稿与发布编排应用服务及其构造错误；门禁依赖上面已构造的验货服务。
-	drafts, draftsErr := resaleapp.NewDraftService(draftRepository, repository, inspections, writer, publisher, delister)
+	drafts, draftsErr := resaleapp.NewDraftService(draftRepository, repository, inspections, writer, publisher, delister, knowledgeSyncer)
 	if draftsErr != nil {
 		return nil, fmt.Errorf("构造上架草稿服务失败: %w", draftsErr)
 	}
@@ -160,6 +163,21 @@ func buildResaleService(dependencies Dependencies, libraryService *libraryapp.Se
 		return nil, fmt.Errorf("构造受控在售改价服务失败: %w", repricingErr)
 	}
 	return resaleapp.NewServiceSet(ledger, floors, market, candidates, screening, inspections, drafts, sales, returns, profits, pipeline, repricing), nil
+}
+
+// buildItemKnowledgeSyncer 构造商品 AI 知识库同步适配器，任何失败都降级为 nil。
+//
+// 降级范围只有一种：商品依赖工厂缺失（组合根未接入商品用例）。此时上架发布照常可用，
+// 只是知识库系统区不会获得上架事实，AI 提示词少一条公开事实；因此不向上返回错误。
+// 同步适配器本身没有必须失败的构造步骤：它只包一个仓储，仓储缺失时同步调用才会报错，
+// 而同步错误按设计本来就不影响发布结果。
+func buildItemKnowledgeSyncer(dependencies Dependencies) resaleapp.ItemKnowledgeSyncer {
+	// itemRepository 是商品 AI 配置仓储；nil 表示组合根未接入商品用例。
+	itemRepository := dependencies.ItemDependencies.NewItemAISettingsRepository()
+	if itemRepository == nil {
+		return nil
+	}
+	return adapter.NewItemKnowledgeSyncer(itemRepository)
 }
 
 // buildResaleCandidateParser 构造选品解析适配器，任何失败都降级为 nil。

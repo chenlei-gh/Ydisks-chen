@@ -250,7 +250,8 @@ func TestSettingsCardsNotificationsBatchContracts(t *testing.T) {
 	if aiGetDecodeErr := json.Unmarshal(aiGetRecorder.Body.Bytes(), &aiGetResponse); aiGetDecodeErr != nil {
 		t.Fatalf("decode ai get response: %v", aiGetDecodeErr)
 	}
-	if !aiGetResponse.AIEnabled || !aiGetResponse.AutoAdjustPriceEnabled || aiGetResponse.MaxDiscountPercent != 12 {
+	// 本次写入请求刻意省略反向改价字段：新账号首次保存必须默认关闭，不得因缺省而意外开启自动改订单价。
+	if !aiGetResponse.AIEnabled || !aiGetResponse.AutoAdjustPriceEnabled || aiGetResponse.ReversePriceEnabled || aiGetResponse.MaxDiscountPercent != 12 {
 		t.Fatalf("ai get response=%+v", aiGetResponse)
 	}
 

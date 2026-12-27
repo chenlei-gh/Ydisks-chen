@@ -2,7 +2,7 @@
 import { act,renderHook } from '@testing-library/react';
 import type { Dispatch,SetStateAction } from 'react';
 import { beforeEach,describe,expect,test,vi } from 'vitest';
-import type { AccountDetail,AIReplySettings } from './api';
+import type { AccountDetail,AIReplySettings,AIReplySettingsResponse } from './api';
 import {
 cancelPasswordLogin,
 checkPasswordLoginStatus,
@@ -61,7 +61,7 @@ const accountFixture = { id: 'account-1', enabled: true, value: 'old-cookie', re
 // editFormFixture 是账号编辑弹窗的初始表单。
 const editFormFixture: AccountEditForm = { remark: '新备注', cookie: 'new-cookie', auto_confirm: true, auto_consign: false, auto_bargain: true, pause_duration: 60, username: 'user@example.com', login_password: 'new-password', show_browser: true, showLoginPassword: false, clear_password: false };
 // aiFixture 是账号 AI 设置的服务端配置。
-const aiFixture: AIReplySettings = { ai_enabled: true, auto_adjust_price_enabled: true, max_discount_percent: 20, max_discount_amount: 50, max_bargain_rounds: 2, max_completion_tokens: 2048, max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '请礼貌回复', ai_mode: 'full_service' };
+const aiFixture: AIReplySettings = { ai_enabled: true, auto_adjust_price_enabled: true, reverse_price_enabled: true, max_discount_percent: 20, max_discount_amount: 50, max_bargain_rounds: 2, max_completion_tokens: 2048, max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '请礼貌回复', ai_mode: 'full_service' };
 
 describe('useAccountSubmodules', /* 当前回调处理账号编辑、AI、通知绑定和密码登录。 */ () => {
   beforeEach(/* 当前回调重置账号子模块 API 替身。 */ () => {
@@ -388,7 +388,7 @@ describe('useAccountSubmodules', /* 当前回调处理账号编辑、AI、通知
       // defaultAIAction 读取缺少字段的 AI 设置并应用默认值。
       async () => hook.result.current.openAIModal(accountFixture),
     );
-    expect(hook.result.current.aiSettings).toMatchObject({ ai_enabled: false, max_discount_percent: 10, max_discount_amount: 100, max_bargain_rounds: 3, max_completion_tokens: 0, custom_prompts: '' });
+    expect(hook.result.current.aiSettings).toMatchObject({ ai_enabled: false, reverse_price_enabled: false, max_discount_percent: 10, max_discount_amount: 100, max_bargain_rounds: 3, max_completion_tokens: 0, custom_prompts: '' });
 
     passwordLoginMock.mockResolvedValueOnce({ success: true, session_id: 'session-failed', status: 'processing', message: '处理中' });
     passwordStatusMock.mockResolvedValueOnce({ status: 'failed', message: '密码登录失败' });
@@ -439,6 +439,97 @@ describe('useAccountSubmodules', /* 当前回调处理账号编辑、AI、通知
     expect(updateAccountMock).not.toHaveBeenCalled();
     expect(pauseMock).not.toHaveBeenCalled();
     expect(passwordLoginMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  test('反向改价开关保存提交当前值，保存失败保留草稿，取消不提交', /* 当前回调验证高危开关的提交、失败与取消语义。 */ async () => {
+    // setEditingAccount 是反向改价提交测试的编辑账号状态替身。
+    const setEditingAccount = vi.fn();
+    // setActiveModal 是反向改价提交测试的弹窗状态替身。
+    const setActiveModal = vi.fn();
+    // setEditForm 是反向改价提交测试的编辑表单状态替身。
+    const setEditForm = vi.fn();
+    // loadAccounts 是反向改价提交测试的列表刷新替身。
+    const loadAccounts = vi.fn().mockResolvedValue(undefined);
+    // hook 是反向改价提交场景的子模块 Hook 渲染结果。
+    const hook = renderHook(
+      // reverseHookFactory 创建反向改价提交场景的子模块 Hook。
+      () => useAccountSubmodules({ editingAccount: accountFixture, setEditingAccount, setActiveModal, editForm: editFormFixture, setEditForm, loadAccounts }),
+    );
+    await act(
+      // openAction 打开 AI 弹窗并加载已开启反向改价的配置。
+      async () => hook.result.current.openAIModal(accountFixture),
+    );
+    expect(hook.result.current.aiSettings.reverse_price_enabled).toBe(true);
+
+    // 取消弹窗不得提交任何 AI 设置。
+    await act(
+      // cancelAction 关闭 AI 弹窗并清理请求代次。
+      () => hook.result.current.closeAIModal(),
+    );
+    expect(updateAIMock).not.toHaveBeenCalled();
+
+    await act(
+      // saveAction 保存已开启反向改价的草稿。
+      async () => hook.result.current.handleSaveAISettings(),
+    );
+    expect(updateAIMock).toHaveBeenCalledWith('account-1', expect.objectContaining({ reverse_price_enabled: true }));
+    expect(setActiveModal).toHaveBeenCalledWith(null);
+
+    updateAIMock.mockRejectedValueOnce(new Error('反向改价保存失败'));
+    await act(
+      // saveErrorAction 验证保存失败后草稿保留且弹窗不关闭。
+      async () => hook.result.current.handleSaveAISettings(),
+    );
+    expect(hook.result.current.saving).toBe(false);
+    expect(hook.result.current.aiSettings.reverse_price_enabled).toBe(true);
+    hook.unmount();
+  });
+
+  test('切换账号后反向改价不残留旧值，过期响应不覆盖新账号草稿', /* 当前回调验证高危开关在账号切换时的代次隔离。 */ async () => {
+    // setEditingAccount 是账号切换测试的编辑账号状态替身。
+    const setEditingAccount = vi.fn();
+    // setActiveModal 是账号切换测试的弹窗状态替身。
+    const setActiveModal = vi.fn();
+    // setEditForm 是账号切换测试的编辑表单状态替身。
+    const setEditForm = vi.fn();
+    // loadAccounts 是账号切换测试的列表刷新替身。
+    const loadAccounts = vi.fn().mockResolvedValue(undefined);
+    // reverseAccount 是已开启反向改价的账号。
+    const reverseAccount = { ...accountFixture, id: 'account-reverse' } as AccountDetail;
+    // plainAccount 是后端未返回反向改价字段的新账号。
+    const plainAccount = { ...accountFixture, id: 'account-plain' } as AccountDetail;
+    // staleResolve 保存切换前账号慢响应的完成函数，用于验证过期响应被丢弃。
+    let staleResolve: ((value: AIReplySettingsResponse) => void) | undefined;
+    accountAIMock.mockImplementationOnce(/* 当前回调模拟切换前账号尚未返回的读取请求。 */ () => new Promise<AIReplySettingsResponse>(
+      // resolvePendingResponse 捕获切换前账号慢响应的完成函数，供测试在切换后手动触发过期响应。
+      resolvePendingResponse => { staleResolve = resolvePendingResponse; },
+    ));
+    accountAIMock.mockResolvedValueOnce({ ai_enabled: true, auto_adjust_price_enabled: true, max_discount_percent: 20, max_discount_amount: 50, max_bargain_rounds: 2, max_completion_tokens: 0, max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '', ai_mode: 'bargain_only' } as never);
+    // hook 是账号切换场景的子模块 Hook 渲染结果。
+    const hook = renderHook(
+      // switchHookFactory 创建账号切换场景的子模块 Hook。
+      () => useAccountSubmodules({ editingAccount: plainAccount, setEditingAccount, setActiveModal, editForm: editFormFixture, setEditForm, loadAccounts }),
+    );
+    await act(
+      // staleOpenAction 发起切换前账号的读取请求，不等待其完成。
+      async () => { void hook.result.current.openAIModal(reverseAccount); },
+    );
+    await act(
+      // currentOpenAction 切换到新账号并等待其配置加载完成。
+      async () => hook.result.current.openAIModal(plainAccount),
+    );
+    // 新账号响应省略反向改价字段时必须默认关闭，不得残留上一个账号的开启状态。
+    expect(hook.result.current.aiSettings.reverse_price_enabled).toBe(false);
+
+    await act(
+      // staleResolveAction 让切换前的过期响应到达。
+      async () => {
+        staleResolve?.({ ai_enabled: true, auto_adjust_price_enabled: true, reverse_price_enabled: true, max_discount_percent: 20, max_discount_amount: 50, max_bargain_rounds: 2, max_completion_tokens: 0, max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '', ai_mode: 'bargain_only' });
+        await Promise.resolve();
+      },
+    );
+    expect(hook.result.current.aiSettings.reverse_price_enabled).toBe(false);
     hook.unmount();
   });
 });

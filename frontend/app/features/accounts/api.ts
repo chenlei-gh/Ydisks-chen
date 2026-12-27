@@ -344,6 +344,8 @@ export const updateAccountAISettings = async (cookieId: string, settings: Partia
   const payload = {
     ai_enabled: settings.ai_enabled ?? false,
     auto_adjust_price_enabled: settings.auto_adjust_price_enabled ?? false,
+    // 前端总是显式提交反向改价当前值，不依赖后端的“省略保留旧值”语义，避免旧响应把已开启的开关静默关闭。
+    reverse_price_enabled: settings.reverse_price_enabled ?? false,
     max_discount_percent: settings.max_discount_percent ?? 10,
     max_discount_amount: settings.max_discount_amount ?? 100,
     max_bargain_rounds: settings.max_bargain_rounds ?? 3,

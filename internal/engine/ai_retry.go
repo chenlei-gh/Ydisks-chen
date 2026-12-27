@@ -17,9 +17,34 @@ type aiRetryTransport struct {
 	base http.RoundTripper
 }
 
+// aiNoRetryKey 是 context 中标记「本次请求禁止传输层重试」的私有键类型，避免与其他包的键冲突。
+type aiNoRetryKey struct{}
+
+// withAINoRetry 标记本次模型请求禁止传输层重试。
+//
+// 它存在的唯一原因是硬上限必须在传输层强制：意图提取的 intentCallsPerAggregation 上限为 1，
+// 而预算钩子在账号四项上限全为 0 时返回 nil（账号完全不受限），此时只剩本标记能保证
+// 一次聚合回复的意图提取最多发出 1 次 HTTP 尝试，而不是「1 次调用 × 最多 1 次重试 = 2 次尝试」。
+// ctx 是本次模型请求的上下文；返回值是带禁止重试标记的派生上下文。
+func withAINoRetry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, aiNoRetryKey{}, true)
+}
+
+// aiNoRetryFromContext 判断本次请求是否被禁止传输层重试；ctx 是模型请求的上下文。
+func aiNoRetryFromContext(ctx context.Context) bool {
+	// noRetry 是 context 中可能存在的禁止重试标记；缺失时按允许重试处理，保持既有行为不变。
+	noRetry, _ := ctx.Value(aiNoRetryKey{}).(bool)
+	return noRetry
+}
+
 // RoundTrip 仅重试可安全重放的请求体，并保留原始响应供 SDK 正常解析。
 // 每一次实际发出的请求（含重试）都先经过 context 中的预算钩子预留，重试无法绕过预算硬上限。
 func (t *aiRetryTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	// 意图提取等带硬上限的调用禁止重试：一次调用必须严格对应一次 HTTP 尝试，
+	// 否则调用侧的次数上限会被传输层的透明重试悄悄放大。
+	if aiNoRetryFromContext(request.Context()) {
+		return wrapAIBudgetAttempt(request.Context(), t.base, request)
+	}
 	// response、requestErr 保存首次传输得到的响应或网络错误。
 	response, requestErr := wrapAIBudgetAttempt(request.Context(), t.base, request)
 	// contextErr 表示首次传输期间用户是否已取消或触发总请求 deadline。

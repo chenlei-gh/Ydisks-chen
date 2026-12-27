@@ -49,17 +49,27 @@ type AIReplierImpl struct {
 	cookieID string
 	store    *db.Store
 	logger   *slog.Logger
+	// floors 是冻结成本底价的只读端口；nil 表示未装配底价能力，议价下界只由账号折扣上限决定。
+	floors FloorReader
 }
 
-// NewAIReplier 构造。
-func NewAIReplier(cookieID string, store *db.Store, logger *slog.Logger) *AIReplierImpl {
+// NewAIReplier 构造。floors 是可选的冻结底价端口：未注入时议价下界只由账号折扣上限决定，
+// 与接入底价能力之前的行为完全一致；注入后由 costFloorCents 按上架商品读取底价。
+// 变参形式保证全部既有调用点零改动，底价能力只由组合根在构造期决定，不提供运行期 setter。
+func NewAIReplier(cookieID string, store *db.Store, logger *slog.Logger, floors ...FloorReader) *AIReplierImpl {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	// floorPort 是实际生效的底价端口；未传或传入 nil 接口时保持未装配状态。
+	var floorPort FloorReader
+	if len(floors) > 0 {
+		floorPort = floors[0]
 	}
 	return &AIReplierImpl{
 		cookieID: cookieID,
 		store:    store,
 		logger:   logger.With("account", cookieID, "subsys", "ai"),
+		floors:   floorPort,
 	}
 }
 
@@ -124,6 +134,31 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 	}
 	// withinBargainLimit 用于本次流程后续判断的withinBargain上限
 	withinBargainLimit := !isBargain || bargainCount <= cfg.MaxBargainRounds
+	// strategyEnabled 表示本轮是否走三段式议价；只在确实进入议价轮时读取开关，
+	// 非议价消息保持零额外读取，开关关闭时下方既有话术与价格安全路径逐字节不变。
+	strategyEnabled := false
+	if isBargain {
+		strategyEnabled = a.bargainStrategyEnabled(ctx)
+	}
+	if strategyEnabled {
+		// intent 是本次聚合的买家意图、明确出价与承诺强度；任何失败都已确定性回退到正则判定，不会阻断成交。
+		// 挂上聚合计数器后，同一聚合回复内任何路径再次调用意图提取都会被硬上限强制拦截。
+		intent := a.extractBuyerIntent(withIntentBudget(ctx), m, aiCfg, cfg, 0)
+		// discountMinimum 是仅按账号折扣上限算出的原始最低价；超过砍价轮次时等于商品标价。
+		discountMinimum := minimumAllowedPrice(itemPrice, cfg.MaxDiscountPercent, cfg.MaxDiscountAmount, withinBargainLimit)
+		// floorCents 是该上架商品关联采购单冻结的成本底价（整数分）；0 表示底价不生效。
+		floorCents := int64(0)
+		if itemPrice > 0 {
+			floorCents, _ = a.costFloorCents(ctx, m.ItemID)
+		}
+		// outcome 是规划器对动作、可见价格与可执行报价的确定性裁决；授权价与底价都不进入任何提示词区域。
+		outcome := planBargainReply(intent, itemPrice, discountMinimum, floorCents, bargainCount, cfg)
+		// persistErr 保存写入本轮对话历史失败的原因；失败必须上抛，由上层降级到默认回复而不是静默丢弃。
+		if persistErr := a.persistAIExchange(ctx, m, outcome.Text, outcome.Quote != nil, bargainCount, true); persistErr != nil {
+			return nil, persistErr
+		}
+		return &ReplyResult{Text: outcome.Text, AutoPriceQuote: outcome.Quote}, nil
+	}
 	// systemPrompt 用于本次流程后续判断的系统Prompt
 	systemPrompt := buildSystemPrompt(
 		cfg.CustomPrompts, itemTitle, itemPrice, itemDesc, itemSettings.Context,
@@ -135,7 +170,8 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 	}
 
 	// resp 保存模型响应；err 保存模型调用或用量记录流程的错误；cfg 同时提供预算配置。
-	resp, err := a.requestAICompletion(ctx, m, aiCfg, history, systemPrompt, cfg.MaxCompletionTokens, cfg)
+	// taskType 传空串表示沿用现有的 text/vision 自动判定（附图即 vision），与接入意图提取之前完全一致。
+	resp, err := a.requestAICompletion(ctx, m, aiCfg, history, systemPrompt, cfg.MaxCompletionTokens, cfg, "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -153,14 +189,19 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 	if isBargain {
 		// discountMinimum 是仅按账号折扣上限算出的原始最低价；超过砍价轮次时等于商品标价。
 		discountMinimum := minimumAllowedPrice(itemPrice, cfg.MaxDiscountPercent, cfg.MaxDiscountAmount, withinBargainLimit)
-		// floorPrice 是该上架商品关联采购单冻结的成本底价（元）；没有关联采购单时为 0，底价不生效。
-		floorPrice := 0.0
+		// floorCents 是该上架商品关联采购单冻结的成本底价（整数分）；floorFound 为假时底价不生效。
 		// 商品标价读取失败时保持底价不生效，避免为标价未知的商品开启原本关闭的报价扫描。
+		// floorCents、floorFound 保存底价端口的读取结果。
+		floorCents, floorFound := int64(0), false
 		if itemPrice > 0 {
-			floorPrice = a.costFloorPrice(ctx, m.ItemID)
+			floorCents, floorFound = a.costFloorCents(ctx, m.ItemID)
 		}
 		// minimumPrice 是本轮议价的最终下界，取折扣最低价与成本底价中较大者，保证报价不跌破成本。
-		minimumPrice := math.Max(discountMinimum, floorPrice)
+		// 底价以整数分保存，仅在参与下界比较时换算为元，避免底价在提示词或日志中出现。
+		minimumPrice := discountMinimum
+		if floorFound {
+			minimumPrice = math.Max(discountMinimum, float64(floorCents)/100)
+		}
 		// markerUnsafe 表示结构化报价突破最低价或高于商品标价，必须和正文越界同样拦截。
 		markerUnsafe := markerOK && (markerPrice+0.0001 < minimumPrice || markerPrice > itemPrice+0.0001)
 		if // offered、unsafe 用于本次流程后续判断的offered、unsafe
@@ -181,25 +222,57 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 			quote = &AIPriceQuoteProposal{PriceCents: priceToCents(markerPrice)}
 		}
 	}
-	if m.ChatID != "" && m.ItemID != "" {
-		// intent 用于本次流程后续判断的intent
-		intent := "chat"
-		if isBargain {
-			intent = "bargain"
-		}
-		if // err 用于本次流程后续判断的err
-		err := a.store.AIReply.AddConversationExchange(ctx, a.cookieID, m.ChatID, m.SenderUserID, m.ItemID,
-			db.AIConversationMessage{Role: "user", Content: m.Text, Intent: intent, BargainCount: bargainCount},
-			db.AIConversationMessage{Role: "assistant", Content: reply, Intent: "reply", BargainCount: bargainCount},
-		); err != nil {
-			return nil, fmt.Errorf("保存 AI 对话失败: %w", err)
-		}
+	// persistErr 保存写入本轮对话历史失败的原因；失败必须上抛，由上层降级到默认回复而不是静默丢弃。
+	if persistErr := a.persistAIExchange(ctx, m, reply, quote != nil, bargainCount, isBargain); persistErr != nil {
+		return nil, persistErr
 	}
 	return &ReplyResult{Text: reply, AutoPriceQuote: quote}, nil
 }
 
+// persistAIExchange 把本轮买家消息与实际对外回复写入对话历史；缺少会话或商品标识时不落库。
+//
+// ctx 是本次回复的取消边界；m 是聚合后的买家消息；reply 是模型或规划器产出的待发送可见文字；
+// quoteAuthorized 表示本轮是否携带已授权可执行报价，它必须与 reply.go 发送前承诺安全阀的判定参数逐字一致；
+// bargainCount 是计入本轮后的议价轮次；isBargain 表示本轮是否属于成交价议价。
+//
+// 落库文本必须与实际发送文本一致。reply.go 会在交给聊天应用前再跑一次承诺安全阀：若此处落库原文，
+// 模型会在后续轮次读到自己从未发出的承诺，并据此认为已经让过价而继续让价。
+// 安全阀是纯函数且对自身输出幂等（安全话术不命中任何规则，由 TestPromiseSafeRepliesDoNotMatchAnyRule 守护），
+// 因此这里按同一参数预先改写后，reply.go 的二次扫描必然得到相同文本，发送与落库不会分叉。
+func (a *AIReplierImpl) persistAIExchange(ctx context.Context, m ChatMessage, reply string, quoteAuthorized bool, bargainCount int, isBargain bool) error {
+	if m.ChatID == "" || m.ItemID == "" {
+		return nil
+	}
+	// intent 是本轮买家消息记入历史的意图类别，仅区分成交价议价与普通咨询。
+	intent := "chat"
+	if isBargain {
+		intent = "bargain"
+	}
+	// persisted 是承诺安全阀改写后的最终可见文字；未命中任何承诺时等于 reply 原文。
+	// guardHits 是本次命中的承诺类别，仅用于判定是否发生改写，不写入历史也不进入任何对外报文。
+	persisted, guardHits := applyPromiseGuard(reply, quoteAuthorized)
+	if len(guardHits) > 0 {
+		a.logger.Warn("AI 回复命中承诺安全阀，历史按改写后文本落库", "chat_id", m.ChatID, "item_id", m.ItemID, "categories", guardHits)
+	}
+	// err 保存写入对话历史失败的原因；失败必须上抛，由上层降级到默认回复而不是静默丢弃本轮历史。
+	if err := a.store.AIReply.AddConversationExchange(ctx, a.cookieID, m.ChatID, m.SenderUserID, m.ItemID,
+		db.AIConversationMessage{Role: "user", Content: m.Text, Intent: intent, BargainCount: bargainCount},
+		db.AIConversationMessage{Role: "assistant", Content: persisted, Intent: "reply", BargainCount: bargainCount},
+	); err != nil {
+		return fmt.Errorf("保存 AI 对话失败: %w", err)
+	}
+	return nil
+}
+
 // requestAICompletion 构造多模态消息、调用模型并记录本次请求的 Token 用量。
-func (a *AIReplierImpl) requestAICompletion(ctx context.Context, m ChatMessage, aiCfg *globalAIConfig, history []db.AIConversationMessage, systemPrompt string, maxCompletionTokens int, budgetConfig *db.AIReplySettings) (*openai.ChatCompletionResponse, error) {
+//
+// taskType 是记入用量账本的任务类型：传空串时沿用现有的 text/vision 自动判定（实际附图即 vision），
+// 传 aiTaskTypeIntent 时记为意图提取；不得传入任何其它取值，否则会写入账本白名单之外的任务类型。
+// noRetry 为 true 时禁止传输层对瞬时失败重试，用于意图提取这类带调用次数硬上限的调用：
+// 一次调用必须严格对应一次 HTTP 尝试，否则调用侧的上限会被透明重试放大。
+// 其余参数依次为：ctx 是取消边界，m 是本轮买家消息，aiCfg 是模型连接配置，history 是历史对话，
+// systemPrompt 是系统提示词，maxCompletionTokens 是补全上限（0 表示不限制），budgetConfig 提供预算上限配置。
+func (a *AIReplierImpl) requestAICompletion(ctx context.Context, m ChatMessage, aiCfg *globalAIConfig, history []db.AIConversationMessage, systemPrompt string, maxCompletionTokens int, budgetConfig *db.AIReplySettings, taskType string, noRetry bool) (*openai.ChatCompletionResponse, error) {
 	// clientCfg 保存当前账号模型服务的连接配置。
 	clientCfg := openai.DefaultConfig(aiCfg.APIKey)
 	if aiCfg.BaseURL != "" {
@@ -227,6 +300,10 @@ func (a *AIReplierImpl) requestAICompletion(ctx context.Context, m ChatMessage, 
 	// aiCtx 和 cancel 为图片下载及模型请求共享的总超时控制。
 	aiCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// noRetry 为真时在预算钩子之前打上禁止重试标记：它与预算无关，必须在客户端发出任何请求前生效。
+	if noRetry {
+		aiCtx = withAINoRetry(aiCtx)
+	}
 	// budgetHook 按账号预算配置构造；账号未配置任何预算时为 nil，请求路径保持旧行为。
 	budgetHook := newAIBudgetHook(a.store, a.logger, a.cookieID, budgetConfig, m)
 	if budgetHook != nil {
@@ -255,15 +332,19 @@ func (a *AIReplierImpl) requestAICompletion(ctx context.Context, m ChatMessage, 
 		a.logger.Warn("AI 调用预算已耗尽，跳过模型请求", "model", requestModel)
 		return nil, nil
 	}
-	// taskType 区分普通文本请求与实际附带买家图片的视觉请求。
-	taskType := "text"
-	if imageAttached {
-		taskType = "vision"
+	// recordedTaskType 是本次调用实际记入用量账本的任务类型。
+	// 调用方显式指定（如意图提取）时以调用方为准；未指定时区分普通文本请求与实际附带买家图片的视觉请求。
+	recordedTaskType := taskType
+	if recordedTaskType == "" {
+		recordedTaskType = "text"
+		if imageAttached {
+			recordedTaskType = "vision"
+		}
 	}
 	// usageRecord 保存本次模型调用的非内容用量元数据。
 	usageRecord := db.AIUsageRecord{
 		CookieID: a.cookieID, Provider: aiProviderName(aiCfg.BaseURL), Model: requestModel,
-		TaskType: taskType, DurationMS: time.Since(requestStartedAt).Milliseconds(),
+		TaskType: recordedTaskType, DurationMS: time.Since(requestStartedAt).Milliseconds(),
 	}
 	if err != nil {
 		usageRecord.Status = "failed"
@@ -377,28 +458,6 @@ func (a *AIReplierImpl) itemInfo(ctx context.Context, itemID string) (title stri
 		desc = "暂无商品描述"
 	}
 	return
-}
-
-// costFloorPrice 读取当前上架商品关联采购单冻结的成本底价，并换算为元金额。
-// 底价只在存在关联采购单且取值大于零时生效；查不到、读取失败或底价为零时返回 0，
-// 调用方据此保持接入前的折扣边界行为不变。该读取只访问本地采购台账，不发起任何平台请求。
-func (a *AIReplierImpl) costFloorPrice(ctx context.Context, itemID string) float64 {
-	if a.store == nil || a.store.ResalePurchases == nil || a.cookieID == "" || itemID == "" {
-		return 0
-	}
-	// floorCents、err 保存按上架账号与商品标识反查到的冻结底价（单位为分）与读取错误。
-	floorCents, err := a.store.ResalePurchases.FloorByListedItem(ctx, a.cookieID, itemID)
-	if err != nil {
-		// 没有关联采购单是存量商品的常态，不记录告警；其他读取失败需要留痕以便排查。
-		if !errors.Is(err, db.ErrNotFound) {
-			a.logger.Warn("读取转卖成本底价失败，本次议价不收紧下界", "item", itemID, "reason", err)
-		}
-		return 0
-	}
-	if floorCents <= 0 {
-		return 0
-	}
-	return float64(floorCents) / 100
 }
 
 // buildSystemPrompt 构造 system 提示词，并把商品专属资料限制在不可覆盖系统规则的数据区。

@@ -11,14 +11,17 @@ import (
 )
 
 // itemAISettingsUpdateRequest 是保存商品级 AI 配置的 HTTP 请求 DTO。
+// 它只覆盖人工区：系统区与接管标记由上架同步独占写入，因此本 DTO 刻意不包含这三个字段，
+// 让前端无法通过 PUT 写入系统区，从而在传输层守住「人工永不覆盖系统区、系统永不写人工区」的双向隔离。
 type itemAISettingsUpdateRequest struct {
 	// AIOverride 是 inherit、enabled 或 disabled 三态值。
 	AIOverride string `json:"ai_override"`
-	// ItemContext 是商品专属客服资料。
+	// ItemContext 是商品专属客服资料（人工区），上限由应用层按 Unicode 字符数校验。
 	ItemContext string `json:"item_context"`
 }
 
 // itemAISettingsResponse 是商品级 AI 配置接口的具名响应 DTO。
+// 系统区三字段恒定出现（无独立记录时为空串、假与 0），因此它们在 OpenAPI 中是 required，前端无需做缺失兜底。
 type itemAISettingsResponse struct {
 	// CookieID 是商品所属账号标识。
 	CookieID string `json:"cookie_id"`
@@ -26,8 +29,15 @@ type itemAISettingsResponse struct {
 	ItemID string `json:"item_id"`
 	// AIOverride 是 inherit、enabled 或 disabled。
 	AIOverride string `json:"ai_override"`
-	// ItemContext 是商品专属客服资料。
+	// ItemContext 是商品专属客服资料（人工区），可由本接口的 PUT 写入。
 	ItemContext string `json:"item_context"`
+	// SyncedContext 是系统区：上架成功后由同步流程写入的公开商品事实；只读，本接口任何写入路径都不得改它。
+	// 它会被注入 AI 提示词，因此只允许包含可对买家披露的事实，绝不包含成本、底价或毛利数值。
+	SyncedContext string `json:"synced_context"`
+	// ContextManualLocked 表示人工区是否已被人工接管；该值只升不降，仅表达「人工区归人工」。
+	ContextManualLocked bool `json:"context_manual_locked"`
+	// SyncedAtUnix 是系统区最近一次同步时间（Unix 秒）；0 表示从未同步，不等于 1970 年。
+	SyncedAtUnix int64 `json:"synced_at_unix"`
 }
 
 // getItemAISettings 返回单件商品的完整 AI 配置；无独立记录时返回继承账号配置。
@@ -96,6 +106,15 @@ func (s *Server) writeItemAISettingsError(w http.ResponseWriter, err error) {
 }
 
 // itemAISettingsHTTPResponse 将应用模型转换为具名成功响应 DTO。
+// 系统区三字段原样透传：响应只读展示，不在此处做任何裁剪或改写，避免传输层成为两区隔离的第三个写入方。
 func itemAISettingsHTTPResponse(settings itemapp.ItemAISettings) itemAISettingsResponse {
-	return itemAISettingsResponse{CookieID: settings.CookieID, ItemID: settings.ItemID, AIOverride: settings.Override, ItemContext: settings.Context}
+	return itemAISettingsResponse{
+		CookieID:            settings.CookieID,
+		ItemID:              settings.ItemID,
+		AIOverride:          settings.Override,
+		ItemContext:         settings.Context,
+		SyncedContext:       settings.SyncedContext,
+		ContextManualLocked: settings.ContextManualLocked,
+		SyncedAtUnix:        settings.SyncedAtUnix,
+	}
 }

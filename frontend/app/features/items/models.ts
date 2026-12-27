@@ -124,8 +124,14 @@ export type ItemAIOverride = 'inherit' | 'enabled' | 'disabled';
 export interface ItemAISettings {
   /** 商品级 AI 启停覆盖策略。 */
   ai_override: ItemAIOverride;
-  /** 提供给 AI 客服的商品专属资料。 */
+  /** 人工区：使用者在商品页维护的商品专属客服资料，仅本字段可被本 feature 的保存接口写入。 */
   item_context: string;
+  /** 系统区：上架成功后由同步流程写入的公开商品事实；只读，本 feature 不得提供任何编辑控件。 */
+  synced_context: string;
+  /** 人工区是否已被人工接管；只升不降，仅用于界面标记，不参与任何写入请求。 */
+  context_manual_locked: boolean;
+  /** 系统区最近一次同步时间，单位为 Unix 秒；0 表示从未同步，不得渲染成 1970 年。 */
+  synced_at_unix: number;
 }
 
 /** 由当前 feature adapter 归一后的 AutomationTriggerType UI 模型；不直接暴露 HTTP DTO。 */

@@ -15,6 +15,11 @@ type itemAISettingsRepositoryFake struct {
 	saved    ItemAISettings
 	deleted  bool
 	err      error
+	// syncedFacts 记录最近一次系统区写入的参数三元组（账号、商品、系统区正文）与同步时间，
+	// 供「人工保存绝不写系统区」与「系统同步绝不碰人工区」两类断言复查。
+	syncedFacts     [3]string
+	syncedAtUnix    int64
+	syncedFactsCall int
 }
 
 // AccountOwned 返回预设账号归属结果。
@@ -41,6 +46,15 @@ func (repository *itemAISettingsRepositoryFake) Upsert(_ context.Context, settin
 // Delete 记录默认配置删除动作。
 func (repository *itemAISettingsRepositoryFake) Delete(context.Context, string, string) error {
 	repository.deleted = true
+	return repository.err
+}
+
+// UpsertSyncedFacts 记录系统区写入参数并返回预设仓储错误。
+// 参数依次为上下文、账号标识、商品标识、系统区正文与同步时间（Unix 秒）；本替身只做记录，不校验内容。
+func (repository *itemAISettingsRepositoryFake) UpsertSyncedFacts(_ context.Context, cookieID, itemID, syncedContext string, syncedAtUnix int64) error {
+	repository.syncedFacts = [3]string{cookieID, itemID, syncedContext}
+	repository.syncedAtUnix = syncedAtUnix
+	repository.syncedFactsCall++
 	return repository.err
 }
 

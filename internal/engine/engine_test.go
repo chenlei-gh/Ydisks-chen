@@ -202,7 +202,8 @@ func TestDedup_SkipsDuplicateWithinExpiry(t *testing.T) {
 	}
 }
 
-// TestDebounce_CoalescesRapidMessages 连续消息只投递最后一条。
+// TestDebounce_CoalescesRapidMessages 聚合窗口内连发的多条消息按到达顺序合并为一次投递，零丢弃。
+// 断言随 2026-12-27 防抖聚合改造由「只投递最后一条」改为「按到达顺序累积投递全部消息」。
 func TestDebounce_CoalescesRapidMessages(t *testing.T) {
 	// acc、h、cleanup 用于本次流程后续判断的acc、h、cleanup
 	acc, h, _, cleanup := newAccountForTest(t)
@@ -228,16 +229,22 @@ func TestDebounce_CoalescesRapidMessages(t *testing.T) {
 	acc.scheduleDebouncedReply(chat2)
 	acc.scheduleDebouncedReply(chat3)
 
-	// 等待防抖延迟 + 余量。
-	time.Sleep(MessageDebounceDelay + 200*time.Millisecond)
+	// 等待聚合窗口 + 余量，确保窗口到期后已统一投递一次。
+	time.Sleep(MessageAggregateWindow + 300*time.Millisecond)
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.chats) != 1 {
-		t.Fatalf("防抖应只投递最后一条，got %d", len(h.chats))
+		t.Fatalf("聚合窗口应合并为一次投递，got %d", len(h.chats))
 	}
-	if h.chats[0].Text != "第三条" {
-		t.Errorf("应投递最后一条，got %q", h.chats[0].Text)
+	// want 是按到达顺序连接后的期望聚合文本。
+	want := "第一条\n第二条\n第三条"
+	if h.chats[0].Text != want {
+		t.Errorf("应按到达顺序累积投递全部消息，got %q want %q", h.chats[0].Text, want)
+	}
+	// parts 保留窗口内每条原始消息明细，长度必须等于窗口内消息条数。
+	if len(h.chats[0].Parts) != 3 {
+		t.Errorf("Parts 应保留 3 条原始消息明细，got %d", len(h.chats[0].Parts))
 	}
 }
 

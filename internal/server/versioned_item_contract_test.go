@@ -59,7 +59,8 @@ func TestVersionedItemRoutesPreserveLegacyContracts(t *testing.T) {
 	decodeErr := json.Unmarshal(aiGetRecorder.Body.Bytes(), &aiDefault); decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
-	if aiDefault.AIOverride != "inherit" || aiDefault.ItemContext != "" {
+	if aiDefault.AIOverride != "inherit" || aiDefault.ItemContext != "" ||
+		aiDefault.SyncedContext != "" || aiDefault.ContextManualLocked || aiDefault.SyncedAtUnix != 0 {
 		t.Fatalf("默认商品 AI 配置异常: %+v", aiDefault)
 	}
 
@@ -78,6 +79,10 @@ func TestVersionedItemRoutesPreserveLegacyContracts(t *testing.T) {
 	}
 	if aiSaved.AIOverride != "enabled" || aiSaved.ItemContext != "24 小时内发货" {
 		t.Fatalf("保存商品 AI 配置异常: %+v", aiSaved)
+	}
+	// 人工保存非空资料必须置位接管标记；系统区未同步因此保持零值。
+	if !aiSaved.ContextManualLocked || aiSaved.SyncedContext != "" || aiSaved.SyncedAtUnix != 0 {
+		t.Fatalf("保存后系统区与接管标记异常: %+v", aiSaved)
 	}
 
 	// aiGetSavedReq 是再次读取已保存商品 AI 配置的请求。

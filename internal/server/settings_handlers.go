@@ -36,6 +36,9 @@ type aiReplySettingsUpdateRequest struct {
 	AIEnabled bool `json:"ai_enabled"`
 	// AutoAdjustPriceEnabled 是把 AI 有效报价自动应用到待付款订单的显式开关。
 	AutoAdjustPriceEnabled bool `json:"auto_adjust_price_enabled"`
+	// ReversePriceEnabled 是「先拍后砍」反向自动改订单价的独立开关；nil 表示沿用旧值，缺省不得静默关闭已开启的能力。
+	// 它不参与 AI 议价与固定规则改价的互斥判定，也不要求 ai_enabled 为真，但必须与 auto_adjust_price_enabled 同时为真才生效。
+	ReversePriceEnabled *bool `json:"reverse_price_enabled"`
 	// MaxDiscountPercent 是允许自动接受的最大折扣百分比。
 	MaxDiscountPercent int `json:"max_discount_percent"`
 	// MaxDiscountAmount 是允许自动让价的最大金额。
@@ -361,6 +364,8 @@ func (s *Server) listAIReply(w http.ResponseWriter, r *http.Request) {
 			MaxCompletionTokens: row.MaxCompletionTokens, CustomPrompts: row.CustomPrompts, AIMode: row.AIMode,
 			MaxCallsPerChat: row.MaxCallsPerChat, MaxCallsPerMessage: row.MaxCallsPerMessage,
 			MaxDurationMSPerChat: row.MaxDurationMSPerChat, MaxDurationMSPerMessage: row.MaxDurationMSPerMessage,
+			// 反向改价开关由响应体恒输出：契约把它列为必填，列表接口不得因未保存而省略。
+			ReversePriceEnabled: row.ReversePriceEnabled,
 			// 账号标识和五项配置字段保持旧 JSON 名称。
 			// 布尔值继续由数据库整数转换得到。
 			// 自定义提示词不做额外格式化。
@@ -386,7 +391,9 @@ func (s *Server) getAIReply(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, settingsapp.ErrConfigNotFound) {
 			// 未保存配置使用与旧接口一致的默认值。
 			writeJSON(w, http.StatusOK, aiReplySettingsResponse{AIEnabled: false, AutoAdjustPriceEnabled: false, MaxDiscountPercent: 10, MaxDiscountAmount: 100, MaxBargainRounds: 3, MaxCompletionTokens: 0, CustomPrompts: "", AIMode: "bargain_only",
-				MaxCallsPerChat: 0, MaxCallsPerMessage: 0, MaxDurationMSPerChat: 0, MaxDurationMSPerMessage: 0})
+				MaxCallsPerChat: 0, MaxCallsPerMessage: 0, MaxDurationMSPerChat: 0, MaxDurationMSPerMessage: 0,
+				// 从未保存过配置的账号按关闭处理：反向改价会修改真实订单价格，绝不能因默认值缺失而意外开启。
+				ReversePriceEnabled: false})
 			return
 		}
 		if writeSettingsAccountError(w, err) {
@@ -405,7 +412,9 @@ func (s *Server) getAIReply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, aiReplySettingsResponse{CookieID: cfg.CookieID, AIEnabled: cfg.AIEnabled, AutoAdjustPriceEnabled: cfg.AutoAdjustPriceEnabled, MaxDiscountPercent: cfg.MaxDiscountPercent, MaxDiscountAmount: cfg.MaxDiscountAmount, MaxBargainRounds: cfg.MaxBargainRounds, MaxCompletionTokens: cfg.MaxCompletionTokens,
 		CustomPrompts: cfg.CustomPrompts, AIMode: cfg.AIMode,
 		MaxCallsPerChat: cfg.MaxCallsPerChat, MaxCallsPerMessage: cfg.MaxCallsPerMessage,
-		MaxDurationMSPerChat: cfg.MaxDurationMSPerChat, MaxDurationMSPerMessage: cfg.MaxDurationMSPerMessage})
+		MaxDurationMSPerChat: cfg.MaxDurationMSPerChat, MaxDurationMSPerMessage: cfg.MaxDurationMSPerMessage,
+		// 反向改价开关由响应体恒输出，客户端据此回填开关控件的初始状态。
+		ReversePriceEnabled: cfg.ReversePriceEnabled})
 }
 
 // setAIReply 封装setAI回复业务协调。
@@ -441,6 +450,15 @@ func (s *Server) setAIReply(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MaxCompletionTokens != nil {
 		maxCompletionTokens = *req.MaxCompletionTokens
+	}
+	// reversePriceEnabled 默认沿用已有配置：旧客户端未提交该字段时必须保留商家已开启的反向改价，
+	// 新账号首次保存（或从未保存过配置）时按关闭处理；显式提交 false 才是真正的关闭。
+	reversePriceEnabled := existingSettings.ReversePriceEnabled
+	if errors.Is(ownershipErr, settingsapp.ErrConfigNotFound) {
+		reversePriceEnabled = false
+	}
+	if req.ReversePriceEnabled != nil {
+		reversePriceEnabled = *req.ReversePriceEnabled
 	}
 	// 四项预算默认沿用已有配置；旧客户端未提交新字段时保留原值，新账号首次保存时默认不限制。
 	maxCallsPerChat, maxCallsPerMessage := existingSettings.MaxCallsPerChat, existingSettings.MaxCallsPerMessage
@@ -495,6 +513,8 @@ func (s *Server) setAIReply(w http.ResponseWriter, r *http.Request) {
 		MaxCompletionTokens: maxCompletionTokens, CustomPrompts: req.CustomPrompts, AIMode: req.AIMode,
 		MaxCallsPerChat: maxCallsPerChat, MaxCallsPerMessage: maxCallsPerMessage,
 		MaxDurationMSPerChat: maxDurationPerChat, MaxDurationMSPerMessage: maxDurationPerMessage,
+		// 反向改价作为独立能力写入：上方自动改价与 AI 议价的校验不涉及它，它也不参与互斥冲突判定。
+		ReversePriceEnabled: reversePriceEnabled,
 	})
 	if err != nil {
 		if errors.Is(err, settingsapp.ErrPricingModeConflict) {

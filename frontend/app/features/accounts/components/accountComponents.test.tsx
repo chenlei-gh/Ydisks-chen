@@ -26,6 +26,7 @@ const accountFixture = {
 const aiSettingsFixture: AIReplySettings = {
   ai_enabled: false,
   auto_adjust_price_enabled: false,
+  reverse_price_enabled: false,
   max_discount_percent: 10,
   max_discount_amount: 100,
   max_bargain_rounds: 3,
@@ -101,6 +102,27 @@ describe('账号 feature 展示组件', /* 当前回调覆盖账号页面子模�
     view.rerender(<AccountAISettingsModal account={accountFixture} settings={enabledSettings} saving={false} onChange={onChange} onClose={noopAccountAction} onSave={onSave} />);
     fireEvent.click(screen.getByLabelText('切换 AI 自动改价'));
     expect(onChange).toHaveBeenNthCalledWith(3, { ...enabledSettings, auto_adjust_price_enabled: true });
+  });
+
+  test('反向改价开关默认关闭、不绑定 AI 议价并展示风险提示', /* 当前回调验证高危反向改价开关的默认状态与独立性。 */ () => {
+    // onChange 是反向改价开关测试的草稿更新替身。
+    const onChange = vi.fn();
+    // view 允许在草稿变化后重新渲染同一受控弹窗。
+    const view = render(<AccountAISettingsModal account={accountFixture} settings={aiSettingsFixture} saving={false} onChange={onChange} onClose={noopAccountAction} onSave={noopAccountAction} />);
+    expect(screen.getByText('先拍后砍：反向自动改订单价')).toBeTruthy();
+    expect(screen.getByText(/尚未在真实未付款订单上实测/)).toBeTruthy();
+    // AI 议价关闭时反向改价仍可切换，且不会被禁用。
+    fireEvent.click(screen.getByLabelText('切换先拍后砍反向自动改价'));
+    expect(onChange).toHaveBeenLastCalledWith({ ...aiSettingsFixture, reverse_price_enabled: true });
+    // reverseSettings 是反向改价已开启的受控草稿，用于验证开关可再次关闭。
+    const reverseSettings = { ...aiSettingsFixture, reverse_price_enabled: true };
+    view.rerender(<AccountAISettingsModal account={accountFixture} settings={reverseSettings} saving={false} onChange={onChange} onClose={noopAccountAction} onSave={noopAccountAction} />);
+    fireEvent.click(screen.getByLabelText('切换先拍后砍反向自动改价'));
+    expect(onChange).toHaveBeenLastCalledWith({ ...reverseSettings, reverse_price_enabled: false });
+    // 关闭 AI 自动回复不得连带关闭反向改价，反向改价刻意不绑定 ai_enabled。
+    view.rerender(<AccountAISettingsModal account={accountFixture} settings={{ ...reverseSettings, ai_enabled: true }} saving={false} onChange={onChange} onClose={noopAccountAction} onSave={noopAccountAction} />);
+    fireEvent.click(screen.getByLabelText('切换 AI 自动回复'));
+    expect(onChange).toHaveBeenLastCalledWith({ ...reverseSettings, ai_enabled: false, auto_adjust_price_enabled: false });
   });
 
   test('AI 工作模式切换更新草稿，并按模式显示说明与提示词标签', /* 当前回调验证仅砍价与全场景客服两种模式的文案与草稿补丁。 */ () => {

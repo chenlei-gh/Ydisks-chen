@@ -822,13 +822,25 @@ test('updateAccountAISettings 提交 AI 工作模式并在缺省时回退为仅�
 
   expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/v1/settings/ai-reply/acc1', expect.objectContaining({ method: 'PUT' }));
   expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
-    ai_enabled: true, auto_adjust_price_enabled: false, max_discount_percent: 15, max_discount_amount: 100, max_bargain_rounds: 3, max_completion_tokens: 0,
+    ai_enabled: true, auto_adjust_price_enabled: false, reverse_price_enabled: false, max_discount_percent: 15, max_discount_amount: 100, max_bargain_rounds: 3, max_completion_tokens: 0,
     max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '', ai_mode: 'full_service',
   });
   expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
-    ai_enabled: false, auto_adjust_price_enabled: false, max_discount_percent: 10, max_discount_amount: 100, max_bargain_rounds: 3, max_completion_tokens: 0,
+    ai_enabled: false, auto_adjust_price_enabled: false, reverse_price_enabled: false, max_discount_percent: 10, max_discount_amount: 100, max_bargain_rounds: 3, max_completion_tokens: 0,
     max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '', ai_mode: 'bargain_only',
   });
+});
+
+test('updateAccountAISettings 总是显式提交反向改价开关当前值', /* 当前回调验证前端不依赖后端的“省略保留旧值”语义。 */ async () => {
+  // fetchMock 是反向改价开关提交场景的网络替身；每次调用返回新的响应对象。
+  const fetchMock = vi.fn().mockImplementation(/* 当前回调为每次请求生成独立的成功响应。 */ () => Promise.resolve(jsonResponse({ success: true })));
+  stubContractFetch(fetchMock);
+
+  await updateAccountAISettings('acc1', { reverse_price_enabled: true });
+
+  // submittedBody 是本次 PUT 实际提交的 JSON 正文，用于确认反向改价键始终存在。
+  const submittedBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+  expect(submittedBody.reverse_price_enabled).toBe(true);
 });
 
 test('getShippingRules exposes buyer reviewed gift rules as automation rules', async () => {

@@ -736,3 +736,93 @@ func TestAIReplyMaxCompletionTokensLegacyUpdatePreservesLimit(t *testing.T) {
 		t.Fatalf("negative limit status=%d", status)
 	}
 }
+
+// TestAIReplyReversePriceEnabledOmittedPreservesValue 验证反向改价开关的写入通道与「省略保留旧值」语义：
+// 从未保存过配置的账号默认关闭；显式开启后，旧客户端省略该字段的保存必须保留已开启状态，不得静默降级；
+// 显式 false 才是真正的关闭；该开关不要求 ai_enabled 为真，也不参与 AI 议价与固定规则改价的互斥判定。
+func TestAIReplyReversePriceEnabledOmittedPreservesValue(t *testing.T) {
+	// srv、store、cleanup 是带管理员和 acc1 账号的 HTTP 测试服务、数据库聚合与资源释放函数。
+	srv, store, cleanup := newTestServer(t)
+	defer cleanup()
+	// handler 是带成功响应契约校验的完整路由树，确保新增响应字段与契约一致。
+	handler := contractRecordingHandler(t, srv.Router())
+	// sessionCookie 是管理员登录后得到的认证会话。
+	sessionCookie := loginHelper(t, handler)
+	// base 是旧客户端仍会提交的 AI 设置字段集合，刻意不含反向改价字段；ai_enabled 为假用于证明反向改价不绑定 AI 议价。
+	const base = `"ai_enabled":false,"auto_adjust_price_enabled":false,"max_discount_percent":10,"max_discount_amount":100,"max_bargain_rounds":3,"custom_prompts":""`
+
+	// save 保存账号 AI 设置并返回 HTTP 状态码。
+	save := func(body string) int {
+		// request 是本次账号 AI 设置写入请求。
+		request := httptest.NewRequest(http.MethodPut, "/api/v1/settings/ai-reply/acc1", strings.NewReader(body))
+		request.AddCookie(sessionCookie)
+		// response 是本次写入请求的响应记录器。
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response.Code
+	}
+	// read 读取账号 AI 设置并返回解码后的具名响应 DTO。
+	read := func() aiReplySettingsResponse {
+		// request 是本次账号 AI 设置读取请求。
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/settings/ai-reply/acc1", nil)
+		request.AddCookie(sessionCookie)
+		// response 是本次读取请求的响应记录器。
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("read settings status=%d body=%s", response.Code, response.Body.String())
+		}
+		// settings 保存解码后的账号 AI 设置响应。
+		var settings aiReplySettingsResponse
+		// decodeErr 是读取响应 JSON 解码失败的原因。
+		if decodeErr := json.Unmarshal(response.Body.Bytes(), &settings); decodeErr != nil {
+			t.Fatalf("decode settings: %v", decodeErr)
+		}
+		return settings
+	}
+
+	// 未保存过配置的账号必须默认关闭：反向改价会修改真实订单价格，缺省绝不能意外开启。
+	if got := read().ReversePriceEnabled; got {
+		t.Fatalf("未配置账号的反向改价必须默认关闭，got %v", got)
+	}
+	// status 是显式开启反向改价后的 HTTP 状态码；ai_enabled 为假时也必须允许保存。
+	if status := save("{" + base + `,"reverse_price_enabled":true}`); status != http.StatusOK {
+		t.Fatalf("开启反向改价 status=%d", status)
+	}
+	// got 是显式开启反向改价后读取到的开关值；必须为真，证明保存已生效。
+	if got := read().ReversePriceEnabled; !got {
+		t.Fatalf("显式开启后应读到开启，got %v", got)
+	}
+	// status 是模拟旧客户端省略反向改价字段的 HTTP 状态码；请求体与上一次成功写入完全相同，唯一差异是不带该字段。
+	if status := save("{" + base + "}"); status != http.StatusOK {
+		t.Fatalf("旧客户端更新 status=%d", status)
+	}
+	// got 是旧客户端省略字段后读取到的反向改价开关值；必须保留已开启状态。
+	if got := read().ReversePriceEnabled; !got {
+		t.Fatalf("省略字段必须保留已开启的反向改价，got %v", got)
+	}
+	// status 是显式关闭反向改价后的 HTTP 状态码。
+	if status := save("{" + base + `,"reverse_price_enabled":false}`); status != http.StatusOK {
+		t.Fatalf("显式关闭反向改价 status=%d", status)
+	}
+	// got 是显式关闭后读取到的反向改价开关值。
+	if got := read().ReversePriceEnabled; got {
+		t.Fatalf("显式 false 必须真正关闭反向改价，got %v", got)
+	}
+	// stored 是直接从仓储读取的账号设置，用于验证最终落库值与响应一致。
+	stored, storedErr := store.AIReply.Get(context.Background(), "acc1")
+	if storedErr != nil {
+		t.Fatal(storedErr)
+	}
+	if stored.ReversePriceEnabled {
+		t.Fatalf("显式关闭后落库值必须为关闭: %+v", stored)
+	}
+	// status 是非法模式保存的 HTTP 状态码；非法输入不得改动已保存的反向改价开关。
+	if status := save("{" + base + `,"ai_mode":"always_reply"}`); status != http.StatusBadRequest {
+		t.Fatalf("非法模式 status=%d", status)
+	}
+	// got 是非法保存被拒后读取到的反向改价开关值。
+	if got := read().ReversePriceEnabled; got {
+		t.Fatalf("非法保存不得改动反向改价，got %v", got)
+	}
+}

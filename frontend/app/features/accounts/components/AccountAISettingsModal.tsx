@@ -30,6 +30,8 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
     if (!settings.ai_enabled) return;
     updateSettings({ auto_adjust_price_enabled: !settings.auto_adjust_price_enabled });
   };
+  // handleReversePriceChange 切换“先拍后砍”反向自动改订单价开关；它刻意不绑定 ai_enabled，也不随 AI 自动回复关闭而联动关闭。
+  const handleReversePriceChange = () => updateSettings({ reverse_price_enabled: !settings.reverse_price_enabled });
   // handleDiscountPercentChange 更新最大折扣比例。
   const handleDiscountPercentChange = (event: React.ChangeEvent<HTMLInputElement>) => updateSettings({ max_discount_percent: parseInt(event.target.value, 10) || 0 });
   // handleDiscountAmountChange 更新最大折扣金额。
@@ -77,6 +79,13 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
             <div className="pr-4"><div className="font-bold text-gray-900">自动执行 AI 报价改价</div><div className="text-xs text-gray-600 mt-1">AI 明确报价后，买家在 30 分钟内拍下对应商品时自动修改待付款订单价格。开启 AI 议价后，固定自动化规则改价将不能同时启用。</div></div>
             <button type="button" onClick={handleAutoAdjustChange} disabled={!settings.ai_enabled} className={`w-14 h-8 rounded-full transition-colors duration-300 relative flex-shrink-0 ${settings.auto_adjust_price_enabled ? 'bg-amber-500' : 'bg-gray-300'} ${!settings.ai_enabled ? 'opacity-50 cursor-not-allowed' : ''}`} aria-label="切换 AI 自动改价">
               <span className={`absolute left-1 top-1 w-6 h-6 bg-white rounded-full shadow-md transition-transform duration-300 ${settings.auto_adjust_price_enabled ? 'translate-x-6' : 'translate-x-0'}`} />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between p-4 bg-red-50 border border-red-200 rounded-xl">
+            <div className="pr-4"><div className="font-bold text-gray-900">先拍后砍：反向自动改订单价</div><div className="text-xs text-gray-600 mt-1">买家先拍下未付款、聊天谈妥价格后，系统会自动修改真实订单价格。默认关闭；需与上方「自动执行 AI 报价改价」同时开启才生效。</div><div className="text-xs text-red-700 mt-2">风险提示：该平台路径尚未在真实未付款订单上实测，建议先小范围验证后再全量开启。</div></div>
+            <button type="button" onClick={handleReversePriceChange} className={`w-14 h-8 rounded-full transition-colors duration-300 relative flex-shrink-0 ${settings.reverse_price_enabled ? 'bg-red-500' : 'bg-gray-300'}`} aria-label="切换先拍后砍反向自动改价">
+              <span className={`absolute left-1 top-1 w-6 h-6 bg-white rounded-full shadow-md transition-transform duration-300 ${settings.reverse_price_enabled ? 'translate-x-6' : 'translate-x-0'}`} />
             </button>
           </div>
 

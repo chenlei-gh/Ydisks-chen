@@ -43,6 +43,8 @@ func (a *Adapter) HandleChatMessage(ctx context.Context, message engine.ChatMess
 		a.logger.Debug("实时聊天消息已入库", "account", message.AccountID, "chat_id", message.ChatID,
 			"message_key", stored.MessageKey, "message_type", stored.MessageType, "inserted", inserted)
 	}
+	// 异常分诊是只读旁路：命中即通知，失败只记日志，绝不改变本函数的返回值。
+	a.triageIncomingChatMessage(ctx, message)
 	return err
 }
 

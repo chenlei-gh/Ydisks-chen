@@ -81,18 +81,35 @@ export const getItemAISettings = async (cookieId: string, itemId: string, option
       params: { path: { cookie_id: cookieId, item_id: itemId } },
       signal,
     }), options);
-    return { ai_override: response.ai_override, item_context: response.item_context };
+    return {
+      ai_override: response.ai_override,
+      item_context: response.item_context,
+      synced_context: response.synced_context,
+      context_manual_locked: response.context_manual_locked,
+      synced_at_unix: response.synced_at_unix,
+    };
 }
 
+// ItemAISettingsManualInput 是商品级 AI 配置保存接口允许写入的唯一子集：人工区三态与人工资料。
+// 系统区与接管标记不在本类型里，因此在 feature 边界就不存在把只读事实交给写入接口的路径。
+export type ItemAISettingsManualInput = Pick<ItemAISettings, 'ai_override' | 'item_context'>;
+
 // updateItemAISettings 保存单件商品的 AI 覆盖状态和专属资料。
-export const updateItemAISettings = async (cookieId: string, itemId: string, settings: ItemAISettings, options?: RequestControlOptions): Promise<ItemAISettings> => {
+export const updateItemAISettings = async (cookieId: string, itemId: string, settings: ItemAISettingsManualInput, options?: RequestControlOptions): Promise<ItemAISettings> => {
     // response 是服务端保存后返回的规范化商品级 AI 配置。
     const response = await runContractRequest(/* signal 控制商品级 AI 配置保存的取消和超时。 */ signal => contractClient.PUT('/api/v1/items/{cookie_id}/{item_id}/ai-settings', {
       params: { path: { cookie_id: cookieId, item_id: itemId } },
-      body: settings,
+      // body 显式重建而不是透传入参：即使调用方传入带额外字段的对象，系统区三字段也不会进入请求体。
+      body: { ai_override: settings.ai_override, item_context: settings.item_context },
       signal,
     }), options);
-    return { ai_override: response.ai_override, item_context: response.item_context };
+    return {
+      ai_override: response.ai_override,
+      item_context: response.item_context,
+      synced_context: response.synced_context,
+      context_manual_locked: response.context_manual_locked,
+      synced_at_unix: response.synced_at_unix,
+    };
 }
 
 // syncItemsFromAccount 从账号同步商品。

@@ -15,6 +15,9 @@ type aiReplySettingsResponse struct {
 	AIEnabled bool `json:"ai_enabled"`
 	// AutoAdjustPriceEnabled 表示有效 AI 报价是否会触发真实订单改价。
 	AutoAdjustPriceEnabled bool `json:"auto_adjust_price_enabled"`
+	// ReversePriceEnabled 表示「先拍后砍」反向自动改订单价是否启用；它必须与 AutoAdjustPriceEnabled 同时为真才生效，
+	// 且迁移默认值为关闭：未显式开启的账号不会在买家已拍下未付款时自动修改任何订单价格。
+	ReversePriceEnabled bool `json:"reverse_price_enabled"`
 	// MaxDiscountPercent 是允许的最大折扣比例。
 	MaxDiscountPercent int `json:"max_discount_percent"`
 	// MaxDiscountAmount 是允许的最大折扣金额。
@@ -55,7 +58,7 @@ type aiUsageItemResponse struct {
 	Provider string `json:"provider"`
 	// Model 是实际调用的模型名称。
 	Model string `json:"model"`
-	// TaskType 是任务类型，例如 text 或 vision。
+	// TaskType 是任务类型：text 为文本回复，vision 为图片理解，intent 为意图提取与会话异常分诊共用的模型调用。
 	TaskType string `json:"task_type"`
 	// Calls 是该分组的模型调用总次数。
 	Calls int64 `json:"calls"`

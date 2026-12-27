@@ -39,6 +39,10 @@ type AIReplySettings struct {
 	MaxDurationMSPerMessage int64  `json:"max_duration_ms_per_message"`
 	CustomPrompts           string `json:"custom_prompts"`
 	AIMode                  string `json:"ai_mode"`
+	// ReversePriceEnabled 是「先拍后砍」反向自动改订单价的独立能力开关，默认关闭。
+	// 它必须与 AutoAdjustPriceEnabled 同时为真才生效，且刻意不参与 AI 议价与固定规则改价的互斥判定：
+	// 关闭时既不接管任何事件，也不影响既有正向「拍下改价」行为。
+	ReversePriceEnabled bool `json:"reverse_price_enabled"`
 }
 
 // AIBargainQuote 保存一条已经成功发送给买家的、可用于订单改价的 AI 报价。
@@ -90,27 +94,70 @@ func (a *AIReply) PricingMode(ctx context.Context, cookieID string) (bool, bool,
 	return aiEnabled != 0, autoAdjustEnabled != 0, err
 }
 
+// ReversePricingEnabled 只读取账号的「先拍后砍」反向自动改订单价开关，不读取任何其他列。
+//
+// ctx 是调用方上下文；cookieID 是被查询的账号标识。
+// 返回值是该账号是否开启反向改价；没有账号级 AI 配置时按关闭处理并返回 nil 错误。
+//
+// 本方法刻意不与 PricingMode 合并：PricingMode 表达的是 AI 议价与固定规则改价的互斥语义，
+// 把反向开关塞进去会让既有调用方在不知情的情况下多拿到一个与互斥无关的维度。
+// 调用方必须自行同时校验反向开关与 auto_adjust_price_enabled，两者都为真才允许执行。
+func (a *AIReply) ReversePricingEnabled(ctx context.Context, cookieID string) (bool, error) {
+	// reversePriceEnabled 是数据库保存的反向改价开关整数值；0 表示关闭（也是迁移默认值）。
+	var reversePriceEnabled int
+	// err 保存开关查询错误；没有账号级 AI 配置时按关闭处理，不得当成读取失败。
+	err := a.DB.QueryRowContext(ctx, `SELECT reverse_price_enabled FROM ai_reply_settings WHERE cookie_id=?`, cookieID).Scan(&reversePriceEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return reversePriceEnabled != 0, err
+}
+
+// LatestPendingQuoteID 只读解析该会话当前可用于反向改价的最新待领取报价主键，不修改任何报价状态。
+//
+// ctx 是调用方上下文；cookieID、chatID、buyerID、itemID 是报价归属四维事实，必须与写入报价时完全一致；
+// now 是判定有效期用的当前 Unix 秒，口径与 ClaimPendingQuote 完全一致。
+// 返回值是最新有效报价主键；该会话没有有效报价时返回 0 且不报错，调用方据此判定「本次没有可消费的报价」。
+//
+// 本方法刻意不领取、不失效任何报价：反向改价在候选订单歧义或触达日上限时必须保留报价原状，
+// 交由人工处理或后续事件重新评估；只有真正决定执行时才允许走 ClaimPendingQuote 原子绑定订单。
+// 过期报价通过 expires_at>=? 过滤，因此本方法看到的有效集合与 ClaimPendingQuote 先失效再选择的集合相同。
+func (a *AIReply) LatestPendingQuoteID(ctx context.Context, cookieID, chatID, buyerID, itemID string, now int64) (int64, error) {
+	// quoteID 保存查询到的最新有效报价主键；零表示该会话当前没有可消费的报价。
+	var quoteID int64
+	// err 保存报价查询错误；查询无行不是错误，由调用方按「无报价」处理。
+	err := a.DB.QueryRowContext(ctx, `SELECT id FROM ai_bargain_quotes
+		WHERE cookie_id=? AND chat_id=? AND buyer_id=? AND item_id=? AND status='pending' AND expires_at>=?
+		ORDER BY id DESC LIMIT 1`, cookieID, chatID, buyerID, itemID, now).Scan(&quoteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return quoteID, nil
+}
+
 // Get 取某账号 AI 回复配置。
 func (a *AIReply) Get(ctx context.Context, cookieID string) (*AIReplySettings, error) {
-	// s 用于本次流程后续判断的s
+	// s 是本次读取到的账号 AI 回复配置；查询成功后才逐项还原三个开关与模型密钥。
 	var s AIReplySettings
-	// enabled 用于本次流程后续判断的启用状态
-	var enabled int
-	// autoAdjustEnabled 表示 AI 报价是否允许在订单创建后触发真实改价。
-	var autoAdjustEnabled int
-	// apiKey、customPrompts 用于本次流程后续判断的apiKey、customPrompts
+	// enabled、autoAdjustEnabled、reversePriceEnabled 分别是 ai_enabled、auto_adjust_price_enabled 与 reverse_price_enabled
+	// 三列的数据库整数值，扫描后统一归一为布尔；反向改价开关必须与 autoAdjustEnabled 同时为真才生效。
+	var enabled, autoAdjustEnabled, reversePriceEnabled int
+	// apiKey、customPrompts 保存可能为 NULL 的模型密钥密文与自定义提示词，扫描后再决定如何还原。
 	var apiKey, customPrompts sql.NullString
-	// err 用于本次流程后续判断的err
+	// err 保存配置查询与扫描错误；没有配置行时按 ErrNotFound 处理。
 	err := a.DB.QueryRowContext(ctx,
 		`SELECT cookie_id, ai_enabled, auto_adjust_price_enabled, COALESCE(model_name, ''), COALESCE(api_key, ''), COALESCE(base_url, ''),
 		        max_discount_percent, max_discount_amount, max_bargain_rounds, max_completion_tokens,
 		        max_calls_per_chat, max_calls_per_message, max_duration_ms_per_chat, max_duration_ms_per_message,
-		        custom_prompts, COALESCE(ai_mode, 'bargain_only')
+		        custom_prompts, COALESCE(ai_mode, 'bargain_only'), reverse_price_enabled
 		 FROM ai_reply_settings WHERE cookie_id=?`, cookieID).Scan(
 		&s.CookieID, &enabled, &autoAdjustEnabled, &s.ModelName, &apiKey, &s.BaseURL,
 		&s.MaxDiscountPercent, &s.MaxDiscountAmount, &s.MaxBargainRounds, &s.MaxCompletionTokens,
 		&s.MaxCallsPerChat, &s.MaxCallsPerMessage, &s.MaxDurationMSPerChat, &s.MaxDurationMSPerMessage,
-		&customPrompts, &s.AIMode)
+		&customPrompts, &s.AIMode, &reversePriceEnabled)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -119,6 +166,7 @@ func (a *AIReply) Get(ctx context.Context, cookieID string) (*AIReplySettings, e
 	}
 	s.AIEnabled = enabled != 0
 	s.AutoAdjustPriceEnabled = autoAdjustEnabled != 0
+	s.ReversePriceEnabled = reversePriceEnabled != 0
 	s.APIKey, err = a.codec.decrypt("ai-api-key", cookieID, apiKey.String)
 	if err != nil {
 		return nil, err
@@ -138,9 +186,9 @@ func (a *AIReply) Get(ctx context.Context, cookieID string) (*AIReplySettings, e
 
 // ListForUser 查询用户账号的 AI 回复配置，不读取或返回 API 密钥。
 func (a *AIReply) ListForUser(ctx context.Context, userID int64) ([]AIReplySettings, error) {
-	// rows、err 用于本次流程后续判断的rows、err
+	// rows、err 保存按用户隔离的配置查询结果与数据库错误；查询不包含 api_key、base_url、model_name 等敏感或冗余列。
 	rows, err := a.DB.QueryContext(ctx, `
-		SELECT a.cookie_id, a.ai_enabled, a.auto_adjust_price_enabled, a.max_discount_percent, a.max_discount_amount,
+		SELECT a.cookie_id, a.ai_enabled, a.auto_adjust_price_enabled, a.reverse_price_enabled, a.max_discount_percent, a.max_discount_amount,
 		       a.max_bargain_rounds, a.max_completion_tokens,
 		       a.max_calls_per_chat, a.max_calls_per_message, a.max_duration_ms_per_chat, a.max_duration_ms_per_message,
 		       COALESCE(a.custom_prompts, ''), COALESCE(a.ai_mode, 'bargain_only')
@@ -149,36 +197,40 @@ func (a *AIReply) ListForUser(ctx context.Context, userID int64) ([]AIReplySetti
 		return nil, err
 	}
 	defer rows.Close()
-	// out 用于本次流程后续判断的out
+	// out 保存该用户名下全部账号的 AI 回复配置；查询不含 api_key、base_url、model_name 等敏感或冗余列。
 	var out []AIReplySettings
 	for rows.Next() {
-		// item 用于本次流程后续判断的商品
+		// item 是当前行对应的单账号配置；本列表刻意不填充模型密钥与模型名称。
 		var item AIReplySettings
-		// enabled 用于本次流程后续判断的启用状态
-		var enabled, autoAdjustEnabled int
-		if // err 用于本次流程后续判断的err
-		err := rows.Scan(&item.CookieID, &enabled, &autoAdjustEnabled, &item.MaxDiscountPercent, &item.MaxDiscountAmount, &item.MaxBargainRounds, &item.MaxCompletionTokens,
+		// enabled、autoAdjustEnabled、reversePriceEnabled 分别是三个开关的数据库整数值，扫描后统一归一为布尔。
+		var enabled, autoAdjustEnabled, reversePriceEnabled int
+		// err 是当前配置行的扫描错误；它只在本次循环内有效，不与外层查询错误混淆。
+		if err := rows.Scan(&item.CookieID, &enabled, &autoAdjustEnabled, &reversePriceEnabled, &item.MaxDiscountPercent, &item.MaxDiscountAmount, &item.MaxBargainRounds, &item.MaxCompletionTokens,
 			&item.MaxCallsPerChat, &item.MaxCallsPerMessage, &item.MaxDurationMSPerChat, &item.MaxDurationMSPerMessage, &item.CustomPrompts, &item.AIMode); err != nil {
 			return nil, err
 		}
 		item.AIEnabled = enabled != 0
 		item.AutoAdjustPriceEnabled = autoAdjustEnabled != 0
+		item.ReversePriceEnabled = reversePriceEnabled != 0
 		out = append(out, item)
 	}
 	return out, rows.Err()
 }
 
 // UpsertSettings 保存指定账号的 AI 回复开关和砍价约束。
+// settings.ReversePriceEnabled 随本方法一同写入：它是独立能力开关，不参与任何互斥判定，
+// 因此调用方未显式开启时一律落为关闭。
 func (a *AIReply) UpsertSettings(ctx context.Context, cookieID string, settings AIReplySettings) error {
-	// err 用于本次流程后续判断的err
+	// err 保存配置写入错误；INSERT 列、占位符、冲突更新 map 与实参四处必须始终保持一一对应。
 	_, err := a.DB.ExecContext(ctx,
 		`INSERT INTO ai_reply_settings
-		 (cookie_id, ai_enabled, auto_adjust_price_enabled, max_discount_percent, max_discount_amount,
+		 (cookie_id, ai_enabled, auto_adjust_price_enabled, reverse_price_enabled, max_discount_percent, max_discount_amount,
 		  max_bargain_rounds, max_completion_tokens, max_calls_per_chat, max_calls_per_message,
 		  max_duration_ms_per_chat, max_duration_ms_per_message, custom_prompts, ai_mode, updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`+dialectUpsert(a.Dialect, []string{"cookie_id"}, map[string]string{
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`+dialectUpsert(a.Dialect, []string{"cookie_id"}, map[string]string{
 			"ai_enabled":                  "EXCLUDED.ai_enabled",
 			"auto_adjust_price_enabled":   "EXCLUDED.auto_adjust_price_enabled",
+			"reverse_price_enabled":       "EXCLUDED.reverse_price_enabled",
 			"max_discount_percent":        "EXCLUDED.max_discount_percent",
 			"max_discount_amount":         "EXCLUDED.max_discount_amount",
 			"max_bargain_rounds":          "EXCLUDED.max_bargain_rounds",
@@ -190,7 +242,7 @@ func (a *AIReply) UpsertSettings(ctx context.Context, cookieID string, settings 
 			"custom_prompts":              "EXCLUDED.custom_prompts",
 			"ai_mode":                     "EXCLUDED.ai_mode",
 			"updated_at":                  "CURRENT_TIMESTAMP",
-		}), cookieID, boolToInt(settings.AIEnabled), boolToInt(settings.AutoAdjustPriceEnabled), settings.MaxDiscountPercent,
+		}), cookieID, boolToInt(settings.AIEnabled), boolToInt(settings.AutoAdjustPriceEnabled), boolToInt(settings.ReversePriceEnabled), settings.MaxDiscountPercent,
 		settings.MaxDiscountAmount, settings.MaxBargainRounds, settings.MaxCompletionTokens,
 		settings.MaxCallsPerChat, settings.MaxCallsPerMessage, settings.MaxDurationMSPerChat, settings.MaxDurationMSPerMessage,
 		nullableAIString(settings.CustomPrompts), settings.AIMode)

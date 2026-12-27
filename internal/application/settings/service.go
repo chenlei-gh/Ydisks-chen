@@ -40,6 +40,10 @@ type AIReplySettings struct {
 	AIEnabled bool
 	// AutoAdjustPriceEnabled 表示是否把有效 AI 报价自动应用到买家新拍订单。
 	AutoAdjustPriceEnabled bool
+	// ReversePriceEnabled 是「先拍后砍」反向自动改订单价的独立能力开关，默认关闭且迁移默认值为假。
+	// 它必须与 AutoAdjustPriceEnabled 同时为真才生效，但刻意不参与 AI 议价与固定规则改价的互斥判定，
+	// 也不要求 AIEnabled 为真：商家未开启 AI 议价时仍可单独启用反向改价。
+	ReversePriceEnabled bool
 	// MaxDiscountPercent 是允许的最大折扣比例。
 	MaxDiscountPercent int
 	// MaxDiscountAmount 是允许的最大折扣金额。

@@ -122,6 +122,10 @@ func TestMultiDB_AISettingsConstraintsAndCascade(t *testing.T) {
 			if itemErr != nil || storedItem.Override != ItemAIOverrideEnabled || storedItem.Context != "当天发货" {
 				t.Fatalf("item AI settings=%+v err=%v", storedItem, itemErr)
 			}
+			// 人工保存不得写入系统区：人工 UPSERT 后系统区为空、未接管、同步时间为 0。
+			if storedItem.SyncedContext != "" || storedItem.ContextManualLocked || storedItem.SyncedAtUnix != 0 {
+				t.Fatalf("人工保存不得写入系统区: %+v", storedItem)
+			}
 			if _, // invalidModeErr 是数据库约束拒绝非法账号模式时返回的错误。
 				invalidModeErr := target.store.DB.ExecContext(ctx, `UPDATE ai_reply_settings SET ai_mode=? WHERE cookie_id=?`, "invalid", cookieID); invalidModeErr == nil {
 				t.Fatal("数据库约束应拒绝非法账号 AI 模式")
@@ -129,6 +133,33 @@ func TestMultiDB_AISettingsConstraintsAndCascade(t *testing.T) {
 			if _, // invalidOverrideErr 是数据库约束拒绝非法商品三态时返回的错误。
 				invalidOverrideErr := target.store.DB.ExecContext(ctx, `UPDATE item_ai_settings SET ai_override=? WHERE cookie_id=? AND item_id=?`, "invalid", cookieID, "item-1"); invalidOverrideErr == nil {
 				t.Fatal("数据库约束应拒绝非法商品 AI 覆盖值")
+			}
+			// syncedErr 保存写入系统区的当前方言错误；系统区只能由上架同步写入。
+			if syncedErr := target.store.ItemAISettings.UpsertSyncedFacts(ctx, cookieID, "item-1", "验货结论：已通过", 1700000000); syncedErr != nil {
+				t.Fatalf("upsert synced facts: %v", syncedErr)
+			}
+			// syncedItem、syncedReadErr 验证系统区与同步时间能跨方言读回，且人工区与三态不被触碰。
+			syncedItem, syncedReadErr := target.store.ItemAISettings.Get(ctx, cookieID, "item-1")
+			if syncedReadErr != nil || syncedItem.SyncedContext != "验货结论：已通过" || syncedItem.SyncedAtUnix != 1700000000 {
+				t.Fatalf("系统区必须跨方言可读回: item=%+v err=%v", syncedItem, syncedReadErr)
+			}
+			if syncedItem.Override != ItemAIOverrideEnabled || syncedItem.Context != "当天发货" || syncedItem.ContextManualLocked {
+				t.Fatalf("系统同步不得触碰人工区与三态: %+v", syncedItem)
+			}
+			// manualAgainErr 保存系统区建行后再次人工保存的当前方言错误。
+			if manualAgainErr := target.store.ItemAISettings.Upsert(ctx, ItemAISettingsRow{
+				CookieID: cookieID, ItemID: "item-1", Override: ItemAIOverrideDisabled,
+				Context: "次日发货", ContextManualLocked: true,
+			}); manualAgainErr != nil {
+				t.Fatalf("re-upsert item AI settings: %v", manualAgainErr)
+			}
+			// relockedItem、relockedErr 验证人工保存能更新人工区与接管标记，但绝不覆盖系统区。
+			relockedItem, relockedErr := target.store.ItemAISettings.Get(ctx, cookieID, "item-1")
+			if relockedErr != nil || relockedItem.Override != ItemAIOverrideDisabled || relockedItem.Context != "次日发货" || !relockedItem.ContextManualLocked {
+				t.Fatalf("人工区与接管标记必须被保存: item=%+v err=%v", relockedItem, relockedErr)
+			}
+			if relockedItem.SyncedContext != "验货结论：已通过" || relockedItem.SyncedAtUnix != 1700000000 {
+				t.Fatalf("人工保存不得覆盖系统区: %+v", relockedItem)
 			}
 			if _, // deleteErr 是删除账号并触发外键级联时的数据库错误。
 				deleteErr := target.store.DB.ExecContext(ctx, `DELETE FROM cookies WHERE id=?`, cookieID); deleteErr != nil {

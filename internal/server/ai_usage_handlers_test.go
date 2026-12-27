@@ -188,6 +188,10 @@ func TestAIReplySettingsBudgetFieldsRoundTrip(t *testing.T) {
 	if settings.MaxCallsPerChat != 5 || settings.MaxCallsPerMessage != 1 || settings.MaxDurationMSPerChat != 60000 || settings.MaxDurationMSPerMessage != 15000 {
 		t.Fatalf("budget fields not round-tripped: %+v", settings)
 	}
+	// 旧客户端未提交反向改价字段时，首次保存的账号必须默认关闭，不得因缺省而意外开启。
+	if settings.ReversePriceEnabled {
+		t.Fatalf("省略反向改价字段的新账号必须默认关闭: %+v", settings)
+	}
 	// legacyReq 是旧客户端不含预算字段的更新请求，必须保留已保存的预算。
 	legacyReq := httptest.NewRequest(http.MethodPut, "/api/v1/settings/ai-reply/acc1", strings.NewReader(`{"ai_enabled":true,"max_discount_percent":15,"max_discount_amount":100,"max_bargain_rounds":3}`))
 	legacyReq.AddCookie(sessionCookie)

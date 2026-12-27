@@ -28,12 +28,15 @@ import (
 // 账号运行时参数。
 // PasswordLoginMinGap 用于本次流程后续判断的密码登录MinGap
 const (
-	MaxConnectionFailures       = 5               // 仅保留给显式人工恢复入口和兼容测试
-	TokenFetchDisableThreshold  = 100             // 兼容常量；官网运行时不会按次数自动禁用账号
-	MessageSemaphoreSize        = 100             // 并发消息处理上限
-	MessageDebounceDelay        = 1 * time.Second // 防抖延迟：用户停止发送 1s 后回复
-	MessageExpireTime           = time.Hour       // 去重有效期
-	ProcessedIDsMaxSize         = 10000           // 去重表上限，超限清理
+	MaxConnectionFailures       = 5                       // 仅保留给显式人工恢复入口和兼容测试
+	TokenFetchDisableThreshold  = 100                     // 兼容常量；官网运行时不会按次数自动禁用账号
+	MessageSemaphoreSize        = 100                     // 并发消息处理上限
+	MessageDebounceDelay        = 1 * time.Second         // 兼容常量：历史防抖延迟，聚合投递已改用 MessageAggregateWindow；保留以免删除后外部引用编译失败
+	MessageAggregateWindow      = 2500 * time.Millisecond // 聚合窗口：买家停止输入这么久后把窗口内累积的消息统一投递一次
+	MessageAggregateMaxParts    = 8                       // 单窗口最多累积的消息条数，达到即提前投递当前累积并开启新窗口
+	MessageAggregateMaxRunes    = 2000                    // 单窗口累积文本 rune 上限，与 aiMessageMaxRunes 对齐，达到即提前投递
+	MessageExpireTime           = time.Hour               // 去重有效期
+	ProcessedIDsMaxSize         = 10000                   // 去重表上限，超限清理
 	HeartbeatInterval           = 15 * time.Second
 	PasswordLoginMinGap         = 60 * time.Second
 	MaxNetworkFailures          = 20
@@ -159,6 +162,8 @@ type ChatMessage struct {
 	// ObservedAt 是 WebSocket 分发器首次接纳消息的 Unix 毫秒时间，防抖期间保持不变，用于和本地会话删除排序。
 	ObservedAt int64
 	Raw        map[string]any // 解密后的完整消息
+	// Parts 是聚合窗口内按到达顺序保存的原始消息明细；未发生聚合的单条投递保持为空。
+	Parts []ChatMessagePart
 }
 
 // OutgoingChatMessage 是账号 WebSocket 接受或回显的一条非敏感出站消息摘要。
@@ -250,11 +255,19 @@ type Account struct {
 	initialTransportReadyOnce sync.Once
 }
 
-// debounceEntry 用于本次流程后续判断的debounceEntry
+// debounceEntry 保存单个会话的聚合窗口状态；全部字段由 messageDispatcher.debounceMu 保护，
+// 锁内只允许纯内存累积与字段合并，禁止执行投递、数据库或任何外部 I/O。
 type debounceEntry struct {
-	timer    *time.Timer
-	lastMsg  ChatMessage
+	// timer 是当前窗口的到期定时器；进入投递或 stop 后必须置空。
+	timer *time.Timer
+	// messages 是当前窗口按到达顺序累积的消息；进入投递时整体取出并清空。
+	messages []ChatMessage
+	// deadline 是窗口代数，用于识别已被新窗口取代的旧定时器回调。
 	deadline time.Time
+	// flushing 表示上一轮投递尚未结束；此期间到达的消息只能进入 pending，禁止并发投递。
+	flushing bool
+	// pending 是投递期间到达的消息，本轮结束后按聚合上限切批立即投递。
+	pending []ChatMessage
 }
 
 // WSConn 是 Account 对 ws 连接的最小契约。*ws.Conn 实现该接口；
@@ -321,6 +334,8 @@ type Config struct {
 	WSDialer WSDialer
 	// ReplyDelivery 可选：生产自动回复使用的聊天应用完整发送端口；为空时不装配自动回复发送副作用。
 	ReplyDelivery ReplyDelivery
+	// Floors 可选：AI 议价读取上架商品冻结成本底价的只读端口；为空时议价下界只由账号折扣上限决定。
+	Floors FloorReader
 }
 
 // New 构造单账号运行时（未启动）。
@@ -375,8 +390,8 @@ func New(cfg Config) *Account {
 	// echoTracker 保存当前账号自动化出站消息的回显等待项；其生命周期与账号 facade 一致。
 	echoTracker := newOutgoingEchoTracker()
 	if cfg.Store != nil {
-		// aiReplier 保存当前账号的 AI 回复生成能力。
-		aiReplier := NewAIReplier(cfg.CookieID, cfg.Store, logger)
+		// aiReplier 保存当前账号的 AI 回复生成能力；底价端口由组合根在构造期固定注入。
+		aiReplier := NewAIReplier(cfg.CookieID, cfg.Store, logger, cfg.Floors)
 		if cfg.ReplyDelivery != nil {
 			a.reply = NewReplyService(cfg.CookieID, cfg.Store, cfg.ReplyDelivery, nil, aiReplier, logger)
 		}

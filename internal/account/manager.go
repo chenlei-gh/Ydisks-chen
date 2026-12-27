@@ -31,6 +31,8 @@ type Manager struct {
 	logger  *slog.Logger
 	// replyDeliveryProvider 在每个账号运行实例构造时提供统一聊天应用发送端口。
 	replyDeliveryProvider func() engine.ReplyDelivery
+	// floorProvider 在每个账号运行实例构造时提供冻结成本底价只读端口；nil 表示不装配底价能力。
+	floorProvider func() engine.FloorReader
 
 	mu       sync.Mutex
 	accounts map[string]*managedAccount
@@ -59,15 +61,23 @@ func NewManager(store *db.Store, handler engine.Handler, logger *slog.Logger) *M
 
 // NewManagerWithReplyDelivery 构造支持聊天应用完整回复发送端口的账号管理器。
 // provider 只在账号实例创建时读取，组合根应在启动管理器前完成其闭包所引用的服务装配。
-func NewManagerWithReplyDelivery(store *db.Store, handler engine.Handler, logger *slog.Logger, provider func() engine.ReplyDelivery) *Manager {
+// floorProvider 是可选的冻结成本底价端口提供函数：变参形式保证全部既有调用点零改动，
+// 未传时议价下界只由账号折扣上限决定；传入后每个账号实例在构造期固定该端口，不提供运行期 setter。
+func NewManagerWithReplyDelivery(store *db.Store, handler engine.Handler, logger *slog.Logger, provider func() engine.ReplyDelivery, floorProvider ...func() engine.FloorReader) *Manager {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	// floors 是实际生效的底价端口提供函数；未传时保持未装配状态。
+	var floors func() engine.FloorReader
+	if len(floorProvider) > 0 {
+		floors = floorProvider[0]
 	}
 	return &Manager{
 		store:                 store,
 		handler:               handler,
 		logger:                logger,
 		replyDeliveryProvider: provider,
+		floorProvider:         floors,
 		accounts:              make(map[string]*managedAccount),
 		stopping:              make(map[string]struct{}),
 	}
@@ -143,6 +153,11 @@ func (m *Manager) Start(ctx context.Context, cookieID, cookieValue string) error
 	if m.replyDeliveryProvider != nil {
 		replyDelivery = m.replyDeliveryProvider()
 	}
+	// floors 保存构造该账号时固定的冻结成本底价只读端口；未装配时为 nil。
+	var floors engine.FloorReader
+	if m.floorProvider != nil {
+		floors = m.floorProvider()
+	}
 	// acc 用于本次流程后续判断的acc
 	acc := engine.New(engine.Config{
 		CookieID:      cookieID,
@@ -151,6 +166,7 @@ func (m *Manager) Start(ctx context.Context, cookieID, cookieValue string) error
 		Handler:       m.handler,
 		Logger:        m.logger,
 		ReplyDelivery: replyDelivery,
+		Floors:        floors,
 	})
 	// accCtx、cancel 用于本次流程后续判断的accCtx、cancel
 	accCtx, cancel := context.WithCancel(ctx)

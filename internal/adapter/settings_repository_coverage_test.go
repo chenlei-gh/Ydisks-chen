@@ -93,7 +93,7 @@ func TestSettingsRepositoryDeterministicPaths(t *testing.T) {
 		t.Fatalf("missing owner=%d err=%v", missingOwner, missingOwnerErr)
 	}
 	// aiSettings、aiSettingsErr 保存用户范围内的 AI 配置摘要。
-	if err := repository.UpsertAIReply(ctx, "cid", settingsapp.AIReplySettings{AIEnabled: true, MaxBargainRounds: 2, AIMode: "bargain_only"}); err != nil {
+	if err := repository.UpsertAIReply(ctx, "cid", settingsapp.AIReplySettings{AIEnabled: true, MaxBargainRounds: 2, AIMode: "bargain_only", ReversePriceEnabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	// aiSettings、aiSettingsErr 保存用户范围内的 AI 配置摘要及读取错误。
@@ -105,6 +105,19 @@ func TestSettingsRepositoryDeterministicPaths(t *testing.T) {
 	aiSetting, aiSettingErr := repository.GetAIReply(ctx, admin.ID, "cid")
 	if aiSettingErr != nil || !aiSetting.AIEnabled {
 		t.Fatalf("ai setting=%+v err=%v", aiSetting, aiSettingErr)
+	}
+	// 反向改价开关必须经列表与单项两条读取路径原样还原：HTTP 层「省略保留旧值」依赖它拿到已保存值。
+	if !aiSettings[0].ReversePriceEnabled || !aiSetting.ReversePriceEnabled {
+		t.Fatalf("反向改价开关未随读取还原: list=%+v single=%+v", aiSettings[0], aiSetting)
+	}
+	// err 保存显式关闭反向改价的写入错误。
+	if err := repository.UpsertAIReply(ctx, "cid", settingsapp.AIReplySettings{AIEnabled: true, MaxBargainRounds: 2, AIMode: "bargain_only", ReversePriceEnabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	// cleared 保存显式关闭后重新读取的单账号 AI 配置摘要。
+	cleared, clearedErr := repository.GetAIReply(ctx, admin.ID, "cid")
+	if clearedErr != nil || cleared.ReversePriceEnabled {
+		t.Fatalf("显式关闭后反向改价必须为关闭: %+v err=%v", cleared, clearedErr)
 	}
 	// missingAI、missingAIErr 验证用户范围内不存在 AI 配置的错误。
 	missingAI, missingAIErr := repository.GetAIReply(ctx, admin.ID, "other")
@@ -183,6 +196,30 @@ func TestSettingsRepositoryAIReplyModeAndPricingConflict(t *testing.T) {
 	// err 保存 UpsertAIReply 调用返回的错误，随后断言它是否符合该场景的预期。
 	if err := repository.UpsertAIReply(ctx, "cid", disabled); err != nil {
 		t.Fatalf("关闭 AI 议价应不受固定改价规则影响: %v", err)
+	}
+
+	// reverseOnly 是在已存在启用固定改价规则的账号上，仅开启反向改价的草稿：它不得进入互斥体系。
+	reverseOnly := settingsapp.AIReplySettings{ReversePriceEnabled: true, MaxDiscountPercent: 10, MaxDiscountAmount: 50, MaxBargainRounds: 3, AIMode: "bargain_only"}
+	// err 保存仅开启反向改价时 UpsertAIReply 调用返回的错误；固定规则存在且 AI 议价关闭时不得被互斥拒绝。
+	if err := repository.UpsertAIReply(ctx, "cid", reverseOnly); err != nil {
+		t.Fatalf("反向改价不得被固定改价规则互斥阻止: %v", err)
+	}
+	// reverseSaved 保存仅开启反向改价后读取的单账号配置摘要。
+	reverseSaved, reverseSavedErr := repository.GetAIReply(ctx, owner.ID, "cid")
+	if reverseSavedErr != nil || !reverseSaved.ReversePriceEnabled || reverseSaved.AIEnabled {
+		t.Fatalf("反向改价应独立落库且不改动 AI 议价: %+v err=%v", reverseSaved, reverseSavedErr)
+	}
+	// reverseConflict 是在同一账号上同时开启 AI 议价与反向改价的草稿；既有互斥必须仍然生效。
+	reverseConflict := reverseOnly
+	reverseConflict.AIEnabled = true
+	// err 保存同时开启 AI 议价时 UpsertAIReply 调用返回的错误。
+	if err := repository.UpsertAIReply(ctx, "cid", reverseConflict); !errors.Is(err, settingsapp.ErrPricingModeConflict) {
+		t.Fatalf("反向改价不得放宽既有 AI 议价互斥，got %v", err)
+	}
+	// afterReverseConflict 保存互斥拒绝后重新读取的配置，用于验证拒绝写入不改动已保存的反向改价。
+	afterReverseConflict, afterReverseConflictErr := repository.GetAIReply(ctx, owner.ID, "cid")
+	if afterReverseConflictErr != nil || !afterReverseConflict.ReversePriceEnabled || afterReverseConflict.AIEnabled {
+		t.Fatalf("互斥拒绝不得改写已保存的反向改价: %+v err=%v", afterReverseConflict, afterReverseConflictErr)
 	}
 }
 

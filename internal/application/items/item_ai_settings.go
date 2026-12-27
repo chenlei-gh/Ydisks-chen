@@ -15,6 +15,8 @@ const (
 	// ItemAIOverrideDisabled 表示商品强制停用 AI 回复。
 	ItemAIOverrideDisabled = "disabled"
 	// ItemAIContextMaxRunes 是商品专属资料允许保存的最大 Unicode 字符数。
+	// 人工区与系统区共用同一上限：两区都会被注入同一条 AI 提示词，放宽任一区都会让提示词体积失控。
+	// 该值必须与 internal/db 的同名常量保持一致，改动时两处同步。
 	ItemAIContextMaxRunes = 12000
 )
 
@@ -32,6 +34,8 @@ var (
 )
 
 // ItemAISettings 是应用层使用的商品级 AI 配置模型。
+// 人工区与系统区在同一个模型里并存但归属不同写入方：人工保存只写 Context，
+// 上架同步只写 SyncedContext，任何一侧都不得覆盖另一侧。
 type ItemAISettings struct {
 	// CookieID 是商品所属账号标识。
 	CookieID string
@@ -39,8 +43,16 @@ type ItemAISettings struct {
 	ItemID string
 	// Override 是 inherit、enabled 或 disabled 三态覆盖值。
 	Override string
-	// Context 是注入 AI 提示词的商品专属资料。
+	// Context 是人工区：使用者在商品页维护的商品专属资料。
 	Context string
+	// SyncedContext 是系统区：上架成功后由同步流程写入的公开商品事实。
+	// 它只允许包含可对买家披露的事实，绝不允许包含成本、底价或毛利等经营数值。
+	SyncedContext string
+	// ContextManualLocked 表示人工区当前是否由人工持有（非空人工资料即为真）。
+	// 它只表达「人工区归人工」，不改变 Override 三态，也不阻止系统区继续同步。
+	ContextManualLocked bool
+	// SyncedAtUnix 是系统区最近一次同步时间（Unix 秒）；0 表示从未同步，不等于 1970 年。
+	SyncedAtUnix int64
 }
 
 // ItemAISettingsRepository 定义商品级 AI 配置用例所需的最小归属与持久化能力。
@@ -51,8 +63,13 @@ type ItemAISettingsRepository interface {
 	ItemExists(context.Context, string, string) (bool, error)
 	// Get 读取独立配置；无记录时返回默认继承配置。
 	Get(context.Context, string, string) (ItemAISettings, error)
-	// Upsert 创建或更新独立配置。
+	// Upsert 创建或更新独立配置的人工区与三态覆盖。
+	// 实现方必须忽略入参里的 SyncedContext 与 SyncedAtUnix：人工保存永远不得覆盖系统区。
 	Upsert(context.Context, ItemAISettings) error
+	// UpsertSyncedFacts 只写系统区与同步时间，参数依次为上下文、账号标识、商品标识、
+	// 系统区正文与同步时间（Unix 秒）；返回值是写入错误。
+	// 实现方绝不触碰人工区与三态覆盖：记录不存在时按「继承 + 空人工区 + 未接管」插入最小事实。
+	UpsertSyncedFacts(context.Context, string, string, string, int64) error
 	// Delete 删除独立配置并恢复继承语义。
 	Delete(context.Context, string, string) error
 }
@@ -91,7 +108,14 @@ func (service *ItemAISettingsService) Get(ctx context.Context, userID int64, coo
 	return service.repository.Get(ctx, normalizedCookieID, normalizedItemID)
 }
 
-// Save 校验授权和输入后保存配置；inherit 且资料为空时删除独立记录。
+// Save 校验授权和输入后保存人工区配置；仅当继承账号且两区都为空时才删除独立记录。
+//
+// 校验顺序不可调换：身份 → 三态 → 人工区编码 → 人工区长度 → 授权 → 读取现有记录 → 删除判定。
+// 读取现有记录必须排在授权之后、删除判定之前：系统区内容决定这条记录还能不能被物理删除，
+// 而授权之前的任何读取都会让越权请求读到商品知识库的存在性。
+//
+// 人工保存永不写系统区：入参里的 SyncedContext 与 SyncedAtUnix 被刻意丢弃，
+// 系统区只能由上架同步通过 UpsertSyncedFacts 写入。
 func (service *ItemAISettingsService) Save(ctx context.Context, userID int64, settings ItemAISettings) error {
 	if service == nil || service.repository == nil {
 		return errors.New("商品 AI 配置服务未初始化")
@@ -120,9 +144,23 @@ func (service *ItemAISettingsService) Save(ctx context.Context, userID int64, se
 	if accessErr := service.authorize(ctx, userID, normalized.CookieID, normalized.ItemID); accessErr != nil {
 		return accessErr
 	}
-	if normalized.Override == ItemAIOverrideInherit && normalized.Context == "" {
+	// existing、existingErr 保存当前已落库的记录与读取失败原因；无记录时仓储返回继承语义与空系统区。
+	existing, existingErr := service.repository.Get(ctx, normalized.CookieID, normalized.ItemID)
+	if existingErr != nil {
+		return existingErr
+	}
+	// 只有「两区都空」才允许物理删除：系统区非空时删除会连带抹掉上架同步写入的公开事实，
+	// 而那些事实没有第二条恢复路径。
+	if normalized.Override == ItemAIOverrideInherit && normalized.Context == "" && existing.SyncedContext == "" {
 		return service.repository.Delete(ctx, normalized.CookieID, normalized.ItemID)
 	}
+	// 系统区与同步时间不属于人工保存的写入范围，丢弃调用方可能传入的任何值。
+	normalized.SyncedContext = ""
+	normalized.SyncedAtUnix = 0
+	// 接管标记只升不降：人工一旦保存过非空资料即永久视为人工接管，直到整行被物理删除。
+	// 单向置位是必须的——系统同步可能先于任何人工保存建行，若标记可被后续空资料保存写回假，
+	// 「人工区归人工」这条事实就会在一次清空资料的保存后被静默抹掉。
+	normalized.ContextManualLocked = existing.ContextManualLocked || normalized.Context != ""
 	return service.repository.Upsert(ctx, normalized)
 }
 

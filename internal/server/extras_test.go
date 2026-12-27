@@ -265,6 +265,7 @@ func TestAIReplySettings(t *testing.T) {
 	json.Unmarshal(rec2.Body.Bytes(), &cfg)
 	if cfg["ai_enabled"] != true ||
 		cfg["auto_adjust_price_enabled"] != true ||
+		cfg["reverse_price_enabled"] != false ||
 		cfg["max_discount_percent"] != float64(12) ||
 		cfg["max_discount_amount"] != float64(88) ||
 		cfg["max_bargain_rounds"] != float64(4) ||
@@ -289,7 +290,7 @@ func TestAIReplySettings(t *testing.T) {
 	// all 用于本次流程后续判断的all
 	var all map[string]map[string]any
 	json.Unmarshal(rec3.Body.Bytes(), &all)
-	if all["acc1"]["ai_enabled"] != true || all["acc1"]["auto_adjust_price_enabled"] != true {
+	if all["acc1"]["ai_enabled"] != true || all["acc1"]["auto_adjust_price_enabled"] != true || all["acc1"]["reverse_price_enabled"] != false {
 		t.Fatalf("AI 设置列表异常: %+v", all)
 	}
 }

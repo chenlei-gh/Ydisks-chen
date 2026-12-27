@@ -55,12 +55,12 @@ func prepareAIUserMessage(ctx context.Context, message ChatMessage, textModel, v
 		return currentMessage, selectedModel, false, ""
 	}
 	if strings.TrimSpace(visionModel) == "" {
-		return openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: buyerImageFallbackText(message.Text, "尚未配置视觉模型")}, selectedModel, false, "尚未配置视觉模型"
+		return openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: buyerImageFallbackText(truncateAIContent(message.Text), "尚未配置视觉模型")}, selectedModel, false, "尚未配置视觉模型"
 	}
 	// imageURL 保存平台消息中的第一张买家图片地址。
 	imageURL := extractBuyerImageURL(message)
 	if imageURL == "" {
-		return openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: buyerImageFallbackText(message.Text, "图片地址无法提取")}, selectedModel, false, "图片地址无法提取"
+		return openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: buyerImageFallbackText(truncateAIContent(message.Text), "图片地址无法提取")}, selectedModel, false, "图片地址无法提取"
 	}
 	// imageDataURL 保存验证通过后供视觉模型读取的图片数据地址。
 	var imageDataURL string
@@ -68,13 +68,15 @@ func prepareAIUserMessage(ctx context.Context, message ChatMessage, textModel, v
 	var downloadErr error
 	imageDataURL, downloadErr = downloadBuyerImageDataURL(ctx, imageURL)
 	if downloadErr != nil {
-		return openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: buyerImageFallbackText(message.Text, "图片读取失败")}, selectedModel, false, "图片读取失败"
+		return openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: buyerImageFallbackText(truncateAIContent(message.Text), "图片读取失败")}, selectedModel, false, "图片读取失败"
 	}
 	selectedModel = strings.TrimSpace(visionModel)
 	currentMessage.Content = ""
 	currentMessage.MultiContent = make([]openai.ChatMessagePart, 0, 2)
 	if strings.TrimSpace(message.Text) != "" {
-		currentMessage.MultiContent = append(currentMessage.MultiContent, openai.ChatMessagePart{Type: openai.ChatMessagePartTypeText, Text: message.Text})
+		// 附图分支的文本必须与纯文本分支同样受单条 rune 上限约束：
+		// 聚合后 Text 可能是窗口内多条消息拼接的结果，不截断会突破模型的单消息预算。
+		currentMessage.MultiContent = append(currentMessage.MultiContent, openai.ChatMessagePart{Type: openai.ChatMessagePartTypeText, Text: truncateAIContent(message.Text)})
 	}
 	currentMessage.MultiContent = append(currentMessage.MultiContent, openai.ChatMessagePart{
 		Type:     openai.ChatMessagePartTypeImageURL,

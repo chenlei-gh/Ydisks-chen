@@ -39,6 +39,9 @@ type Store struct {
 	AIUsage *AIUsage
 	// AIBudget 以原子事务维护账号级 AI 调用次数与耗时预算计数器。
 	AIBudget *AIBudget
+	// AIReversePricing 保存「先拍后砍」反向改订单价的终态决策审计；追加式，只新增不覆盖，
+	// 同时是「单账号日上限」与「禁止自动重放同一报价」的权威数据源。
+	AIReversePricing *AIReversePricingRuns
 	// ItemAISettings 保存商品级 AI 启停覆盖与专属资料。
 	ItemAISettings *ItemAISettings
 	Notifications  *Notifications
@@ -138,6 +141,7 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		AIReply:                 &AIReply{DB: db, Dialect: dialect, codec: codec},
 		AIUsage:                 &AIUsage{DB: db},
 		AIBudget:                &AIBudget{DB: db, Dialect: dialect},
+		AIReversePricing:        &AIReversePricingRuns{DB: db, Dialect: dialect},
 		ItemAISettings:          &ItemAISettings{DB: db, Dialect: dialect},
 		Notifications:           &Notifications{DB: db, Dialect: dialect, codec: codec},
 		Settings:                &SystemSettings{DB: db, Dialect: dialect, codec: codec},

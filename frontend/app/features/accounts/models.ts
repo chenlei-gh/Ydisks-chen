@@ -48,6 +48,8 @@ export interface AccountDetail {
   ai_enabled?: boolean;
   /** 是否把 AI 有效报价自动应用到待付款订单。 */
   auto_adjust_price_enabled?: boolean;
+  /** 「先拍后砍」反向自动改订单价开关；默认关闭，需与 auto_adjust_price_enabled 同时为真才生效，不绑定 ai_enabled，也不参与 AI 议价与固定规则改价的互斥体系；该平台路径尚未在真实未付款订单上实测。 */
+  reverse_price_enabled?: boolean;
   /** 允许的最大折扣比例。 */
   max_discount_percent?: number;
   /** 允许的最大折扣金额。 */
@@ -125,6 +127,8 @@ export interface AIReplySettings {
   ai_enabled: boolean;
   /** 是否自动执行 AI 报价对应的真实订单改价。 */
   auto_adjust_price_enabled: boolean;
+  /** 「先拍后砍」反向自动改订单价开关；默认关闭，需与 auto_adjust_price_enabled 同时为真才生效，不绑定 ai_enabled，也不参与 AI 议价与固定规则改价的互斥体系；该平台路径尚未在真实未付款订单上实测。 */
+  reverse_price_enabled: boolean;
   /** 最大折扣比例。 */
   max_discount_percent: number;
   /** 最大折扣金额。 */
@@ -290,6 +294,8 @@ export interface AIReplySettingsResponse {
   ai_enabled: boolean;
   /** 有效 AI 报价是否会自动触发真实订单改价。 */
   auto_adjust_price_enabled: boolean;
+  /** 「先拍后砍」反向自动改订单价开关；默认关闭，需与 auto_adjust_price_enabled 同时为真才生效，不绑定 ai_enabled，也不参与 AI 议价与固定规则改价的互斥体系；该平台路径尚未在真实未付款订单上实测。 */
+  reverse_price_enabled: boolean;
   /** 最大折扣比例。 */
   max_discount_percent: number;
   /** 最大折扣金额。 */

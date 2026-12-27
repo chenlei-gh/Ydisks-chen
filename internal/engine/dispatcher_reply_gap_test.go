@@ -138,7 +138,7 @@ func TestMessageDispatcherHandlerErrors(t *testing.T) {
 	d3.handleMessageContext(ctx, ownEchoFrame())
 }
 
-// TestMessageDispatcherDedupBackupKeyAndDebounceFailures 验证无消息 ID 时的备用去重键，以及防抖回调的拒绝与处理失败。
+// TestMessageDispatcherDedupBackupKeyAndDebounceFailures 验证无消息 ID 时的备用去重键，以及聚合投递的拒绝与处理失败。
 func TestMessageDispatcherDedupBackupKeyAndDebounceFailures(t *testing.T) {
 	// dispatcher 是本用例构造的消息分发器，不启动账号网络连接
 	dispatcher := newMessageDispatcher(messageDispatcherConfig{CookieID: "cid"})
@@ -150,8 +150,8 @@ func TestMessageDispatcherDedupBackupKeyAndDebounceFailures(t *testing.T) {
 		t.Fatal("首次应通过，重复应被去重")
 	}
 
-	// 防抖回调：生命周期拒绝接纳。
-	// asked 在回调请求任务时关闭。
+	// 聚合投递：生命周期拒绝接纳。
+	// asked 在投递请求任务时关闭。
 	asked := make(chan struct{})
 	// rejected 是生命周期拒绝接纳任务的分发器
 	rejected := newMessageDispatcher(messageDispatcherConfig{CookieID: "cid", BeginTask: func() (context.Context, func(), bool) {
@@ -162,24 +162,48 @@ func TestMessageDispatcherDedupBackupKeyAndDebounceFailures(t *testing.T) {
 	select {
 	case <-asked:
 	case <-time.After(5 * time.Second):
-		t.Fatal("防抖回调未触发")
+		t.Fatal("聚合投递未触发")
+	}
+	// 拒绝后窗口必须已回收，避免会话永久卡在 in-flight 状态；回收发生在拒绝返回之后，故轮询等待。
+	// recycleDeadline 是等待窗口回收的预算。
+	recycleDeadline := time.Now().Add(5 * time.Second)
+	for {
+		rejected.debounceMu.Lock()
+		// remaining 是当前仍残留的聚合窗口数量。
+		remaining := len(rejected.debounceTimers)
+		rejected.debounceMu.Unlock()
+		if remaining == 0 {
+			break
+		}
+		if time.Now().After(recycleDeadline) {
+			t.Fatalf("生命周期拒绝后应回收聚合窗口，剩 %d", remaining)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	rejected.stop()
 
-	// 防抖回调：聊天处理失败，且被后一条消息替换时旧定时器被停止。
-	// done 在处理任务释放时关闭。
-	done := make(chan struct{})
+	// 聚合投递：窗口内两条累积为一次投递，聊天处理失败时不再进入自动回复链。
+	// delivered 在每轮投递的任务释放时收到一个信号，用于统计投递轮数而不重复关闭通道。
+	delivered := make(chan struct{}, 4)
 	// failing 是预置失败行为的测试替身，用于驱动错误分支
 	failing := &chatErrHandler{recordingHandler: &recordingHandler{}}
 	// failed 是聊天处理总是失败的分发器
 	failed := newMessageDispatcher(messageDispatcherConfig{CookieID: "cid", CurrentHandler: func() Handler { return failing },
-		BeginTask: func() (context.Context, func(), bool) { return context.Background(), func() { close(done) }, true }})
+		BeginTask: func() (context.Context, func(), bool) {
+			return context.Background(), func() { delivered <- struct{}{} }, true
+		}})
 	failed.scheduleDebouncedReply(chatMsg("first", "i", "c2"))
 	failed.scheduleDebouncedReply(chatMsg("second", "i", "c2"))
 	select {
-	case <-done:
+	case <-delivered:
 	case <-time.After(5 * time.Second):
-		t.Fatal("防抖处理未完成")
+		t.Fatal("聚合处理未完成")
+	}
+	// 聚合必须只产生一轮投递：旧定时器被新消息重置后不得再单独投递第一条。
+	select {
+	case <-delivered:
+		t.Fatal("窗口内两条应聚合为一次投递，不应出现第二轮")
+	case <-time.After(200 * time.Millisecond):
 	}
 	failed.stop()
 }

@@ -310,8 +310,8 @@ func newDraftFixture(t *testing.T, writer DraftWriter, publisher DraftPublisher)
 	}); passErr != nil {
 		t.Fatalf("写入夹具验货记录: %v", passErr)
 	}
-	// service、serviceErr 是草稿服务及其构造错误。
-	service, serviceErr := NewDraftService(drafts, purchases, inspectionService, writer, publisher, nil)
+	// service、serviceErr 是草稿服务及其构造错误；knowledgeSyncer 传 nil 表示本用例不装配知识库同步端口。
+	service, serviceErr := NewDraftService(drafts, purchases, inspectionService, writer, publisher, nil, nil)
 	if serviceErr != nil {
 		t.Fatalf("NewDraftService: %v", serviceErr)
 	}
@@ -477,8 +477,8 @@ func TestCreateDraftRequiresPassedInspection(t *testing.T) {
 	t.Run("没有验货记录", func(t *testing.T) {
 		// emptyInspections 是没有任何记录的验货仓储。
 		emptyInspections := newFakeInspectionRepository()
-		// emptyService、emptyErr 是只装配空验货仓储的草稿服务及其构造错误。
-		emptyService, emptyErr := NewDraftService(drafts, purchaseRepo, mustInspectionService(t, emptyInspections, purchaseRepo), nil, nil, nil)
+		// emptyService、emptyErr 是只装配空验货仓储的草稿服务及其构造错误；knowledgeSyncer 传 nil 表示不装配知识库同步端口。
+		emptyService, emptyErr := NewDraftService(drafts, purchaseRepo, mustInspectionService(t, emptyInspections, purchaseRepo), nil, nil, nil, nil)
 		if emptyErr != nil {
 			t.Fatalf("NewDraftService: %v", emptyErr)
 		}
@@ -1001,8 +1001,8 @@ func TestDraftServiceValidatesPorts(t *testing.T) {
 	for _, testCase := range cases {
 		// t.Run 以用例名称为子测试名。
 		t.Run(testCase.name, func(t *testing.T) {
-			// _, err 保存构造失败原因。
-			if _, err := NewDraftService(testCase.drafts, testCase.purchases, testCase.inspect, nil, nil, nil); err == nil {
+			// _, err 保存构造失败原因；knowledgeSyncer 传 nil 表示该用例只验证必需端口缺失时的拒绝。
+			if _, err := NewDraftService(testCase.drafts, testCase.purchases, testCase.inspect, nil, nil, nil, nil); err == nil {
 				t.Fatal("空端口必须被拒绝")
 			}
 		})
@@ -1033,8 +1033,8 @@ func TestListDraftsAndLatestInspectionPropagateErrors(t *testing.T) {
 	}
 	// inspectionService 是验货服务。
 	inspectionService := mustInspectionService(t, repo, purchases)
-	// draftService、draftServiceErr 是草稿服务及其构造错误。
-	draftService, draftServiceErr := NewDraftService(drafts, purchases, inspectionService, nil, nil, nil)
+	// draftService、draftServiceErr 是草稿服务及其构造错误；knowledgeSyncer 传 nil 表示本用例不装配知识库同步端口。
+	draftService, draftServiceErr := NewDraftService(drafts, purchases, inspectionService, nil, nil, nil, nil)
 	if draftServiceErr != nil {
 		t.Fatalf("NewDraftService: %v", draftServiceErr)
 	}

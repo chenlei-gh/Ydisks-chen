@@ -3252,6 +3252,11 @@ export interface components {
             cookie_id?: string;
             ai_enabled: boolean;
             auto_adjust_price_enabled: boolean;
+            /**
+             * @description 「先拍后砍」反向自动改订单价开关；默认关闭，需与 auto_adjust_price_enabled 同时为真才生效，不参与 AI 议价与固定规则改价的互斥判定，也不要求 ai_enabled 为真；开启后会在买家已拍下未付款且聊天谈妥价格时自动修改真实订单价格，该平台路径尚未在真实未付款订单上实测
+             * @example false
+             */
+            reverse_price_enabled: boolean;
             max_discount_percent: number;
             max_discount_amount: number;
             max_bargain_rounds: number;
@@ -3275,27 +3280,72 @@ export interface components {
             max_duration_ms_per_message: number;
         };
         AIReplySettingsUpdateRequest: {
+            /**
+             * @description 账号 AI 自动回复开关
+             * @example true
+             */
             ai_enabled: boolean;
+            /**
+             * @description 是否把有效 AI 报价自动应用到买家新拍订单；必须与 ai_enabled 同时为真
+             * @example true
+             */
             auto_adjust_price_enabled: boolean;
+            /**
+             * @description 「先拍后砍」反向自动改订单价开关；省略则保留旧值，绝不静默关闭商家已开启的能力；默认关闭，需与 auto_adjust_price_enabled 同时为真才生效，不参与 AI 议价与固定规则改价的互斥判定，也不要求 ai_enabled 为真；该平台路径尚未在真实未付款订单上实测
+             * @example false
+             */
+            reverse_price_enabled?: boolean;
+            /**
+             * @description 允许自动接受的最大折扣百分比
+             * @example 10
+             */
             max_discount_percent: number;
+            /**
+             * @description 允许自动让价的最大金额
+             * @example 100
+             */
             max_discount_amount: number;
+            /**
+             * @description 自动砍价允许的最大轮次
+             * @example 3
+             */
             max_bargain_rounds: number;
+            /**
+             * @description 账号可选的最大输出 Token 数；省略则保留旧值，0 表示不设置应用层上限
+             * @example 0
+             */
             max_completion_tokens?: number;
+            /**
+             * @description 账号专用的补充提示词或客服规则
+             * @example 契约测试
+             */
             custom_prompts: string;
-            /** @enum {string} */
+            /**
+             * @description AI 工作模式；省略或空值按 bargain_only 处理
+             * @example bargain_only
+             * @enum {string}
+             */
             ai_mode?: "bargain_only" | "full_service";
-            /** @description 单会话允许的模型调用次数上限；省略则保留旧值，0 表示不限制 */
+            /**
+             * @description 单会话允许的模型调用次数上限；省略则保留旧值，0 表示不限制
+             * @example 0
+             */
             max_calls_per_chat?: number;
-            /** @description 单条买家消息允许的模型调用次数上限；省略则保留旧值，0 表示不限制 */
+            /**
+             * @description 单条买家消息允许的模型调用次数上限；省略则保留旧值，0 表示不限制
+             * @example 0
+             */
             max_calls_per_message?: number;
             /**
              * Format: int64
              * @description 单会话允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制
+             * @example 0
              */
             max_duration_ms_per_chat?: number;
             /**
              * Format: int64
              * @description 单条买家消息允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制
+             * @example 0
              */
             max_duration_ms_per_message?: number;
         };
@@ -3321,8 +3371,11 @@ export interface components {
             date: string;
             provider: string;
             model: string;
-            /** @enum {string} */
-            task_type: "text" | "vision";
+            /**
+             * @description 任务类型：text 为文本回复，vision 为图片理解，intent 为意图提取与会话异常分诊共用的模型调用
+             * @enum {string}
+             */
+            task_type: "text" | "vision" | "intent";
             /** Format: int64 */
             calls: number;
             /** Format: int64 */
@@ -3715,13 +3768,37 @@ export interface components {
         ItemAIOverride: "inherit" | "enabled" | "disabled";
         ItemAISettingsUpdateRequest: {
             ai_override: components["schemas"]["ItemAIOverride"];
+            /**
+             * @description 人工区：使用者在商品页维护的商品专属客服资料
+             * @example 材质：全新未拆封
+             */
             item_context: string;
         };
         ItemAISettingsResponse: {
             cookie_id: string;
             item_id: string;
             ai_override: components["schemas"]["ItemAIOverride"];
+            /**
+             * @description 人工区：使用者在商品页维护的商品专属客服资料
+             * @example 材质：全新未拆封
+             */
             item_context: string;
+            /**
+             * @description 系统区：上架成功后由同步流程写入的公开商品事实；只读，PUT 不接受该字段
+             * @example 验货结论：已通过
+             */
+            synced_context: string;
+            /**
+             * @description 人工区是否已被人工接管；只升不降，PUT 不接受该字段
+             * @example false
+             */
+            context_manual_locked: boolean;
+            /**
+             * Format: int64
+             * @description 系统区最近一次同步时间，Unix 秒；0 表示从未同步，PUT 不接受该字段
+             * @example 1700000000
+             */
+            synced_at_unix: number;
         };
         ItemListResponse: {
             id: number;

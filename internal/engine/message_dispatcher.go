@@ -11,7 +11,7 @@ import (
 	"xianyu-go/internal/logging"
 )
 
-// messageDispatcher 负责 WebSocket 消息的事实解析、去重、防抖、出站回显观察和并发投递。
+// messageDispatcher 负责 WebSocket 消息的事实解析、去重、聚合窗口、出站回显观察和串行投递。
 // 各锁只保护本组件字段；持锁时不执行 handler、回复服务或数据库 I/O。
 // messageDispatcher 用于本次流程后续判断的消息Dispatcher
 type messageDispatcher struct {
@@ -19,10 +19,12 @@ type messageDispatcher struct {
 	dedupMu sync.Mutex
 	// processed 保存最近已处理消息的稳定 ID 和时间。
 	processed map[string]time.Time
-	// debounceMu 保护 debounceTimers 防抖定时器表。
+	// debounceMu 保护 debounceTimers 聚合窗口表及其 in-flight 守卫。
 	debounceMu sync.Mutex
-	// debounceTimers 保存每个聊天会话当前的防抖句柄。
+	// debounceTimers 保存每个聊天会话当前的聚合窗口句柄。
 	debounceTimers map[string]*debounceEntry
+	// stopped 标记分发器已停止；置位后新调度只丢弃缓冲不再投递，stop 可重复调用。
+	stopped bool
 	// sem 限制同时执行的消息处理任务数量。
 	sem chan struct{}
 	// cookieID 是消息所属账号标识。
@@ -295,65 +297,207 @@ func (d *messageDispatcher) cleanupDedupLocked(now time.Time) {
 	}
 }
 
-// scheduleDebouncedReply 为同一聊天会话保留最后一条消息，并在延迟后投递。
+// scheduleDebouncedReply 把买家消息累积进该会话的聚合窗口：窗口内连发的多条消息按到达顺序累积，
+// 停止输入 MessageAggregateWindow 后统一投递一次；累积达到条数或 rune 上限时立即投递当前全部累积并开启新窗口。
+// chat 是已通过去重的单条买家消息；本方法只在锁内做纯内存累积与字段合并，投递一律在锁外进行。
 func (d *messageDispatcher) scheduleDebouncedReply(chat ChatMessage) {
 	d.debounceMu.Lock()
-	defer d.debounceMu.Unlock()
-	// deadline 用于本次流程后续判断的deadline
-	deadline := time.Now()
-	if // old、ok 用于本次流程后续判断的old、ok
-	old, ok := d.debounceTimers[chat.ChatID]; ok && old.timer != nil {
-		old.timer.Stop()
+	// entry 是该会话当前的聚合窗口；不存在时新建，保证 in-flight 守卫按 chat_id 粒度生效。
+	entry, ok := d.debounceTimers[chat.ChatID]
+	if !ok {
+		entry = &debounceEntry{}
+		d.debounceTimers[chat.ChatID] = entry
 	}
-	// entry 用于本次流程后续判断的entry
-	entry := &debounceEntry{lastMsg: chat, deadline: deadline}
-	d.debounceTimers[chat.ChatID] = entry
-	entry.timer = time.AfterFunc(MessageDebounceDelay, func() {
-		d.debounceMu.Lock()
-		// current、ok 用于本次流程后续判断的current、ok
-		current, ok := d.debounceTimers[chat.ChatID]
-		if !ok || current.deadline != deadline {
-			d.debounceMu.Unlock()
-			return
-		}
-		delete(d.debounceTimers, chat.ChatID)
-		// lastMessage 用于本次流程后续判断的last消息
-		lastMessage := current.lastMsg
+	// 上一轮投递尚未结束：只能继续累积进 pending，禁止并发投递，也不重置为新窗口。
+	if entry.flushing {
+		entry.pending = append(entry.pending, chat)
 		d.debounceMu.Unlock()
-		// ctx、finish、ok 分别是防抖回复任务的上下文、释放函数及生命周期接纳结果。
-		ctx, finish, ok := d.beginTask()
-		if !ok {
-			return
-		}
-		defer finish()
-		// 防抖回复链路的日志统一带账号与会话，回复决策与发送失败无需再逐条补参。
-		ctx = logging.With(ctx, slog.String("account", d.cookieID), slog.String("chat_id", lastMessage.ChatID), slog.String("item_id", lastMessage.ItemID))
-		if // handler 用于本次流程后续判断的handler
-		handler := d.currentHandler(); handler != nil {
-			if // err 用于本次流程后续判断的err
-			err := handler.HandleChatMessage(ctx, lastMessage); err != nil {
-				d.logger.ErrorContext(ctx, "处理聊天消息失败", "err", err)
-				return
-			}
-		}
-		if d.reply != nil && d.canAutoReply(ctx, lastMessage) {
-			if // err 用于本次流程后续判断的err
-			err := d.reply.Handle(ctx, lastMessage); err != nil {
-				d.logger.ErrorContext(ctx, "处理自动回复失败", "err", err)
-			}
-		}
+		return
+	}
+	entry.messages = append(entry.messages, chat)
+	// 已停止的分发器不再投递：直接清空缓冲并回收窗口，避免账号停止后产生新的投递任务。
+	if d.stopped {
+		entry.messages = nil
+		delete(d.debounceTimers, chat.ChatID)
+		d.debounceMu.Unlock()
+		return
+	}
+	// 超限立即投递当前累积的全部消息并开启新窗口，绝不丢弃最旧、绝不整体拒绝。
+	if len(entry.messages) >= MessageAggregateMaxParts || windowRuneCount(entry.messages) >= MessageAggregateMaxRunes {
+		// batch 是本轮立即投递的全部累积消息；合并后必须把窗口清空以开启新窗口。
+		batch := entry.messages
+		entry.messages = nil
+		// aggregate 是合并后的单条对外投递消息，在锁内完成纯内存字段合并。
+		aggregate := d.beginAggregateFlushLocked(entry, batch)
+		d.debounceMu.Unlock()
+		go d.deliverAggregate(entry, aggregate.ChatID, aggregate)
+		return
+	}
+	// 重新计时：买家仍在连发时推迟投递，把后续消息纳入同一窗口。
+	if entry.timer != nil {
+		entry.timer.Stop()
+	}
+	// deadline 是本窗口的代数标记，用于让已被新窗口取代的旧定时器回调放弃投递。
+	deadline := time.Now()
+	entry.deadline = deadline
+	entry.timer = time.AfterFunc(MessageAggregateWindow, func() {
+		d.onAggregateWindowElapsed(entry, deadline)
 	})
+	d.debounceMu.Unlock()
 }
 
-// stop 取消所有防抖定时器，不持锁等待回调任务；回调任务由 Account lifecycle 等待。
+// onAggregateWindowElapsed 在聚合窗口到期时把窗口内累积的消息整体取出并投递。
+// entry 是窗口所属的会话状态；deadline 是回调创建时的窗口代数，不匹配时说明窗口已被新消息重置。
+func (d *messageDispatcher) onAggregateWindowElapsed(entry *debounceEntry, deadline time.Time) {
+	d.debounceMu.Lock()
+	if entry.deadline != deadline || entry.flushing || len(entry.messages) == 0 {
+		d.debounceMu.Unlock()
+		return
+	}
+	// batch 是本窗口累积的全部消息；取出后立即清空窗口，避免同一批消息被重复投递。
+	batch := entry.messages
+	entry.messages = nil
+	// aggregate 是合并后的单条对外投递消息，在锁内完成纯内存字段合并。
+	aggregate := d.beginAggregateFlushLocked(entry, batch)
+	d.debounceMu.Unlock()
+	d.deliverAggregate(entry, aggregate.ChatID, aggregate)
+}
+
+// beginAggregateFlushLocked 标记该会话进入 in-flight 状态并合并本轮累积消息。
+// 调用方必须持有 debounceMu；entry 是会话状态，batch 是本轮要投递的全部累积消息。
+// 返回值是合并后的单条对外消息，其字段口径由 aggregateWindowMessages 决定。
+func (d *messageDispatcher) beginAggregateFlushLocked(entry *debounceEntry, batch []ChatMessage) ChatMessage {
+	if entry.timer != nil {
+		entry.timer.Stop()
+		entry.timer = nil
+	}
+	// 清零代数：任何仍在排队的旧定时器回调都必须因代数不匹配而放弃投递。
+	entry.deadline = time.Time{}
+	entry.flushing = true
+	return aggregateWindowMessages(batch, d.logger)
+}
+
+// deliverAggregate 在锁外投递一轮聚合消息，并在本轮结束后按需立即以 pending 开启下一轮。
+// entry 是会话状态，chatID 用于核对 map 中的窗口归属；aggregate 是本轮已合并的对外消息。
+// 投递期间不得持有 debounceMu，handler、回复服务与数据库 I/O 均在本方法内执行。
+func (d *messageDispatcher) deliverAggregate(entry *debounceEntry, chatID string, aggregate ChatMessage) {
+	for {
+		// accepted 表示本轮是否被账号生命周期接纳；拒绝时账号正在停止，不得无限重放。
+		accepted := d.deliverAggregateRound(chatID, aggregate)
+		if !accepted {
+			d.abandonAggregateFlush(entry, chatID)
+			return
+		}
+		// next 是本轮结束后 pending 中立即可投递的下一批合并消息；hasNext 表示是否仍需继续投递。
+		next, hasNext := d.settleAggregateFlush(entry, chatID)
+		if !hasNext {
+			return
+		}
+		aggregate = next
+	}
+}
+
+// deliverAggregateRound 执行单轮投递：业务旁路与自动回复链都在锁外进行。
+// chatID 是会话标识，aggregate 是本轮合并后的对外消息；返回值表示本轮是否被账号生命周期接纳。
+func (d *messageDispatcher) deliverAggregateRound(chatID string, aggregate ChatMessage) bool {
+	// ctx、finish、ok 分别是本轮投递任务的上下文、释放函数及生命周期接纳结果。
+	ctx, finish, ok := d.beginTask()
+	if !ok {
+		// 生命周期拒绝说明账号正在停止：本轮消息不再重放，避免对已停止账号产生无限重试。
+		d.logger.Warn("聚合投递被账号生命周期拒绝", "chat_id", chatID, "parts", len(aggregate.Parts))
+		return false
+	}
+	defer finish()
+	// 聚合回复链路的日志统一带账号与会话，回复决策与发送失败无需再逐条补参。
+	ctx = logging.With(ctx, slog.String("account", d.cookieID), slog.String("chat_id", chatID), slog.String("item_id", aggregate.ItemID))
+	// handler 保存当前可选业务处理器；旧集成不实现聊天旁路时保持兼容。
+	handler := d.currentHandler()
+	if handler != nil {
+		// err 保存聊天旁路处理错误；失败时本轮不再进入自动回复链，避免基于未落库事实回复。
+		if err := handler.HandleChatMessage(ctx, aggregate); err != nil {
+			d.logger.ErrorContext(ctx, "处理聊天消息失败", "err", err)
+			return true
+		}
+	}
+	if d.reply != nil && d.canAutoReply(ctx, aggregate) {
+		// err 保存自动回复链错误；失败仅记录日志，不影响下一轮聚合。
+		if err := d.reply.Handle(ctx, aggregate); err != nil {
+			d.logger.ErrorContext(ctx, "处理自动回复失败", "err", err)
+		}
+	}
+	return true
+}
+
+// abandonAggregateFlush 在生命周期拒绝投递时在锁内收尾：清空该会话的 pending 与 in-flight 守卫，
+// 并在窗口仍属于本 entry 时回收它，避免会话永久卡在不可投递状态。
+// entry 是会话状态，chatID 用于核对 map 中的窗口归属；本方法只做纯内存清理，不触发任何投递。
+func (d *messageDispatcher) abandonAggregateFlush(entry *debounceEntry, chatID string) {
+	d.debounceMu.Lock()
+	defer d.debounceMu.Unlock()
+	if len(entry.pending) > 0 {
+		// 账号正在停止且无法投递：记录被放弃的消息条数，不记录正文，避免泄露买家内容。
+		d.logger.Warn("账号停止时放弃未投递的聚合缓冲", "chat_id", chatID, "dropped", len(entry.pending))
+	}
+	entry.pending = nil
+	entry.messages = nil
+	entry.flushing = false
+	if entry.timer != nil {
+		entry.timer.Stop()
+		entry.timer = nil
+	}
+	entry.deadline = time.Time{}
+	// current 是 map 中该会话当前的窗口；只有仍指向本 entry 时才回收，避免误删 stop 之后重建的窗口。
+	if current, ok := d.debounceTimers[chatID]; ok && current == entry {
+		delete(d.debounceTimers, chatID)
+	}
+}
+
+// settleAggregateFlush 在锁内结束本轮投递：pending 非空时按聚合上限切出下一批并保持 in-flight 守卫，
+// 否则清除守卫并在窗口仍属于本 entry 时回收它。
+// entry 是会话状态，chatID 用于核对 map 中的窗口归属；返回值是下一批合并消息与是否仍需继续投递。
+func (d *messageDispatcher) settleAggregateFlush(entry *debounceEntry, chatID string) (ChatMessage, bool) {
+	d.debounceMu.Lock()
+	defer d.debounceMu.Unlock()
+	// current 是 map 中该会话当前的窗口；stop 会重建整张表，因此不再指向本 entry 说明账号已停止。
+	current, stillOwned := d.debounceTimers[chatID]
+	if !stillOwned || current != entry {
+		// stop 之后不得再从 pending 起新轮次投递：清空缓冲并解除守卫，本轮到此为止。
+		entry.pending = nil
+		entry.messages = nil
+		entry.flushing = false
+		return ChatMessage{}, false
+	}
+	if len(entry.pending) > 0 {
+		// batch 是 pending 中满足条数与 rune 上限的最长前缀；剩余部分留给再下一轮，绝不丢弃。
+		batch := takeAggregateBatch(entry.pending)
+		entry.pending = entry.pending[len(batch):]
+		// 保持 in-flight 守卫：本轮未结束前新到达的消息继续进入 pending，禁止并发投递。
+		entry.flushing = true
+		return aggregateWindowMessages(batch, d.logger), true
+	}
+	entry.flushing = false
+	// 走到这里说明 map 仍指向本 entry，可以安全回收。
+	delete(d.debounceTimers, chatID)
+	return ChatMessage{}, false
+}
+
+// stop 取消所有聚合定时器并清空未投递的累积与 pending 缓冲，不持锁等待回调任务；
+// pending 在 stop 时必须一并清空且不得触发投递；回调任务由 Account lifecycle 等待。
+// stop 可重复调用；停止后的调度只累积不投递，避免账号停止后仍产生新的投递任务。
 func (d *messageDispatcher) stop() {
 	d.debounceMu.Lock()
 	defer d.debounceMu.Unlock()
-	// entry 表示当前遍历过程中的entry
+	d.stopped = true
+	// entry 表示当前遍历过程中的一个会话聚合窗口。
 	for _, entry := range d.debounceTimers {
 		if entry.timer != nil {
 			entry.timer.Stop()
+			entry.timer = nil
 		}
+		// 清零代数让仍在排队的旧定时器回调放弃投递；清空缓冲保证 stop 之后不再触发任何投递。
+		entry.deadline = time.Time{}
+		entry.messages = nil
+		entry.pending = nil
 	}
 	d.debounceTimers = make(map[string]*debounceEntry)
 }

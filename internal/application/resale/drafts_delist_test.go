@@ -100,8 +100,8 @@ func newListedDraftFixture(t *testing.T) *delistFixture {
 	publisher := &fakeDraftPublisher{result: DraftPublishResult{ItemID: delistFixtureListedItemID, ItemURL: delistFixtureListedItemURL}}
 	// delister 是默认成功的下架端口；需要失败形态的用例会自行改写它的 err。
 	delister := &fakeDraftDelister{}
-	// service、serviceErr 是草稿服务及其构造错误。
-	service, serviceErr := NewDraftService(drafts, purchases, inspectionService, nil, publisher, delister)
+	// service、serviceErr 是草稿服务及其构造错误；knowledgeSyncer 传 nil 表示本用例不装配知识库同步端口。
+	service, serviceErr := NewDraftService(drafts, purchases, inspectionService, nil, publisher, delister, nil)
 	if serviceErr != nil {
 		t.Fatalf("NewDraftService: %v", serviceErr)
 	}
