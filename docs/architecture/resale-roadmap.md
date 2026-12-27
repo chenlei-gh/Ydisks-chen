@@ -1706,7 +1706,7 @@ needed in a foreign key constraint
 - **虚拟类目 / 多规格 / 写频率阈值仍未实测**：虚拟类目改价在平台层被**默认拒绝**（`itemEditIsVirtualCategory`），这是「证据不足即拒绝」的保守设计，**不代表已验证虚拟类目不可改价**；120 秒间隔与日上限 10 次均为**未验证的保守初值**，验证后由维护者单独调整。
 - **不得宣称 `downshelf` 生产可用**：该端点契约仍未实测（见 §6.7 与 §7），本批未改变这一状态。
 - `ErrItemEditRejected` 判据（ret 成功 + `data.success` 为真 bool 且为 false）**仍无真实账号证据**。
-- `itemResellDO` 保守误拒风险仍在：需要第二件不同实物类目的商品实测才能判定是否放宽。
+- ~~`itemResellDO` 保守误拒风险仍在：需要第二件不同实物类目的商品实测才能判定是否放宽。~~ **已由 §6.14 收口（2026-12-27）**：使用者用标准实物类目「水杯 → 保温杯」实测证明普通自发实物商品的 `editDetail` 快照不含该节点，本轮已移除该判据。
 - `internal/xianyu/mtop/downshelf_live_probe_test.go` 保持**未跟踪、不提交、不删除**（见 §6.7）。
 - `docs/wiki/` 仍无转卖专题页（见 §7 文档缺口），本批未补。
 
@@ -1873,7 +1873,7 @@ needed in a foreign key constraint
 **三条关键设计判断（后续不得推翻）**
 
 1. **409 只收窄到四道快照闸门**（`ErrItemEditVirtualCategory` / `ErrItemEditMultiSKU` / `ErrItemEditNotOnSale` / `ErrItemEditNotDecrease`）。裸 `ErrItemEditNotSent` 覆盖的**参数无效、签名令牌始终缺失、载荷构造失败**三条路径**保持 502**：令牌缺失是凭证不可用、载荷构造失败是服务端缺陷，报成「本地闸门拦下」会误导使用者。
-2. **透出原因必须闭集安全**。平台 `itemStatus` 等字段原值**绝不回显**：`ItemEditGateError.Reason` 仅供诊断与日志，`SafeDetail` 只允许平台层 5 个 `itemEditVirtualReason*` 固定常量；传输层按 `Kind` 渲染固定中文文案。
+2. **透出原因必须闭集安全**。平台 `itemStatus` 等字段原值**绝不回显**：`ItemEditGateError.Reason` 仅供诊断与日志，`SafeDetail` 只允许平台层 5 个 `itemEditVirtualReason*` 固定常量（**后由 §6.14 移除 `itemEditVirtualReasonNoResellNode`，现为 4 个**）；传输层按 `Kind` 渲染固定中文文案。
 3. **不放宽 `itemEditVirtualCategoryKeywords`**。使用者测试商品「【自动发货】英语单词速记课程」类目「软件/网站开发」**确实是虚拟商品**；第八批实测虚拟课程 `1104794589295` → `FAIL_BIZ_USER_NOT_AUTH`。对「不要单靠类目名子串一刀切」的回应方向是**补充判定依据**（已透出具体原因让使用者区分「平台规则」与「本仓库证据不足」），**不是删关键词**。总原则：**闸门判定保持严格，但错误面必须诚实**。
 
 **以下命令全部在 macOS arm64、`go1.26.4`、`node v24.24.0`、`golangci-lint 2.12.2` 上实际执行并通过**
@@ -1979,6 +1979,73 @@ needed in a foreign key constraint
 - 本轮未做压货调度自动降价、未做自动下单付款、未做自动上架；路线图任何章节**不得**把本轮描述为「系统自动降价」或「全自动买卖」。
 - 虚拟类目 / 多规格 / 写频率阈值仍未实测（沿用 §6.10 与 §8.2.1 的结论，本轮未改变）。`ErrItemEditRejected` 判据仍无真实账号证据。
 
+### 6.14 v1.0 冻结期第二轮缺陷修复验证证据（2026-12-27 实测）
+
+本轮**不是新批次**，而是 §8.4 冻结期内由使用者复测报告的两处缺陷收口（§8.4 第 3 条情形①「使用者报告真实闭环缺陷」）。本轮**零新增平台请求**：改动只落在平台层本地判定与前端展示文案，不新增任何 MTOP 出站调用，也不改变写载荷形态。
+
+**背景**：§6.13 的四处修复经使用者更新重启后复测，3 项通过（行情搜索命中总数、改价审计改前价、下架后关闭改价面板），另 1 项暴露新问题。
+
+**两处缺陷与根因（已核实代码，非推测）**
+
+| # | 使用者报告的现象 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 标准实物类目「水杯 → 保温杯」（商品 `1110490990576`）改价仍返回 409：`无法确认为实物类目；快照缺少 itemResellDO 转卖信息节点，形态超出实测范围` | `item_edit.go` 的 `itemEditIsVirtualCategory` 把「快照存在 `itemResellDO`」当成实物判据之一；但 `publish.go:556-580` 证明本仓库发布链路只提交 `itemTypeStr` 与 `itemCatDTO`、**从不携带 `itemResellDO`**，而 `item_edit_payload.go` 的 `itemEditBuildPayload` 是快照全量回填、**既不读取也不伪造**该节点。该判据会把本系统自己发布的实物草稿全部误拒 | 移除 `itemResellDO` 存在性判据与 `itemEditVirtualReasonNoResellNode` 常量，保留「`itemCatDTO` 的 `catId`/`catName` 非空 + 类目名不命中虚拟关键词 + `itemTypeStr == "b"`」三条；写载荷逻辑**不变**（快照有则原样透传，无则不补） |
+| 2 | 被本地闸门拦下的审计行标题为「平台拒绝 · 已向平台发出改价请求」，与原因行「平台零写请求，价格未变」自相矛盾 | 后端 `reprice.go:405-420` 的 `rejected` 同时覆盖「平台明确拒绝」与「读到快照后被平台侧本地闸门拦下（零写请求）」，且 `platform_contacted=true` 的语义是「联系过平台（含读快照，计入频控）」；前端 `types.ts` 把 `rejected` 渲染成「平台拒绝」、`format.ts` 把 `platformContacted=true` 渲染成「已向平台发出改价请求」，两处都把语义收窄了 | **只改前端文案**：`rejected` → 「未生效（已拒绝）」、`platformContacted=true` → 「已联系平台」（`false` 仍为「平台零请求」）。后端状态枚举、OpenAPI 契约、DB 与频率闸门统计**零改动**，历史已落库的 `rejected` 审计行同时消除矛盾 |
+
+**三条关键设计判断（后续不得推翻）**
+
+1. **移除 `itemResellDO` 判据不等于放宽虚拟类目防护**。类目名关键词表、`itemCatDTO` 完整性、`itemTypeStr == "b"` 三条判据全部保留；§6.13 第 3 条「不放宽 `itemEditVirtualCategoryKeywords`」仍然有效。
+2. **写载荷不得伪造快照中不存在的节点**。`itemEditBuildPayload` 的全量回填语义（快照有什么就写什么）不变；`TestItemEditPriceSucceedsWithoutResellNode` 断言写载荷中不出现 `itemResellDO`。
+3. **`platform_contacted` 的语义不变**：它是频率闸门（120 秒间隔 / 每日 10 次）的权威统计字段，**不得**为了文案好看改成 `false`；只修展示文案。
+
+**本轮新增 / 修改测试**
+
+| 文件 | 变更 | 说明 |
+| --- | --- | --- |
+| `internal/xianyu/mtop/item_edit_test.go` | 改 3 + 增 2 | `TestItemEditIsVirtualCategoryRejectsUnconfirmedSnapshots` 的「缺少转卖信息节点」用例改为断言**放行**；`TestItemEditDetailExposesVirtualReason` 改用「类目名命中关键词」覆盖 `VirtualReason` 透出；`TestItemEditGateErrorSafeDetailIsFixedConstant` 的闭集由 5 项改为 4 项；新增 `TestItemEditDetailTreatsSelfPublishedPhysicalAsPhysical`（读取阶段认定实物）与 `TestItemEditPriceSucceedsWithoutResellNode`（改价成功且写载荷不伪造节点） |
+| `frontend/app/features/resale/format.test.ts` | 改 2 | `rejected` 断言改为「未生效（已拒绝）」；`platformContacted=true` 断言改为「已联系平台」 |
+| `frontend/app/features/resale/pages/ResaleDrafts.test.tsx` | 改 1 + 增 1 | 既有审计用例改为断言「已联系平台」且**不含**「已向平台发出改价请求」；新增 `gateRejectedRepriceEvent` 夹具与「平台侧快照闸门拦下的审计行不得把联系事实渲染成已发出改价请求」用例 |
+
+**变异验证（真的让测试转红，恢复后转绿）**
+
+| 变异 | 捕获结果 |
+| --- | --- |
+| 在 `itemEditIsVirtualCategory` 末尾临时恢复 `itemResellDO` 存在性判据 | `TestItemEditIsVirtualCategoryRejectsUnconfirmedSnapshots`、`TestItemEditDetailTreatsSelfPublishedPhysicalAsPhysical`、`TestItemEditPriceSucceedsWithoutResellNode` **三个用例全部转红**；恢复后全绿 |
+
+**本轮实际执行的本地验证命令（全部通过）**
+
+| 命令 | 结果 |
+| --- | --- |
+| `gofmt -l`（`git ls-files '*.go'` 排除 `internal/webui/static`） | 无输出 |
+| `git diff --check` | 无空白错误（exit=0） |
+| `go vet ./...` | 零告警（exit=0） |
+| `golangci-lint run ./...` | `0 issues.` |
+| `go run ./tools/architecturecheck`（**无参数**） | 通过 |
+| `go run ./tools/apicheck` | 通过 |
+| `go run ./tools/migrationcheck` | 通过 |
+| `go run ./tools/docscheck` | 通过 |
+| `go run ./tools/commentlint -mode check -root .` | 通过 |
+| `npm --prefix frontend run comments:check` | 通过 |
+| `npm --prefix frontend run typecheck` | 零报错 |
+| `npm --prefix frontend run api:check` | 无漂移 |
+| `go test ./... -count=1` | 62 个包全部 `ok`，零 FAIL |
+| `npm --prefix frontend run test` | 149 files / 1259 tests 全绿 |
+| `npm run build --prefix frontend` | 通过 |
+| `npx vitest run bundleBoundary.test.ts` | 3 tests 全绿 |
+| `make smoke` | exit=0，`冒烟通过` |
+
+**嵌入产物差异归因（字节级核实，非推演）**：`internal/webui/static` 重建后共 11 个 chunk 哈希变化、文件总数仍为 **62**。逐字节比对确认：`format-B24OFpYa.js` 相对上一版**仅含** `rejected:"未生效（已拒绝）"` 与 `"已联系平台"` 两处文案替换；`ResaleDrafts-Qll7Povk.js` 相对上一版**仅含** `format` chunk 文件名哈希更新；其余 9 个 chunk 仅 import 哈希或 `__vite__mapDeps` 映射表变化，**无任何夹带变更**。
+
+**注释口径同步**：本轮同时把 `item_edit.go` 中 3 处仍写「本仓库证据不足 / 快照形态超出实测范围」的旧注释（`ItemEditDetail.VirtualReason` 字段、常量组、`EditItemPrice` 闸门说明）统一为「平台规则拒绝 / 快照类目事实缺失」，与 `itemEditIsVirtualCategory` 自身注释及测试说明保持一致。
+
+**诚实声明**
+
+- **「无 `itemResellDO` 的普通自发实物商品调用 `edit` 写接口」仍未经真实账号实测**。已验证的只有：写载荷构造不依赖该节点、发布链路不携带该节点、`edit` 响应本身也不返回该节点（§8.2.1 契约 2）。推断可正常写入，但**必须由使用者用一件临时测试实物商品单次复测确认**（写入成功 + 回读价格一致 + 其余字段无损），测完立刻下架。
+- 本轮**未新增迁移**（`goose_db_version` 上限仍为 `00073`），不涉及新的三方言风险。
+- **运行中的服务未重启**（需使用者同意）：本轮两处修复在运行中的实例上尚未生效。
+- **本轮未重跑覆盖率与并发门禁**：`make cover`、`make cover-frontend`（`npm --prefix frontend run test:coverage`）、`make test-server-race`、`make cover-browser` 本轮**均未执行**，因此本节**不产出任何覆盖率百分比**；不得沿用 §6.13 的 90.5% / 93.93% 作为本轮数字。`make cover-browser` 已知因冻结滑块测试 `duration_ms` 越界失败（见 §6.13），本轮 `internal/browser` 零改动、状态不变。
+- 虚拟类目 / 多规格 / 写频率阈值仍未实测（沿用 §6.10 与 §8.2.1 的结论，本轮未改变）。`ErrItemEditRejected` 判据仍无真实账号证据。
+
 ## 7. 遗留与风险
 
 | 项 | 说明 |
@@ -2024,6 +2091,7 @@ needed in a foreign key constraint
 | 第九批（2026-12-27）：`make cover-browser` 未通过 | 冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的 `duration_ms` 越界（实测 1774–1874 > 上限 1300），`moves` / `vertical_span` / `overshoot` 均合规且滑块验证成功。`internal/browser` 本批零改动；同一断言在 §6.1 已记录为既有环境性失败；不带 `-coverprofile` 时同代码 `ok`。**本批不修复**（文件属冻结范围），浏览器覆盖率数字本轮**未产出**。详见 §6.12 |
 | 第九批（2026-12-27）：运行中的服务未应用 `00073` | 运行中的实例仍是第八批之前的旧二进制：`goose_db_version MAX = 72`，`resale_reprice_events` 表不存在，`GET /api/v1/resale/reprice-events` 返回 404。**本批未重启服务**（需使用者同意）。本批的改价界面与审计列表在运行中的实例上**尚不可用**，需备份 SQLite 后用最新代码重启 |
 | v1.0 冻结期缺陷修复（2026-12-27）：四处使用者实测缺陷已收口 | 本地闸门拦下改价误报 502（现为 **409 + 闸门类型闭集文案**）、改价审计改前价记 0（现如实记录平台快照售价）、下架后仍显示改价输入框（现下架成功后关闭面板且失败不动面板）、行情搜索把「平台未提供总量」渲染成命中 0 条（现区分「平台命中 N 条」与「平台未给出命中总数」）。**证据见 §6.13**。遗留：①**运行中的服务未重启**，四处修复在运行中的实例上尚未生效；② `AfterPriceCents` 语义在 DB 层（`db/resale_reprice.go:29`「改价目标价」）与应用层（`reprice.go`「改价后平台实际生效售价」）**注释仍不一致**，openapi 与 server DTO 采信 DB 口径，**本轮不修**但已确保 rejected 分支 `AfterPriceCents` 保持 0 不加剧；③ 实物类目复测仍缺真实 `catName` 证据；④ `make cover-browser` 仍因冻结文件失败 |
+| v1.0 冻结期第二轮缺陷修复（2026-12-27）：普通自发实物改价误拒 + 审计文案自相矛盾 | ① `itemResellDO` 存在性判据已移除（保留 `itemCatDTO` + 虚拟关键词表 + `itemTypeStr == "b"` 三条），普通自发实物商品不再被本地闸门误拒；② 前端审计文案改为「未生效（已拒绝）」·「已联系平台」，不再与「平台零写请求」矛盾，后端枚举、OpenAPI、DB 与频率闸门统计零改动。**证据见 §6.14**。遗留：**「无 `itemResellDO` 的普通自发实物调用 `edit` 写接口」仍未经真实账号实测**，需使用者用一件临时测试实物商品单次复测确认 |
 
 ### 7.1 已收口的历史校核项（2026-12-26 核实代码归档）
 
@@ -2102,7 +2170,7 @@ needed in a foreign key constraint
 
 **仍未验证、不得宣称的部分**：
 
-- **虚拟类目未测**：另一件虚拟课程商品 `1104794589295` 返回 `FAIL_BIZ_USER_NOT_AUTH::用户非当前宝贝所有者`（**属商品归属问题，非风控、未触发验证码**），因此**虚拟类目能否用 `edit` 改价仍无证据**；外部线索指向虚拟类目可能被 `FAIL_BIZ_PC_NOT_SUPPORT_PUBLISH_OR_EDIT` 拦下。第八批已按此结论实现为**默认拒绝改价**（`itemEditIsVirtualCategory` + `ErrItemEditVirtualCategory`，写请求发出前拦下），**这是「证据不足即拒绝」的保守设计，不代表已验证虚拟类目不可改价**。
+- **虚拟类目未测**：另一件虚拟课程商品 `1104794589295` 返回 `FAIL_BIZ_USER_NOT_AUTH::用户非当前宝贝所有者`（**属商品归属问题，非风控、未触发验证码**），因此**虚拟类目能否用 `edit` 改价仍无证据**；外部线索指向虚拟类目可能被 `FAIL_BIZ_PC_NOT_SUPPORT_PUBLISH_OR_EDIT` 拦下。第八批已按此结论实现为**默认拒绝改价**（`itemEditIsVirtualCategory` + `ErrItemEditVirtualCategory`，写请求发出前拦下），**这是「证据不足即拒绝」的保守设计，不代表已验证虚拟类目不可改价**。**2026-12-27 更正**：原先第四条实物判据「快照必须存在 `itemResellDO`」已被 §6.14 移除——使用者实测证明普通自发实物商品的 `editDetail` 快照不含该节点，而本仓库发布链路本身就不提交它；现判据为「`itemCatDTO` 非空 + 类目名不命中虚拟关键词 + `itemTypeStr == "b"`」三条。
 - **写频率阈值未测**：社区共识「1 次/分钟、日上限 20 次、`RGV587` 熔断 10 分钟」**未在本仓库实测**。第八批已按更保守初值实现（120 秒间隔、日上限 10 次、不确定即熔断），验证后由维护者单独调整。
 - **多规格商品未测**：探针对 `itemSkuList` 非空一律拒绝写入；多规格改价的请求形态未验证。第八批已实现为**写请求发出前本地拒绝**（`ErrItemEditMultiSKU`）。
 - **`downshelf` 端点仍未实测**：`mtop.taobao.idle.item.downshelf/2.0/` 的真实响应形态、业务码与风控阈值**均未验证**，第六批**不得宣称下架在生产可用**。

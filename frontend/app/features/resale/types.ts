@@ -984,7 +984,7 @@ export interface ResaleRepriceEvent {
   floorPrice: string;
   /** status 是本次尝试的结果；uncertain 必须显式提示不可自动重放。 */
   status: ResaleRepriceStatus;
-  /** platformContacted 表示本次尝试是否真的向平台发出了请求；本地闸门拦下时为 false。 */
+  /** platformContacted 表示本次尝试是否联系过平台（含读取快照）；应用层本地闸门拦下时为 false。 */
   platformContacted: boolean;
   /** reason 是可直接展示的中文原因摘要；不含任何凭证与商品标题正文。 */
   reason: string;
@@ -992,10 +992,14 @@ export interface ResaleRepriceEvent {
   createdAt: number;
 }
 
-/** RESALE_REPRICE_STATUS_LABELS 保存改价审计状态到中文标签的固定映射；未知取值由调用方回落到原始标识。 */
+/**
+ * RESALE_REPRICE_STATUS_LABELS 保存改价审计状态到中文标签的固定映射；未知取值由调用方回落到原始标识。
+ * rejected 必须用中性文案：服务端该状态同时覆盖「平台明确拒绝」与「读到快照后被平台侧本地闸门拦下（零写请求）」，
+ * 写成「平台拒绝」会与审计原因里的「平台零写请求，价格未变」自相矛盾。
+ */
 export const RESALE_REPRICE_STATUS_LABELS: Readonly<Record<ResaleRepriceStatus, string>> = {
   applied: '已生效',
-  rejected: '平台拒绝',
+  rejected: '未生效（已拒绝）',
   uncertain: '结果不确定',
   skipped: '本地闸门拦下',
 };

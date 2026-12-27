@@ -130,7 +130,7 @@ type ItemEditDetail struct {
 	// IsVirtual 表示是否按虚拟类目处理；无法确认为实物类目时即为 true。
 	IsVirtual bool
 	// VirtualReason 给出无法确认为实物类目的具体原因；已确认实物时为空串。
-	// 它让调用方能区分「平台规则拒绝」与「本仓库证据不足」，从而给出不同的人工处理建议。
+	// 它让调用方能区分「平台规则拒绝」与「快照类目事实缺失」，从而给出不同的人工处理建议。
 	VirtualReason string
 	// Snapshot 是全量原始快照，只允许用于构造写载荷，禁止写入日志、错误或任何响应。
 	Snapshot map[string]any
@@ -419,7 +419,7 @@ func itemEditInt64(value any) (int64, bool) {
 type itemEditVirtualCategoryReason string
 
 // 拒绝原因常量：每个常量对应 itemEditIsVirtualCategory 里的一条判定，
-// 让使用者能区分「类目本身是虚拟的」与「快照形态超出实测范围」，
+// 让使用者能区分「类目本身命中虚拟关键词」与「快照缺少类目事实」，
 // 而不是只看到一句无法确认为实物类目。
 const (
 	// itemEditVirtualReasonNoCategory 表示快照没有类目节点，类目事实缺失。
@@ -430,26 +430,27 @@ const (
 	itemEditVirtualReasonKeyword itemEditVirtualCategoryReason = "类目名命中虚拟或服务类关键词"
 	// itemEditVirtualReasonItemType 表示商品类型不是实测实物取值。
 	itemEditVirtualReasonItemType itemEditVirtualCategoryReason = "商品类型 itemTypeStr 不是实测实物取值"
-	// itemEditVirtualReasonNoResellNode 表示快照缺少转卖信息节点，形态超出本仓库实测范围。
-	// 这是保守误拒最可能命中的一条：平台可能对某些实物类目不下发该节点。
-	itemEditVirtualReasonNoResellNode itemEditVirtualCategoryReason = "快照缺少 itemResellDO 转卖信息节点，形态超出实测范围"
 )
 
 // itemEditIsVirtualCategory 判断快照是否无法确认为实物类目，并给出具体原因。
 //
-// 判定规则（保守，宁可误拒不可误放）：只有同时满足下列四条才认定实物，否则一律按虚拟类目处理。
+// 判定规则（保守，宁可误拒不可误放）：只有同时满足下列三条才认定实物，否则一律按虚拟类目处理。
 //  1. itemCatDTO 存在，且 catId 与 catName 均非空；
 //  2. catName 不命中 itemEditVirtualCategoryKeywords 中的任何关键词；
-//  3. itemTypeStr 精确等于实测实物取值 "b"；
-//  4. itemResellDO 节点存在（editDetail 实测具备该节点，缺失说明快照形态超出实测范围）。
+//  3. itemTypeStr 精确等于实测实物取值 "b"。
 //
-// 依据：本仓库唯一实测通过的样本是实物类目单规格在售商品；虚拟类目改价没有任何实测证据，
-// 外部线索指向虚拟类目可能被 FAIL_BIZ_PC_NOT_SUPPORT_PUBLISH_OR_EDIT 拦下。
-// 平台字段无法穷举枚举，这正是本规则默认拒绝、只对实测形态放行的原因。
+// 依据：虚拟类目改价没有任何实测证据，外部线索指向虚拟类目可能被
+// FAIL_BIZ_PC_NOT_SUPPORT_PUBLISH_OR_EDIT 拦下，因此平台层默认拒绝。
+//
+// 为什么不再要求 itemResellDO 存在：2026-12-27 使用者实测证明，普通自发实物商品
+// （商品 1110490990576，标准实物类目「水杯 → 保温杯」）的 editDetail 快照不含 itemResellDO，
+// 而本仓库的发布链路（publish.go）本来就只提交 itemTypeStr 与 itemCatDTO、从不携带该节点。
+// 把它当成实物判据会把本系统自己发布的实物草稿全部误拒，而写载荷构造（item_edit_payload.go）
+// 是快照全量回填、既不读取也不伪造 itemResellDO，因此移除该判据不会改变写载荷形态。
 //
 // 返回值是非空的中文拒绝原因；空串表示已确认为实物类目。
 // 返回原因而不只是布尔，是为了让使用者能自己判断「该不该去平台手工改价」：
-// 命中关键词与缺少转卖节点的后果完全不同，前者是平台规则，后者只是本仓库证据不足。
+// 类目事实缺失与命中虚拟关键词的后果不同，前者需要补事实，后者是平台规则。
 func itemEditIsVirtualCategory(snapshot map[string]any) itemEditVirtualCategoryReason {
 	// cat 是快照里的类目节点；缺失即无法确认类目。
 	cat := mapFromAny(snapshot["itemCatDTO"])
@@ -470,10 +471,6 @@ func itemEditIsVirtualCategory(snapshot map[string]any) itemEditVirtualCategoryR
 	// itemTypeStr 是平台给出的商品类型文本；只有实测取值才算实物。
 	if strings.TrimSpace(mtopString(snapshot["itemTypeStr"])) != itemEditPhysicalItemTypeStr {
 		return itemEditVirtualReasonItemType
-	}
-	// exists 表示快照是否给出转卖信息节点；缺失说明快照形态超出实测范围，按无法确认处理。
-	if _, exists := snapshot["itemResellDO"]; !exists {
-		return itemEditVirtualReasonNoResellNode
 	}
 	return ""
 }
@@ -636,7 +633,7 @@ func (c *ClientImpl) EditItemPrice(ctx context.Context, cookiesStr, itemID strin
 		return nil, detailErr
 	}
 	// 四道本地闸门按虚拟类目、多规格、非在售、只降不涨的顺序判定；任何一道不通过都不得发出写请求。
-	// 虚拟类目拒绝必须带上具体原因：使用者需要知道是平台规则还是本仓库证据不足，才能决定是否手工到平台改价。
+	// 虚拟类目拒绝必须带上具体原因：使用者需要知道是平台规则还是快照类目事实缺失，才能决定是否手工到平台改价。
 	if detail.IsVirtual {
 		return nil, errors.Join(
 			fmt.Errorf("%w: %s", ErrItemEditVirtualCategory, detail.VirtualReason),

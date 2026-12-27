@@ -373,11 +373,14 @@ export const formatProfitTruncation = (truncated: boolean): string => (truncated
 /**
  * formatRepriceStatus 把改价审计状态转换为中文标签；未知取值回落到原始标识，避免出现空白标签。
  * uncertain 必须让使用者一眼看出不可自动重放，而不是渲染成普通状态文字。
+ * rejected 必须保持中性：该状态同时覆盖平台明确拒绝与平台侧本地闸门拦下（零写请求），具体原因在审计原因行展示。
  */
 export const formatRepriceStatus = (status: ResaleRepriceStatus | string): string => RESALE_REPRICE_STATUS_LABELS[status as ResaleRepriceStatus] ?? status;
 
 /**
- * formatRepricePlatformContact 把改价审计是否真的联系过平台转换为展示文本。
- * 本地闸门拦下时平台零请求，页面必须区分它与真正发出的改价，避免使用者以为价格已经变动。
+ * formatRepricePlatformContact 把改价审计是否联系过平台转换为展示文本。
+ * 服务端该字段的语义是「是否联系过平台（含读取快照，计入频率统计）」，不等于「已发出改价写请求」；
+ * 写成「已发出改价请求」会与「平台零写请求」的审计原因自相矛盾，因此只陈述联系事实。
+ * 应用层本地闸门拦下时平台零请求，必须与联系过平台的尝试一眼区分。
  */
-export const formatRepricePlatformContact = (platformContacted: boolean): string => (platformContacted ? '已向平台发出改价请求' : '平台零请求');
+export const formatRepricePlatformContact = (platformContacted: boolean): string => (platformContacted ? '已联系平台' : '平台零请求');

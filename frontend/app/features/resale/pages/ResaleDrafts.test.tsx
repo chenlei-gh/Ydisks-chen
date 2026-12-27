@@ -168,6 +168,14 @@ const skippedRepriceEvent: ResaleRepriceEvent = {
   reason: '距上次改价不足 120 秒，本次尝试被本地频率闸门拦下', createdAt: 1700000600,
 };
 
+// gateRejectedRepriceEvent 是平台侧本地快照闸门拦下的改价审计行：已联系平台（读过快照）但平台零写请求，
+// 标题文案不得出现「平台拒绝 · 已向平台发出改价请求」这种与原因行自相矛盾的组合。
+const gateRejectedRepriceEvent: ResaleRepriceEvent = {
+  id: 303, purchaseId: 8, draftId: 24, cookieId: 'cookie-a', itemId: 'item-9002',
+  beforePrice: '999.99', afterPrice: '0.00', floorPrice: '700.00', status: 'rejected', platformContacted: true,
+  reason: '平台侧本地闸门拦下改价（平台零写请求，价格未变）：类目名命中虚拟或服务类关键词', createdAt: 1700000700,
+};
+
 // LibraryImageIDPickerStub 是注入草稿页的多选图片库选择器替身；未打开时不渲染，打开后提供回传固定主键的入口。
 const LibraryImageIDPickerStub: LibraryImageIDPickerComponent = ({ open, onClose, onSelect }) => (
   open ? (
@@ -1258,7 +1266,8 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     const auditItems = within(screen.getByRole('list')).getAllByRole('listitem');
     expect(auditItems).toHaveLength(2);
     expect(auditItems[0].textContent).toContain('已生效');
-    expect(auditItems[0].textContent).toContain('已向平台发出改价请求');
+    expect(auditItems[0].textContent).toContain('已联系平台');
+    expect(auditItems[0].textContent).not.toContain('已向平台发出改价请求');
     expect(auditItems[0].textContent).toContain(formatUnixSeconds(1700000500));
     expect(auditItems[0].textContent).toContain('采购单 #7 · 草稿 #23 · 账号 cookie-a · 商品 item-9001');
     expect(auditItems[0].textContent).toContain('改前 ¥899.00 → 目标 ¥799.00 · 冻结底价 ¥700.00');
@@ -1266,6 +1275,27 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(auditItems[1].textContent).toContain('平台零请求');
     expect(auditItems[1].textContent).toContain('距上次改价不足 120 秒，本次尝试被本地频率闸门拦下');
     expect(screen.getByRole('button', { name: '收起改价审计' })).toBeTruthy();
+  });
+
+  test('平台侧快照闸门拦下的审计行不得把联系事实渲染成已发出改价请求', /* 当前回调验证 rejected + platformContacted 的标题与零写请求原因不矛盾。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceEventsMock.mockResolvedValue([gateRejectedRepriceEvent]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '查看改价审计' }));
+    await waitFor(/* auditAssertion 等待审计读取完成。 */ () => expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything()));
+
+    // auditItems 是审计列表中的唯一一条尝试。
+    const auditItems = within(screen.getByRole('list')).getAllByRole('listitem');
+    expect(auditItems).toHaveLength(1);
+    expect(auditItems[0].textContent).toContain('未生效（已拒绝）');
+    expect(auditItems[0].textContent).toContain('已联系平台');
+    // 标题不得出现「平台拒绝」与「已向平台发出改价请求」：两者都会与原因行的「平台零写请求」直接矛盾。
+    expect(auditItems[0].textContent).not.toContain('平台拒绝');
+    expect(auditItems[0].textContent).not.toContain('已向平台发出改价请求');
+    expect(auditItems[0].textContent).toContain('平台侧本地闸门拦下改价（平台零写请求，价格未变）');
+    expect(auditItems[0].textContent).toContain('改前 ¥999.99 → 目标 ¥0.00 · 冻结底价 ¥700.00');
   });
 
   test('改价审计读取失败时渲染页内段落而不是第二个错误横幅', /* 当前回调验证审计失败不得污染草稿列表的错误状态，否则页面会出现两个无法区分的失败来源。 */ async () => {

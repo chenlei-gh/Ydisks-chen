@@ -482,15 +482,17 @@ describe('压货提醒展示格式化', /* 当前测试组验证未校准的零�
 describe('受控改价展示格式化', /* 当前测试组验证改价审计状态与平台联系事实不会渲染成空白或被误读。 */ () => {
   test('四种改价审计状态转换为中文标签且未知取值回落原值', /* 当前回调验证不确定状态可辨识，不会被渲染成空标签。 */ () => {
     expect(formatRepriceStatus('applied')).toBe('已生效');
-    expect(formatRepriceStatus('rejected')).toBe('平台拒绝');
+    // rejected 必须保持中性：它同时覆盖平台明确拒绝与平台侧本地闸门拦下（零写请求），不能写成「平台拒绝」。
+    expect(formatRepriceStatus('rejected')).toBe('未生效（已拒绝）');
     expect(formatRepriceStatus('uncertain')).toBe('结果不确定');
     expect(formatRepriceStatus('skipped')).toBe('本地闸门拦下');
     expect(formatRepriceStatus('weird_status')).toBe('weird_status');
     expect(formatRepriceStatus('')).toBe('');
   });
 
-  test('平台联系事实区分真实改价请求与本地闸门拦下', /* 当前回调验证零平台请求不会被误读为价格已变动。 */ () => {
-    expect(formatRepricePlatformContact(true)).toBe('已向平台发出改价请求');
+  test('平台联系事实区分联系过平台与本地闸门拦下', /* 当前回调验证零平台请求不会被误读为价格已变动，且联系事实不会被夸大成已发出改价写请求。 */ () => {
+    // true 只表示联系过平台（含读取快照），不得渲染成「已向平台发出改价请求」，否则会与零写请求的审计原因矛盾。
+    expect(formatRepricePlatformContact(true)).toBe('已联系平台');
     expect(formatRepricePlatformContact(false)).toBe('平台零请求');
   });
 });

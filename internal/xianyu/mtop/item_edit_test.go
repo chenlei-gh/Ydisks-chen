@@ -412,8 +412,9 @@ func TestItemEditDetailParsesStringPrice(t *testing.T) {
 }
 
 // TestItemEditIsVirtualCategoryRejectsUnconfirmedSnapshots 验证虚拟类目保守判定与具体拒绝原因：
-// 只有同时满足类目节点完整、类目名不命中关键词、itemTypeStr 为实测取值、存在转卖信息节点时才认定实物；
+// 只有同时满足类目节点完整、类目名不命中关键词、itemTypeStr 为实测取值时才认定实物；
 // 每条不成立都必须给出对应的原因，而不是笼统的「无法确认为实物类目」。
+// 快照缺少 itemResellDO 必须放行：普通自发实物商品实测不含该节点，误拒会拦死本仓库发布链路产出的全部实物草稿。
 func TestItemEditIsVirtualCategoryRejectsUnconfirmedSnapshots(t *testing.T) {
 	// cases 逐一给出快照改写方式与期望原因；改写为 nil 表示直接使用实测形态快照。
 	cases := []struct {
@@ -433,7 +434,7 @@ func TestItemEditIsVirtualCategoryRejectsUnconfirmedSnapshots(t *testing.T) {
 			snapshot["itemCatDTO"] = map[string]any{"catId": "50025401", "catName": "游戏点卡"}
 		}, wantReason: itemEditVirtualReasonKeyword},
 		{name: "商品类型不是实测取值", mutate: func(snapshot map[string]any) { snapshot["itemTypeStr"] = "c" }, wantReason: itemEditVirtualReasonItemType},
-		{name: "缺少转卖信息节点", mutate: func(snapshot map[string]any) { delete(snapshot, "itemResellDO") }, wantReason: itemEditVirtualReasonNoResellNode},
+		{name: "缺少转卖信息节点仍放行", mutate: func(snapshot map[string]any) { delete(snapshot, "itemResellDO") }, wantReason: ""},
 	}
 	// testCase 是当前遍历到的判定用例。
 	for _, testCase := range cases {
@@ -450,9 +451,33 @@ func TestItemEditIsVirtualCategoryRejectsUnconfirmedSnapshots(t *testing.T) {
 }
 
 // TestItemEditDetailExposesVirtualReason 验证读取结果同时给出是否虚拟与具体原因：
-// 调用方需要靠原因区分平台规则拒绝与本仓库证据不足，否则无法给出有用的人工处理建议。
+// 调用方需要靠原因区分「平台规则拒绝」与「快照类目事实缺失」，否则无法给出有用的人工处理建议。
 func TestItemEditDetailExposesVirtualReason(t *testing.T) {
-	// state 是替身状态；删掉转卖信息节点，构造保守误拒最可能命中的形态。
+	// state 是替身状态；把类目改成命中虚拟关键词的形态，构造平台规则层面的拒绝。
+	state := newItemEditTestState()
+	state.snapshot["itemCatDTO"] = map[string]any{"catId": "50025401", "catName": "游戏点卡"}
+	// server 是替身服务。
+	server := startItemEditTestServer(t, state)
+	// client 是改价客户端。
+	client := newItemEditTestClient(server)
+	// detail、err 分别是详情快照与失败原因。
+	detail, err := client.EditItemDetail(context.Background(), itemEditTestCookies, itemEditTestItemID)
+	if err != nil || detail == nil {
+		t.Fatalf("读取详情必须成功: detail=%+v err=%v", detail, err)
+	}
+	if !detail.IsVirtual {
+		t.Fatal("类目名命中虚拟关键词必须按无法确认实物处理")
+	}
+	if detail.VirtualReason != string(itemEditVirtualReasonKeyword) {
+		t.Errorf("VirtualReason 应为 %q，实际=%q", itemEditVirtualReasonKeyword, detail.VirtualReason)
+	}
+}
+
+// TestItemEditDetailTreatsSelfPublishedPhysicalAsPhysical 验证普通自发实物商品（快照缺少 itemResellDO）
+// 在读取阶段被认定为实物：2026-12-27 使用者实测商品 1110490990576 的 editDetail 快照不含该节点，
+// 而本仓库发布链路本身就不提交它，误拒会拦死全部自发实物草稿。
+func TestItemEditDetailTreatsSelfPublishedPhysicalAsPhysical(t *testing.T) {
+	// state 是替身状态；删掉转卖信息节点，构造普通自发实物的快照形态。
 	state := newItemEditTestState()
 	delete(state.snapshot, "itemResellDO")
 	// server 是替身服务。
@@ -464,11 +489,45 @@ func TestItemEditDetailExposesVirtualReason(t *testing.T) {
 	if err != nil || detail == nil {
 		t.Fatalf("读取详情必须成功: detail=%+v err=%v", detail, err)
 	}
-	if !detail.IsVirtual {
-		t.Fatal("缺少转卖信息节点必须按无法确认实物处理")
+	if detail.IsVirtual {
+		t.Fatalf("缺少转卖信息节点的实物商品必须认定实物，实际原因=%q", detail.VirtualReason)
 	}
-	if detail.VirtualReason != string(itemEditVirtualReasonNoResellNode) {
-		t.Errorf("VirtualReason 应为 %q，实际=%q", itemEditVirtualReasonNoResellNode, detail.VirtualReason)
+	if detail.VirtualReason != "" {
+		t.Errorf("认定实物时 VirtualReason 必须为空，实际=%q", detail.VirtualReason)
+	}
+}
+
+// TestItemEditPriceSucceedsWithoutResellNode 验证缺少 itemResellDO 的普通自发实物商品可以完成改价，
+// 且写载荷不会凭空伪造该节点：全量覆盖语义下凭空补字段会改变平台侧商品形态。
+func TestItemEditPriceSucceedsWithoutResellNode(t *testing.T) {
+	// state 是替身状态；删掉转卖信息节点，构造普通自发实物的快照形态。
+	state := newItemEditTestState()
+	delete(state.snapshot, "itemResellDO")
+	// server 是替身服务。
+	server := startItemEditTestServer(t, state)
+	// client 是改价客户端。
+	client := newItemEditTestClient(server)
+	// result、err 分别是改价结果与失败原因。
+	result, err := client.EditItemPrice(context.Background(), itemEditTestCookies, itemEditTestItemID, itemEditTestTargetCents)
+	if err != nil || result == nil {
+		t.Fatalf("缺少转卖信息节点的实物改价必须成功: result=%+v err=%v", result, err)
+	}
+	if result.AppliedPriceCents != itemEditTestTargetCents {
+		t.Errorf("生效价应为回读确认的 %d（单位：分），实际=%d", itemEditTestTargetCents, result.AppliedPriceCents)
+	}
+	// observation 是替身观察到的请求事实。
+	observation := state.observe()
+	if observation.PriceRequests != 1 {
+		t.Fatalf("成功改价必须恰好一次写请求，实际=%d", observation.PriceRequests)
+	}
+	// payload 是替身收到的写载荷。
+	payload := observation.FirstPricePayload
+	if payload == nil {
+		t.Fatal("必须捕获到写载荷")
+	}
+	// present 表示写载荷是否凭空补出了转卖信息节点；补出即违反「快照有什么就写什么」的全量回填约定。
+	if _, present := payload["itemResellDO"]; present {
+		t.Error("快照缺少 itemResellDO 时写载荷不得凭空伪造该节点")
 	}
 }
 
@@ -1219,7 +1278,7 @@ func TestItemEditGateErrorSafeDetailExcludesPlatformValues(t *testing.T) {
 }
 
 // TestItemEditGateErrorSafeDetailIsFixedConstant 验证虚拟类目闸门的 SafeDetail 只能取本文件内的固定常量。
-// 判定函数只会返回五个固定常量之一，因此 SafeDetail 不可能带上平台返回的类目名等字段原值。
+// 判定函数只会返回四个固定常量之一，因此 SafeDetail 不可能带上平台返回的类目名等字段原值。
 func TestItemEditGateErrorSafeDetailIsFixedConstant(t *testing.T) {
 	// reasons 是虚拟类目闸门全部可能的固定常量文本。
 	reasons := []string{
@@ -1227,7 +1286,6 @@ func TestItemEditGateErrorSafeDetailIsFixedConstant(t *testing.T) {
 		string(itemEditVirtualReasonEmptyCategory),
 		string(itemEditVirtualReasonKeyword),
 		string(itemEditVirtualReasonItemType),
-		string(itemEditVirtualReasonNoResellNode),
 	}
 	// state 是替身状态；把类目改成命中关键词的虚拟类目，类目名带平台原值以验证它不会进 SafeDetail。
 	state := newItemEditTestState()
