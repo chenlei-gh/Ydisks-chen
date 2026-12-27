@@ -95,6 +95,11 @@ type MarketSearchPage struct {
 	HasMore bool
 	// TotalCount 是平台返回的结果总量，0 表示平台未提供。
 	TotalCount int
+	// TotalCountProvided 表示平台是否真的给出了结果总量。
+	// 必须与 TotalCount 同源：只有「候选字段存在且能解析成非负整数」才为 true，
+	// 因此 totalCount=0 时 provided 为 true（平台确实说命中 0 条），
+	// 而字段缺失或无法解析时 provided 为 false（平台未提供，不能读成「命中 0 条」）。
+	TotalCountProvided bool
 	// UpdatedCookies 是合并响应 Set-Cookie 后的凭证；只能由适配器持久化，禁止日志或序列化输出。
 	UpdatedCookies string
 }
@@ -246,11 +251,12 @@ func (c *ClientImpl) searchMarketItemsOnce(ctx context.Context, cookiesStr, keyw
 		return nil, decoded.Ret, updatedCookies, nil
 	}
 	return &MarketSearchPage{
-		Items:          parseMarketSearchItems(decoded.Data),
-		Page:           page,
-		HasMore:        marketSearchHasMore(decoded.Data),
-		TotalCount:     marketSearchTotalCount(decoded.Data),
-		UpdatedCookies: updatedCookies,
+		Items:              parseMarketSearchItems(decoded.Data),
+		Page:               page,
+		HasMore:            marketSearchHasMore(decoded.Data),
+		TotalCount:         marketSearchTotalCount(decoded.Data),
+		TotalCountProvided: marketSearchTotalCountProvided(decoded.Data),
+		UpdatedCookies:     updatedCookies,
 	}, decoded.Ret, updatedCookies, nil
 }
 
@@ -601,10 +607,16 @@ func marketSearchHasMore(data map[string]any) bool {
 	return false
 }
 
+// marketSearchTotalCountKeys 是平台可能使用的结果总量字段名，按优先级排列。
+// marketSearchTotalCount 与 marketSearchTotalCountProvided 必须共用这一份列表：
+// 两个函数对「平台是否提供了总量」的判据必须逐字一致，否则会出现
+// 「provided=true 但 count=0」这种自相矛盾的状态，让调用方把「未提供」误读成「命中 0 条」。
+var marketSearchTotalCountKeys = []string{"totalCount", "total", "totalNum", "resultCount"}
+
 // marketSearchTotalCount 读取平台返回的结果总量；字段缺失或无法解析时返回 0，表示平台未提供。
 func marketSearchTotalCount(data map[string]any) int {
 	// key 是平台可能使用的总量字段名。
-	for _, key := range []string{"totalCount", "total", "totalNum", "resultCount"} {
+	for _, key := range marketSearchTotalCountKeys {
 		// raw、exists 是候选字段的原始值及其是否存在。
 		raw, exists := data[key]
 		if !exists {
@@ -616,4 +628,24 @@ func marketSearchTotalCount(data map[string]any) int {
 		}
 	}
 	return 0
+}
+
+// marketSearchTotalCountProvided 判断平台是否真的给出了结果总量。
+// 判据与 marketSearchTotalCount 完全同源：至少一个候选字段存在且能被 marketCount 解析成非负整数。
+// 本函数不单独改变 marketSearchTotalCount 的签名，是为了不破坏既有直接调用它的回归用例；
+// 两个函数共用 marketSearchTotalCountKeys 与 marketCount，修改候选字段列表时必须同步演进。
+func marketSearchTotalCountProvided(data map[string]any) bool {
+	// key 是平台可能使用的总量字段名。
+	for _, key := range marketSearchTotalCountKeys {
+		// raw、exists 是候选字段的原始值及其是否存在。
+		raw, exists := data[key]
+		if !exists {
+			continue
+		}
+		// _、ok 是把候选值解析为非负整数的结果与成功标记；此处只关心是否可解析。
+		if _, ok := marketCount(raw); ok {
+			return true
+		}
+	}
+	return false
 }

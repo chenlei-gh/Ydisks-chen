@@ -89,6 +89,32 @@ var ErrItemEditNotOnSale = errors.New("商品当前不是在售状态，拒绝�
 // 等于（无意义写入）或高于（涨价）都在写请求发出之前本地拒绝，平台零写请求。
 var ErrItemEditNotDecrease = errors.New("平台当前售价不高于改价目标，拒绝在售改价")
 
+// ItemEditGateError 是四道快照闸门拒绝改价时带上来的平台事实。
+//
+// 为什么必须是类型化错误而不是只靠哨兵：闸门拒绝时平台快照里的售价其实已经读到了，
+// 而调用方仍然需要它才能在审计里如实记录「改价前平台实际售价」。
+// 零写请求路径原本只返回哨兵，调用方拿不到任何价格事实，只能把审计价格记成 0，
+// 让「平台快照售价是多少」这一条已确认的事实白白丢失。
+//
+// 字段边界不可放宽：SafeDetail 只允许放本文件内的固定常量文本，绝不允许放平台返回的字段原值
+// （例如在售状态文本 itemStatus），因为它会随错误链传到传输层并被回显给使用者。
+// Reason 只用于诊断与日志，同样禁止回显给使用者。
+type ItemEditGateError struct {
+	// BeforePriceCents 是写请求发出前平台快照里的实际售价，单位为分。
+	// 它是本次链路唯一可信的价格事实：闸门拦下时写请求未发出，因此它就是改价前平台实际售价。
+	BeforePriceCents int64
+	// Reason 是闸门拒绝的完整诊断文本，可含平台字段原值；只进错误链与日志，禁止回显给使用者。
+	Reason string
+	// SafeDetail 是可安全对外展示的补充说明，只允许本文件内的固定常量文本；无补充说明时为空串。
+	SafeDetail string
+}
+
+// Error 返回含具体闸门原因的诊断文本。
+// 文本可能包含平台字段原值，因此只能用于诊断与日志，传输层必须按闸门类型渲染固定文案而不是原样回显。
+func (e *ItemEditGateError) Error() string {
+	return fmt.Sprintf("改价在本地闸门被拒绝：%s", e.Reason)
+}
+
 // ItemEditDetail 是 editDetail 快照的最小安全视图，附带构造写载荷所需的全量原始快照。
 type ItemEditDetail struct {
 	// ItemID 是平台商品标识；快照未给出时退回调用方请求的标识。
@@ -612,19 +638,32 @@ func (c *ClientImpl) EditItemPrice(ctx context.Context, cookiesStr, itemID strin
 	// 四道本地闸门按虚拟类目、多规格、非在售、只降不涨的顺序判定；任何一道不通过都不得发出写请求。
 	// 虚拟类目拒绝必须带上具体原因：使用者需要知道是平台规则还是本仓库证据不足，才能决定是否手工到平台改价。
 	if detail.IsVirtual {
-		return nil, errors.Join(fmt.Errorf("%w: %s", ErrItemEditVirtualCategory, detail.VirtualReason), ErrItemEditNotSent)
+		return nil, errors.Join(
+			fmt.Errorf("%w: %s", ErrItemEditVirtualCategory, detail.VirtualReason),
+			&ItemEditGateError{BeforePriceCents: detail.PriceCents, Reason: detail.VirtualReason, SafeDetail: detail.VirtualReason},
+			ErrItemEditNotSent)
 	}
 	if detail.HasSKU {
-		return nil, errors.Join(fmt.Errorf("%w: itemSkuList 非空", ErrItemEditMultiSKU), ErrItemEditNotSent)
+		return nil, errors.Join(
+			fmt.Errorf("%w: itemSkuList 非空", ErrItemEditMultiSKU),
+			&ItemEditGateError{BeforePriceCents: detail.PriceCents, Reason: "itemSkuList 非空"},
+			ErrItemEditNotSent)
 	}
 	if detail.ItemStatus != itemEditOnSaleStatus {
-		return nil, errors.Join(fmt.Errorf("%w: itemStatus=%q", ErrItemEditNotOnSale, detail.ItemStatus), ErrItemEditNotSent)
+		return nil, errors.Join(
+			fmt.Errorf("%w: itemStatus=%q", ErrItemEditNotOnSale, detail.ItemStatus),
+			&ItemEditGateError{BeforePriceCents: detail.PriceCents, Reason: fmt.Sprintf("itemStatus=%q", detail.ItemStatus)},
+			ErrItemEditNotSent)
 	}
 	// 只降不涨闸门必须在这里（写请求发出之前）用平台快照判定：
 	// 快照是本次链路唯一可信的价格事实，写成功之后再判定就意味着涨价已经真实发生且无法回滚。
 	if newPriceCents >= detail.PriceCents {
-		return nil, errors.Join(fmt.Errorf("%w: 平台快照售价=%d 改价目标=%d（单位：分）",
-			ErrItemEditNotDecrease, detail.PriceCents, newPriceCents), ErrItemEditNotSent)
+		return nil, errors.Join(
+			fmt.Errorf("%w: 平台快照售价=%d 改价目标=%d（单位：分）",
+				ErrItemEditNotDecrease, detail.PriceCents, newPriceCents),
+			&ItemEditGateError{BeforePriceCents: detail.PriceCents,
+				Reason: fmt.Sprintf("平台快照售价=%d 改价目标=%d（单位：分）", detail.PriceCents, newPriceCents)},
+			ErrItemEditNotSent)
 	}
 	// payload 是以快照为底、只改价格后的全量覆盖载荷；buildErr 是构造失败原因。
 	payload, buildErr := itemEditBuildPayload(detail.Snapshot, normalizedItemID, newPriceCents)

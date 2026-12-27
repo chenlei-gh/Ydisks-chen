@@ -397,9 +397,26 @@ func (s *RepriceService) repriceOnPlatform(ctx context.Context, facts repriceFac
 		}
 		// 平台明确拒绝或可证明平台未收到请求：价格未变，不置不确定，使用者修正条件后可以再次尝试。
 		// 该分支仍然记为联系过平台：宁可多计一次联系次数，也不能少计而突破频率上限。
-		rejected := DraftRepriceResult{FloorPriceCents: facts.floorPriceCents, Reason: "平台明确拒绝改价或未收到请求，价格未变，可修正后再次尝试"}
+		// 平台侧本地闸门（虚拟类目、多规格、非在售、只降不涨）已经把写前平台快照售价带在错误链上，
+		// 必须如实记入审计：平台层零写请求，这个价格就是本次尝试之前平台上的实际售价，
+		// 把它记成 0 会让审计里唯一的价格事实丢失，使用者无法核对平台实际售价是多少。
+		// 普通平台拒绝与端口未给出快照时两个价格都留 0：那时没有任何可信的平台快照价格。
+		// gateErr 是平台侧本地闸门事实；不属于四道闸门时 errors.As 落空，改前价留 0。
+		var gateErr *RepriceLocalGateError
+		// beforePriceCents 是写请求发出前平台快照里的实际售价，单位为分；未取得时为 0。
+		beforePriceCents := int64(0)
+		// rejectedReason 是本次被拒绝尝试的中文原因摘要；平台侧本地闸门优先使用其安全原因。
+		rejectedReason := "平台明确拒绝改价或未收到请求，价格未变，可修正后再次尝试"
+		if errors.As(platformErr, &gateErr) {
+			beforePriceCents = gateErr.BeforePriceCents
+			rejectedReason = gateErr.Error()
+		}
+		// rejected 保存被拒绝结果；生效价一律留 0：写请求未发出，价格确实没有生效。
+		rejected := DraftRepriceResult{
+			BeforePriceCents: beforePriceCents, FloorPriceCents: facts.floorPriceCents, Reason: rejectedReason,
+		}
 		// event 是本次被拒绝尝试的审计事件；它已经进入平台阶段，因此 PlatformContacted 为 true。
-		event := newRepriceEvent(facts, RepriceStatusRejected, true, 0, 0, rejected.Reason)
+		event := newRepriceEvent(facts, RepriceStatusRejected, true, rejected.BeforePriceCents, 0, rejected.Reason)
 		return s.finish(ctx, event, rejected, platformErr)
 	}
 	// 端口没给出写前平台快照售价时无法核对方向：既不能证明本次是降价，也不能证明平台没被改高。

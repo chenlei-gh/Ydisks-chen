@@ -63,9 +63,11 @@ func resaleMarketStubPage() *mtop.MarketSearchPage {
 				SellerID: "seller-2", WantCount: 0, SoldCount: 0, ConditionText: "全新", Category: "手机数码",
 			},
 		},
-		Page:       1,
-		HasMore:    true,
-		TotalCount: 42,
+		Page: 1,
+		// TotalCountProvided 明确为 true：平台确实给出了命中总数，因此 42 是真事实而不是「未提供」。
+		HasMore:            true,
+		TotalCount:         42,
+		TotalCountProvided: true,
 	}
 }
 
@@ -101,7 +103,8 @@ func TestResaleMarketHandlersContract(t *testing.T) {
 	if stub.calls != 1 || stub.pageNumber != 1 || stub.keyword != "某品牌 X1 耳机" {
 		t.Fatalf("一次搜索必须只对应一次平台请求且页码固定为 1: calls=%d page=%d keyword=%q", stub.calls, stub.pageNumber, stub.keyword)
 	}
-	if result.Keyword != "某品牌 X1 耳机" || len(result.Samples) != 2 || result.TotalCount != 42 || !result.HasMore {
+	if result.Keyword != "某品牌 X1 耳机" || len(result.Samples) != 2 || result.TotalCount != 42 || !result.HasMore ||
+		!result.TotalCountProvided {
 		t.Fatalf("搜索结果不符合预期: %+v", result)
 	}
 	if result.Samples[0].Price != "199.00" || result.Samples[0].Shipping != "0.00" || !result.Samples[0].FreeShipping {

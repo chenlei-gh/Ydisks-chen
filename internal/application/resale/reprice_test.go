@@ -1190,3 +1190,150 @@ func TestRepriceDraftUsesInjectedClock(t *testing.T) {
 		t.Fatalf("审计时间戳必须来自注入时钟: %d", event.CreatedAtUnix)
 	}
 }
+
+// TestRepriceDraftRecordsGateBeforePrice 验证平台侧本地闸门拦下时审计如实记录写前平台快照售价。
+// 平台层零写请求，因此快照售价就是本次尝试之前平台上的实际售价；把它记成 0 会让审计里唯一的价格事实丢失。
+// 生效价必须保持 0：写请求未发出，价格确实没有生效。
+func TestRepriceDraftRecordsGateBeforePrice(t *testing.T) {
+	// cases 覆盖四道快照闸门；wantKind 是期望的应用层闸门类型。
+	cases := []struct {
+		// name 是当前闸门的名称。
+		name string
+		// kind 是当前闸门的应用层类型。
+		kind RepriceLocalGateKind
+	}{
+		{name: "虚拟类目", kind: RepriceGateVirtualCategory},
+		{name: "多规格", kind: RepriceGateMultiSKU},
+		{name: "非在售", kind: RepriceGateNotOnSale},
+		{name: "只降不涨", kind: RepriceGateNotDecrease},
+	}
+	// testCase 是当前闸门形态。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// fixture 是已上架夹具。
+			fixture := newRepriceFixture(t)
+			// gateErr 是端口返回的平台侧本地闸门错误；改前价取夹具平台当前售价以验证它原样进审计。
+			gateErr := &RepriceLocalGateError{Kind: testCase.kind, BeforePriceCents: repriceFixtureCurrentPriceCents, Detail: "类目名命中虚拟或服务类关键词"}
+			fixture.repricer.err = errors.Join(ErrRepriceLocalGate, gateErr)
+			// _, repriceErr 保存改价失败原因。
+			_, repriceErr := fixture.reprice(t, repriceFixtureTargetPriceCents)
+			if !errors.Is(repriceErr, ErrRepriceLocalGate) {
+				t.Fatalf("必须命中本地闸门哨兵: %v", repriceErr)
+			}
+			if errors.Is(repriceErr, ErrRepriceUncertain) {
+				t.Fatalf("本地闸门不得置不确定：平台零写请求，修正后可以再次尝试: %v", repriceErr)
+			}
+			if fixture.repricer.calls != 1 {
+				t.Fatalf("闸门路径必须恰好一次平台请求: %d", fixture.repricer.calls)
+			}
+			// event 是本次被拦下尝试的审计事件。
+			event := fixture.lastEvent(t)
+			if event.Status != RepriceStatusRejected || !event.PlatformContacted {
+				t.Fatalf("闸门拦下必须写 rejected 审计且计入联系次数: %+v", event)
+			}
+			if event.BeforePriceCents != repriceFixtureCurrentPriceCents {
+				t.Errorf("审计改前价必须是写前平台快照售价 %d（单位：分），实际=%d", repriceFixtureCurrentPriceCents, event.BeforePriceCents)
+			}
+			if event.AfterPriceCents != 0 {
+				t.Errorf("写请求未发出，生效价必须保持 0，实际=%d", event.AfterPriceCents)
+			}
+			// 审计原因必须换成闸门的具体安全原因，而不是笼统的「平台明确拒绝改价或未收到请求」。
+			if !strings.Contains(event.Reason, testCase.kind.Label()) {
+				t.Errorf("审计原因必须含闸门类型说明 %q，实际=%q", testCase.kind.Label(), event.Reason)
+			}
+			if event.Reason == "平台明确拒绝改价或未收到请求，价格未变，可修正后再次尝试" {
+				t.Errorf("闸门拦下不得退回笼统拒绝文案: %q", event.Reason)
+			}
+			// 审计原因禁止含商品标题正文。
+			if strings.Contains(event.Reason, repriceFixtureDraftTitle) {
+				t.Errorf("审计原因不得含商品标题正文: %q", event.Reason)
+			}
+		})
+	}
+}
+
+// TestRepriceDraftKeepsZeroPricesWithoutGateError 验证普通平台拒绝与裸零请求仍把两个价格都记成 0。
+// 这两条路径没有任何可信的平台快照价格：把改前价记成目标价或本地价会让审计凭空多出一条价格事实。
+func TestRepriceDraftKeepsZeroPricesWithoutGateError(t *testing.T) {
+	// cases 覆盖两条非闸门拒绝路径。
+	cases := []struct {
+		// name 是当前路径的名称。
+		name string
+		// platformErr 是该路径注入的端口错误。
+		platformErr error
+	}{
+		{name: "平台明确拒绝", platformErr: errRepricePlatformRejected},
+		{name: "裸零请求", platformErr: errRepricePlatformZeroRequest},
+	}
+	// testCase 是当前路径。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// fixture 是已上架夹具。
+			fixture := newRepriceFixture(t)
+			fixture.repricer.err = testCase.platformErr
+			// _, repriceErr 保存改价失败原因。
+			_, repriceErr := fixture.reprice(t, repriceFixtureTargetPriceCents)
+			if !errors.Is(repriceErr, testCase.platformErr) {
+				t.Fatalf("必须原样返回端口错误: %v", repriceErr)
+			}
+			if errors.Is(repriceErr, ErrRepriceLocalGate) {
+				t.Fatalf("非闸门拒绝不得被误报成本地闸门: %v", repriceErr)
+			}
+			// event 是本次被拒绝尝试的审计事件；没有任何可信平台快照，两个价格都必须是 0。
+			event := fixture.lastEvent(t)
+			if event.Status != RepriceStatusRejected || !event.PlatformContacted ||
+				event.BeforePriceCents != 0 || event.AfterPriceCents != 0 {
+				t.Fatalf("非闸门拒绝必须写 rejected 审计且两个价格都为 0: %+v", event)
+			}
+			if event.Reason != "平台明确拒绝改价或未收到请求，价格未变，可修正后再次尝试" {
+				t.Errorf("非闸门拒绝必须保留笼统拒绝文案，实际=%q", event.Reason)
+			}
+		})
+	}
+}
+
+// TestRepriceLocalGateErrorTextIsClosedSet 验证闸门错误文本只由类型闭集与安全补充说明构成。
+// 未知类型必须退回通用说明而不是原样返回内部标识字符串：类型字符串是内部标识，不应该出现在使用者可见的文案里。
+func TestRepriceLocalGateErrorTextIsClosedSet(t *testing.T) {
+	// cases 覆盖四个已知类型与一个未知类型。
+	cases := []struct {
+		// name 是当前类型的名称。
+		name string
+		// kind 是当前闸门类型取值。
+		kind RepriceLocalGateKind
+		// detail 是安全补充说明。
+		detail string
+		// wantLabel 是期望出现的固定中文说明。
+		wantLabel string
+	}{
+		{name: "虚拟类目", kind: RepriceGateVirtualCategory, detail: "类目名命中虚拟或服务类关键词", wantLabel: "无法确认为实物类目"},
+		{name: "多规格", kind: RepriceGateMultiSKU, wantLabel: "多规格商品不支持在售改价"},
+		{name: "非在售", kind: RepriceGateNotOnSale, wantLabel: "商品当前不是在售状态"},
+		{name: "只降不涨", kind: RepriceGateNotDecrease, wantLabel: "平台当前售价不高于改价目标，本批只做降价"},
+		{name: "未知类型", kind: RepriceLocalGateKind("platform_internal_kind_7"), wantLabel: "平台侧本地闸门拦下改价"},
+	}
+	// testCase 是当前类型。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// gateErr 是当前类型的闸门错误。
+			gateErr := &RepriceLocalGateError{Kind: testCase.kind, BeforePriceCents: 19800, Detail: testCase.detail}
+			// text 是使用者可见的错误文本。
+			text := gateErr.Error()
+			if !strings.Contains(text, testCase.wantLabel) {
+				t.Errorf("错误文本应含固定说明 %q，实际=%q", testCase.wantLabel, text)
+			}
+			// 内部类型标识不得出现在使用者可见文本里。
+			if strings.Contains(text, string(testCase.kind)) {
+				t.Errorf("错误文本不得含内部类型标识 %q: %q", testCase.kind, text)
+			}
+			// 闸门拦下必须明确说明平台零写请求且价格未变，避免使用者误以为需要重试。
+			if !strings.Contains(text, "平台零写请求") || !strings.Contains(text, "价格未变") {
+				t.Errorf("错误文本必须说明平台零写请求且价格未变: %q", text)
+			}
+			// 安全补充说明为空时不得出现多余的分隔符。
+			if testCase.detail == "" && strings.Contains(text, "；") {
+				t.Errorf("无补充说明时不得出现分隔符: %q", text)
+			}
+		})
+	}
+}

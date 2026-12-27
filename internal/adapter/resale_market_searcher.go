@@ -203,7 +203,10 @@ func resaleMarketSearchPage(page mtop.MarketSearchPage) resaleapp.MarketSearchPa
 			SellerID: item.SellerID, DetailURL: item.DetailURL, ImageURL: item.ImageURL,
 		})
 	}
-	return resaleapp.MarketSearchPage{Samples: samples, Page: page.Page, HasMore: page.HasMore, TotalCount: page.TotalCount}
+	return resaleapp.MarketSearchPage{
+		Samples: samples, Page: page.Page, HasMore: page.HasMore,
+		TotalCount: page.TotalCount, TotalCountProvided: page.TotalCountProvided,
+	}
 }
 
 // 编译期确认适配器满足应用层端口。

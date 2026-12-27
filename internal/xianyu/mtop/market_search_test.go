@@ -584,3 +584,92 @@ func TestMarketSearchFreeShippingAndPaging(t *testing.T) {
 		})
 	}
 }
+
+// TestMarketSearchTotalCountProvided 验证「平台是否真的给出了命中总数」的判据与总量解析严格同源。
+// 两个函数必须共用同一份候选字段列表与同一个解析器：判据只要有一处不一致，
+// 就会出现「provided=true 但 count=0」或「provided=false 但 count 有值」这种自相矛盾的状态，
+// 让展示层把协议字段缺失误读成「平台命中 0 条」。
+func TestMarketSearchTotalCountProvided(t *testing.T) {
+	// cases 覆盖平台可能出现的总量字段形态；wantProvided 是期望的「平台是否给出总量」。
+	cases := []struct {
+		// name 是当前形态的名称。
+		name string
+		// data 是平台返回的 data 对象。
+		data map[string]any
+		// wantProvided 是期望的「平台是否真的给出了总量」。
+		wantProvided bool
+		// wantTotal 是期望解析出的总量。
+		wantTotal int
+	}{
+		{name: "整数零", data: map[string]any{"totalCount": 0}, wantProvided: true, wantTotal: 0},
+		{name: "字符串零", data: map[string]any{"totalCount": "0"}, wantProvided: true, wantTotal: 0},
+		{name: "整数有值", data: map[string]any{"totalCount": 128}, wantProvided: true, wantTotal: 128},
+		{name: "total 字段", data: map[string]any{"total": "34"}, wantProvided: true, wantTotal: 34},
+		{name: "totalNum 字段", data: map[string]any{"totalNum": 5}, wantProvided: true, wantTotal: 5},
+		{name: "resultCount 字段", data: map[string]any{"resultCount": 7}, wantProvided: true, wantTotal: 7},
+		{name: "万单位", data: map[string]any{"totalCount": "1.2万"}, wantProvided: true, wantTotal: 12000},
+		{name: "字段全部缺失", data: map[string]any{}, wantProvided: false, wantTotal: 0},
+		{name: "无法解析", data: map[string]any{"totalCount": "很多"}, wantProvided: false, wantTotal: 0},
+		{name: "负数不可解析", data: map[string]any{"totalCount": -3}, wantProvided: false, wantTotal: 0},
+		{name: "空串不可解析", data: map[string]any{"totalCount": ""}, wantProvided: false, wantTotal: 0},
+		{name: "null 不可解析", data: map[string]any{"totalCount": nil}, wantProvided: false, wantTotal: 0},
+		{name: "首个候选不可解析但后续可解析", data: map[string]any{"totalCount": "很多", "total": 9}, wantProvided: true, wantTotal: 9},
+	}
+	// testCase 是当前形态。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// provided、total 是实际判定的「是否给出总量」与解析出的总量。
+			provided, total := marketSearchTotalCountProvided(testCase.data), marketSearchTotalCount(testCase.data)
+			if provided != testCase.wantProvided || total != testCase.wantTotal {
+				t.Fatalf("provided=%v total=%d want %v %d", provided, total, testCase.wantProvided, testCase.wantTotal)
+			}
+			// 同源铁律：provided 为 true 时必须真的解析出了非负整数，
+			// provided 为 false 时总量必须恰好是 0（否则展示层会把「未提供」渲染成「命中 0 条」）。
+			if provided && total < 0 {
+				t.Fatalf("provided 为 true 时总量必须非负，实际=%d", total)
+			}
+			if !provided && total != 0 {
+				t.Fatalf("provided 为 false 时总量必须为 0，实际=%d", total)
+			}
+		})
+	}
+}
+
+// TestMarketSearchPageCarriesTotalCountProvided 验证搜索结果页把「平台是否给出总量」随页带出。
+// 缺失该字段会让适配器与应用层只能读到 totalCount=0，从而把协议字段缺失误判成平台确实说命中 0 条。
+func TestMarketSearchPageCarriesTotalCountProvided(t *testing.T) {
+	// cases 覆盖平台给出总量与未给出总量两种形态。
+	cases := []struct {
+		// name 是当前形态的名称。
+		name string
+		// body 是本地服务返回的合成响应正文。
+		body string
+		// wantProvided 是期望的「平台是否真的给出了总量」。
+		wantProvided bool
+		// wantTotal 是期望解析出的总量。
+		wantTotal int
+	}{
+		{name: "平台给出零", body: `{"ret":["SUCCESS::调用成功"],"data":{"cardList":[],"totalCount":0}}`, wantProvided: true, wantTotal: 0},
+		{name: "平台给出有值", body: `{"ret":["SUCCESS::调用成功"],"data":{"resultList":[],"totalCount":128}}`, wantProvided: true, wantTotal: 128},
+		{name: "平台未提供", body: `{"ret":["SUCCESS::调用成功"],"data":{"resultList":[]}}`, wantProvided: false, wantTotal: 0},
+		{name: "平台给了无法解析的值", body: `{"ret":["SUCCESS::调用成功"],"data":{"resultList":[],"totalCount":"很多"}}`, wantProvided: false, wantTotal: 0},
+	}
+	// testCase 是当前形态。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// requests 和 client 分别是请求计数器与被测客户端。
+			requests, client := startMarketSearchServer(t, testCase.body)
+			// page、err 保存本次搜索的解析结果与失败原因。
+			page, err := client.SearchMarketItems(context.Background(), "_m_h5_tk=token_1", "麦克风", 1)
+			if err != nil || page == nil {
+				t.Fatalf("搜索必须成功: page=%+v err=%v", page, err)
+			}
+			if page.TotalCountProvided != testCase.wantProvided || page.TotalCount != testCase.wantTotal {
+				t.Fatalf("provided=%v total=%d want %v %d", page.TotalCountProvided, page.TotalCount, testCase.wantProvided, testCase.wantTotal)
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("一次搜索必须只发出一次平台请求，实际=%d", requests.Load())
+			}
+		})
+	}
+}

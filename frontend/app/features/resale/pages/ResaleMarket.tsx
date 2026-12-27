@@ -58,6 +58,10 @@ const ResaleMarket: React.FC = () => {
   const statsView = formatMarketStats(result ? result.stats : { sampleCount: 0, medianPrice: '0.00', p25Price: '0.00', p75Price: '0.00', minPrice: '0.00', maxPrice: '0.00', freeShippingRateBps: 0 });
   // samples 是当前结果的在售样本；结果为空时为空列表。
   const samples: ResaleMarketSample[] = result ? result.samples : [];
+  // totalText 是命中总数的展示文本；平台未给出总量时不能把 0 渲染成「平台命中 0 条」，
+  // 否则用户会把协议字段缺失误读成市场确实没有在售商品。
+  // 结果为空时该文本不会被渲染（下方段落以 result 为前提），此处只保证取值分支正确。
+  const totalText = result?.totalCountProvided ? `平台命中 ${result.totalCount} 条` : '平台未给出命中总数';
 
   return (
     <div className="min-w-0 space-y-8 animate-fade-in">
@@ -99,7 +103,7 @@ const ResaleMarket: React.FC = () => {
           <div><dt className="text-slate-500">25 ~ 75 分位</dt><dd className="mt-0.5 font-bold text-slate-700">{statsView.quartilesText}</dd></div>
           <div><dt className="text-slate-500">包邮占比</dt><dd className="mt-0.5 font-bold text-slate-700">{statsView.freeShippingText}</dd></div>
         </dl>
-        {result && <p className="mt-3 text-xs text-slate-500">关键词「{result.keyword}」平台命中 {result.totalCount} 条{result.hasMore ? '，后续页需手动再搜，系统不会自动翻页' : ''}。</p>}
+        {result && <p className="mt-3 text-xs text-slate-500">关键词「{result.keyword}」{totalText}{result.hasMore ? '，后续页需手动再搜，系统不会自动翻页' : ''}。</p>}
       </section>
 
       <div className="grid gap-4 md:grid-cols-2">

@@ -247,8 +247,14 @@ export interface ResaleMarketSearchResult {
   samples: ResaleMarketSample[];
   /** stats 是落库后重新聚合的行情统计，保证与库内样本一致。 */
   stats: ResaleMarketStats;
-  /** totalCount 是平台给出的命中总数，仅用于展示。 */
+  /** totalCount 是平台给出的命中总数，仅用于展示；平台未提供时为 0。 */
   totalCount: number;
+  /**
+   * totalCountProvided 表示平台是否真的给出了命中总数。
+   * 为 false 时 totalCount 的 0 只代表「平台未提供」，展示层不得把它渲染成「平台命中 0 条」，
+   * 否则用户会把协议字段缺失误读成市场确实没有在售商品。
+   */
+  totalCountProvided: boolean;
   /** hasMore 表示平台是否还有后续页，仅用于展示；前端不得据此自动翻页。 */
   hasMore: boolean;
 }

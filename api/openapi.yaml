@@ -12682,7 +12682,7 @@ components:
         free_shipping_rate_bps: {type: integer, description: 包邮样本占比，万分比；10000 表示 100%}
     ResaleMarketSearchResult:
       type: object
-      required: [keyword, samples, stats, total_count, has_more]
+      required: [keyword, samples, stats, total_count, total_count_provided, has_more]
       properties:
         keyword: {type: string, description: 规范化后的搜索关键词}
         samples:
@@ -12691,7 +12691,8 @@ components:
           items:
             $ref: '#/components/schemas/ResaleMarketSample'
         stats: {$ref: '#/components/schemas/ResaleMarketStats'}
-        total_count: {type: integer, description: 平台给出的命中总数，仅用于展示}
+        total_count: {type: integer, description: 平台给出的命中总数，仅用于展示；平台未提供时为 0}
+        total_count_provided: {type: boolean, description: 平台是否真的给出了命中总数；为 false 时 total_count 的 0 只代表平台未提供，不得渲染成命中 0 条}
         has_more: {type: boolean, description: 平台是否还有后续页，仅用于展示；服务端永不自动翻页}
     ResaleMarketSearchRequest:
       type: object

@@ -278,14 +278,19 @@ describe('行情搜索与选品池 API 适配器', /* 行情与候选测试覆�
   });
 
   test('搜索结果在样本为非数组时归一为空列表', /* 当前回调验证异常载荷不会让页面遍历失败。 */ () => {
-    expect(toMarketSearchResult({ keyword: 'iPad Pro', samples: null as never, stats: marketStatsTransport, total_count: 0, has_more: false }).samples).toEqual([]);
-    expect(toMarketSearchResult({ keyword: 'iPad Pro', samples: [marketSampleTransport], stats: marketStatsTransport, total_count: 1, has_more: true })).toEqual({
-      keyword: 'iPad Pro', samples: [toMarketSample(marketSampleTransport)], stats: toMarketStats(marketStatsTransport), totalCount: 1, hasMore: true,
+    expect(toMarketSearchResult({ keyword: 'iPad Pro', samples: null as never, stats: marketStatsTransport, total_count: 0, total_count_provided: false, has_more: false }).samples).toEqual([]);
+    expect(toMarketSearchResult({ keyword: 'iPad Pro', samples: [marketSampleTransport], stats: marketStatsTransport, total_count: 1, total_count_provided: true, has_more: true })).toEqual({
+      keyword: 'iPad Pro', samples: [toMarketSample(marketSampleTransport)], stats: toMarketStats(marketStatsTransport), totalCount: 1, totalCountProvided: true, hasMore: true,
     });
   });
 
+  test('搜索结果原样透传平台是否给出命中总数而不由 totalCount 推断', /* 当前回调验证平台未提供总量时的 0 不会被转换层补成「平台确实说命中 0 条」。 */ () => {
+    expect(toMarketSearchResult({ keyword: 'iPad Pro', samples: [], stats: marketStatsTransport, total_count: 0, total_count_provided: false, has_more: false }).totalCountProvided).toBe(false);
+    expect(toMarketSearchResult({ keyword: 'iPad Pro', samples: [], stats: marketStatsTransport, total_count: 0, total_count_provided: true, has_more: false }).totalCountProvided).toBe(true);
+  });
+
   test('行情搜索提交账号与关键词请求体', /* 当前回调验证平台搜索只在用户明确触发时发起。 */ async () => {
-    postMock.mockResolvedValue({ data: { keyword: 'iPad Pro', samples: [], stats: marketStatsTransport, total_count: 0, has_more: false } });
+    postMock.mockResolvedValue({ data: { keyword: 'iPad Pro', samples: [], stats: marketStatsTransport, total_count: 0, total_count_provided: false, has_more: false } });
     await searchResaleMarket('cookie-1', 'iPad Pro');
     expect(postMock).toHaveBeenCalledWith('/api/v1/resale/market/searches', expect.objectContaining({ body: { account_id: 'cookie-1', keyword: 'iPad Pro' } }));
   });

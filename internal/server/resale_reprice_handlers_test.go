@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -997,5 +999,196 @@ func TestResaleRepriceEventsReadFailureIsInternalError(t *testing.T) {
 	srv.listResaleRepriceEvents(recorder, resaleDirectRequest(http.MethodGet, "/api/v1/resale/reprice-events", nil, nil, true))
 	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), "查询改价审计失败") {
 		t.Fatalf("审计列表读库失败必须返回 500 且文案固定: status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// repriceGateLeakMarker 是注入平台诊断文本的平台字段原值标记。
+// 它只出现在平台错误链与 ItemEditGateError.Reason 里，绝不允许出现在任何 HTTP 响应体或审计文本中：
+// 一旦出现就意味着传输层把平台内部字段原样回显给了使用者。
+const repriceGateLeakMarker = "PLATFORM_INTERNAL_STATUS_7"
+
+// repricePlatformGateCase 描述一道平台侧本地闸门在传输层应呈现的响应事实。
+type repricePlatformGateCase struct {
+	// name 是当前闸门的子用例名称。
+	name string
+	// sentinel 是平台层该道闸门的哨兵错误；适配器按它判定应用层闸门类型。
+	sentinel error
+	// wantLabel 是使用者可见的固定中文闸门说明，必须来自应用层闭集而不是平台文本。
+	wantLabel string
+	// safeDetail 是平台层固定安全补充说明；空串表示该闸门没有补充说明。
+	safeDetail string
+	// wantBeforePrice 是审计里应如实记录的改价前平台实际售价，单位为元。
+	wantBeforePrice string
+}
+
+// repriceGateRequest 以管理员会话发起一次改价请求并同时返回请求与响应记录器。
+// t 是当前测试；fixture 是本次用例独占的夹具；body 是改价请求体。
+// 返回值依次是本次 HTTP 请求与其真实响应记录器。
+// 本函数刻意不做 2xx 契约校验：它只用于非 2xx 分支，状态码与契约由调用方自己断言。
+func repriceGateRequest(t *testing.T, fixture *repriceFixture, body string) (*http.Request, *httptest.ResponseRecorder) {
+	t.Helper()
+	// request 是本次改价 HTTP 请求。
+	request := httptest.NewRequest(http.MethodPost, fixture.draftPath+"/reprice", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(fixture.session)
+	// recorder 捕获本次改价响应。
+	recorder := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(recorder, request)
+	return request, recorder
+}
+
+// TestResaleRepricePlatformLocalGateIsConflict 验证平台侧四道快照闸门拦下改价时返回 409 与具体拦截原因。
+//
+// 这四道闸门意味着平台快照已读到、写请求确认未发出、价格未变，属于「商品条件不成立」而不是「上游结果不可用」。
+// 落 502 会让使用者以为重试就能成功，因此必须落 409 并透出具体是哪一道闸门。
+// 响应体只允许出现应用层闭集说明与平台层固定安全文本：平台字段原值（含诊断文本）绝不允许回显。
+// 审计必须如实记录改价前平台实际售价，且生效价保持 0.00 —— 写请求未发出，价格确实没有生效。
+func TestResaleRepricePlatformLocalGateIsConflict(t *testing.T) {
+	// cases 覆盖四道快照闸门；每道都必须独立重建夹具，避免撞上 120 秒频率间隔。
+	cases := []repricePlatformGateCase{
+		{
+			name: "虚拟类目", sentinel: mtop.ErrItemEditVirtualCategory, wantLabel: "无法确认为实物类目",
+			safeDetail: "类目名命中虚拟或服务类关键词", wantBeforePrice: "198.00",
+		},
+		{
+			name: "多规格", sentinel: mtop.ErrItemEditMultiSKU, wantLabel: "多规格商品不支持在售改价",
+			safeDetail: "", wantBeforePrice: "198.00",
+		},
+		{
+			name: "非在售", sentinel: mtop.ErrItemEditNotOnSale, wantLabel: "商品当前不是在售状态",
+			safeDetail: "", wantBeforePrice: "198.00",
+		},
+		{
+			name: "只降不涨", sentinel: mtop.ErrItemEditNotDecrease, wantLabel: "平台当前售价不高于改价目标，本批只做降价",
+			safeDetail: "", wantBeforePrice: "198.00",
+		},
+	}
+	// testCase 是当前闸门形态。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// fixture 是本次子用例独占的已上架改价夹具。
+			fixture := newRepriceFixture(t)
+			// platformErr 是平台层闸门拒绝错误：哨兵 + 类型化闸门事实 + 零写请求标记。
+			// 诊断文本与 Reason 刻意带平台字段原值标记，用来证明传输层只渲染闭集文案而不回显错误链。
+			platformErr := errors.Join(
+				fmt.Errorf("%w: 平台诊断 itemStatus=%q", testCase.sentinel, repriceGateLeakMarker),
+				&mtop.ItemEditGateError{
+					BeforePriceCents: 19800,
+					Reason:           "itemStatus=\"" + repriceGateLeakMarker + "\"",
+					SafeDetail:       testCase.safeDetail,
+				},
+				mtop.ErrItemEditNotSent,
+			)
+			fixture.stub.editPrice = func(context.Context, string, string, int64) (*mtop.ItemEditPriceResult, error) {
+				return nil, platformErr
+			}
+			// request、blocked 分别是本次改价请求与其真实响应。
+			request, blocked := repriceGateRequest(t, fixture, `{"price":"150.00","confirm":true}`)
+			// body 是本次 409 响应体文本。
+			body := blocked.Body.String()
+			if blocked.Code != http.StatusConflict {
+				t.Fatalf("平台侧本地闸门必须返回 409: status=%d body=%s", blocked.Code, body)
+			}
+			if !strings.Contains(body, "平台侧本地闸门拦下改价（平台零写请求，价格未变）") || !strings.Contains(body, testCase.wantLabel) {
+				t.Fatalf("必须透出具体拦截原因与闭集闸门说明: body=%s", body)
+			}
+			if strings.Contains(body, repriceGateLeakMarker) {
+				t.Fatalf("不得回显平台字段原值: body=%s", body)
+			}
+			if strings.Contains(body, resaleRepriceFailureMessage) {
+				t.Fatalf("本地闸门不得退化成通用失败文案: body=%s", body)
+			}
+			assertNoCredentialLeak(t, body)
+			assertOpenAPIResponse(t, request, blocked)
+			if fixture.stub.editPriceCalls != 1 {
+				t.Fatalf("闸门拒绝发生在平台阶段，必须恰好对应一次平台改价调用: calls=%d", fixture.stub.editPriceCalls)
+			}
+			// listed 保存审计列表响应。
+			listed := resaleRequest(t, fixture.handler, fixture.session, http.MethodGet, "/api/v1/resale/reprice-events", nil)
+			// events 保存解码后的审计事件。
+			events := decodeRepriceEvents(t, listed, http.StatusOK)
+			if len(events) != 1 {
+				t.Fatalf("闸门拒绝必须恰好留下一条审计: %+v", events)
+			}
+			// event 是本次闸门拒绝对应的唯一审计事件。
+			event := events[0]
+			if event.Status != "rejected" || !event.PlatformContacted || event.BeforePrice != testCase.wantBeforePrice ||
+				event.AfterPrice != "0.00" || event.FloorPrice != "110.00" {
+				t.Fatalf("闸门拒绝必须如实记录改前平台售价且生效价保持 0.00: %+v", event)
+			}
+			if strings.Contains(event.Reason, repriceGateLeakMarker) {
+				t.Fatalf("审计原因不得含平台字段原值: reason=%s", event.Reason)
+			}
+			assertNoCredentialLeak(t, listed.Body.String())
+		})
+	}
+}
+
+// TestResaleRepriceBareNotSentStaysBadGateway 验证只有零写请求标记、不带闸门哨兵的错误仍落 502。
+//
+// 参数无效、签名令牌始终缺失与载荷构造失败都是零写请求，但它们不是「商品条件不成立」：
+// 令牌缺失是凭证不可用，载荷构造失败是服务端缺陷。报成「本地闸门拦下」会误导使用者去改商品，
+// 因此这类错误必须保持 502 与固定文案，审计里的两个价格都留 0.00。
+func TestResaleRepriceBareNotSentStaysBadGateway(t *testing.T) {
+	// fixture 是本次用例独占的已上架改价夹具。
+	fixture := newRepriceFixture(t)
+	// 平台返回参数无效形态的零写请求错误：它既不属于四道闸门，也不是平台明确拒绝。
+	fixture.stub.editPrice = func(context.Context, string, string, int64) (*mtop.ItemEditPriceResult, error) {
+		return nil, fmt.Errorf("%w: 目标售价必须是不小于 1 的整数（单位：分）", mtop.ErrItemEditNotSent)
+	}
+	// request、notSent 分别是本次改价请求与其真实响应。
+	request, notSent := repriceGateRequest(t, fixture, `{"price":"150.00","confirm":true}`)
+	if notSent.Code != http.StatusBadGateway || !strings.Contains(notSent.Body.String(), resaleRepriceFailureMessage) {
+		t.Fatalf("裸零写请求错误必须保持 502 与固定文案: status=%d body=%s", notSent.Code, notSent.Body.String())
+	}
+	if strings.Contains(notSent.Body.String(), "平台侧本地闸门拦下改价") {
+		t.Fatalf("凭证不可用与服务端缺陷不得误报成平台侧本地闸门: body=%s", notSent.Body.String())
+	}
+	assertNoCredentialLeak(t, notSent.Body.String())
+	assertOpenAPIResponse(t, request, notSent)
+	// listed 保存审计列表响应。
+	listed := resaleRequest(t, fixture.handler, fixture.session, http.MethodGet, "/api/v1/resale/reprice-events", nil)
+	// events 保存解码后的审计事件。
+	events := decodeRepriceEvents(t, listed, http.StatusOK)
+	if len(events) != 1 || events[0].Status != "rejected" || !events[0].PlatformContacted ||
+		events[0].BeforePrice != "0.00" || events[0].AfterPrice != "0.00" {
+		t.Fatalf("无平台快照时两个价格都必须留 0.00: %+v", events)
+	}
+}
+
+// TestResaleRepriceUntypedGateErrorIsConflictWithoutPrice 验证平台闸门错误只带哨兵、不带类型化闸门事实时
+// 仍然落 409 并透出闸门说明，但审计里的改前平台售价保持 0.00。
+//
+// 历史调用方与既有回归用例注入的正是这种形态；适配器提取不到平台快照售价时必须留 0 表示未取得，
+// 而不是把它当成零元或因此改变错误分类。
+func TestResaleRepriceUntypedGateErrorIsConflictWithoutPrice(t *testing.T) {
+	// fixture 是本次用例独占的已上架改价夹具。
+	fixture := newRepriceFixture(t)
+	// 平台只返回哨兵与零写请求标记，刻意不带类型化闸门事实。
+	fixture.stub.editPrice = func(context.Context, string, string, int64) (*mtop.ItemEditPriceResult, error) {
+		return nil, errors.Join(
+			fmt.Errorf("%w: 平台诊断 itemStatus=%q", mtop.ErrItemEditNotOnSale, repriceGateLeakMarker),
+			mtop.ErrItemEditNotSent,
+		)
+	}
+	// request、blocked 分别是本次改价请求与其真实响应。
+	request, blocked := repriceGateRequest(t, fixture, `{"price":"150.00","confirm":true}`)
+	// body 是本次 409 响应体文本。
+	body := blocked.Body.String()
+	if blocked.Code != http.StatusConflict || !strings.Contains(body, "商品当前不是在售状态") {
+		t.Fatalf("非类型化闸门错误仍必须落 409 并透出闸门说明: status=%d body=%s", blocked.Code, body)
+	}
+	if strings.Contains(body, repriceGateLeakMarker) {
+		t.Fatalf("不得回显平台字段原值: body=%s", body)
+	}
+	assertNoCredentialLeak(t, body)
+	assertOpenAPIResponse(t, request, blocked)
+	// listed 保存审计列表响应。
+	listed := resaleRequest(t, fixture.handler, fixture.session, http.MethodGet, "/api/v1/resale/reprice-events", nil)
+	// events 保存解码后的审计事件。
+	events := decodeRepriceEvents(t, listed, http.StatusOK)
+	if len(events) != 1 || events[0].Status != "rejected" || !events[0].PlatformContacted ||
+		events[0].BeforePrice != "0.00" || events[0].AfterPrice != "0.00" {
+		t.Fatalf("提取不到平台快照时改前价必须留 0.00 表示未取得: %+v", events)
 	}
 }

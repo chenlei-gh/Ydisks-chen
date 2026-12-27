@@ -244,6 +244,9 @@ export const toMarketSearchResult = (dto: ResaleMarketSearchResultTransport): Re
   samples: (Array.isArray(dto.samples) ? dto.samples : []).map(toMarketSample),
   stats: toMarketStats(dto.stats),
   totalCount: dto.total_count,
+  // totalCountProvided 原样透传平台的「是否给出总量」事实：不得由 totalCount 推断，
+  // 否则平台未提供时的 0 会被展示层误读成「平台命中 0 条」。
+  totalCountProvided: dto.total_count_provided,
   hasMore: dto.has_more,
 });
 

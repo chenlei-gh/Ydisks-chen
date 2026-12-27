@@ -41,8 +41,15 @@ const searchResult: ResaleMarketSearchResult = {
   samples: [sample, pricedSample],
   stats: { sampleCount: 2, medianPrice: '199.00', p25Price: '150.00', p75Price: '250.00', minPrice: '100.00', maxPrice: '399.00', freeShippingRateBps: 6500 },
   totalCount: 120,
+  // totalCountProvided 为 true 表示平台确实给出了命中总数，页面可以渲染「平台命中 120 条」。
+  totalCountProvided: true,
   hasMore: true,
 };
+
+// unprovidedTotalResult 是平台没有给出命中总数但确实有样本的搜索结果。
+// 它的 totalCount 为 0 只代表协议字段缺失，页面绝不能把它渲染成「平台命中 0 条」，
+// 否则使用者会把「平台没说」误读成「市场确实没有在售商品」。
+const unprovidedTotalResult: ResaleMarketSearchResult = { ...searchResult, totalCount: 0, totalCountProvided: false, hasMore: false };
 
 // emptyResult 是没有任何在售商品的搜索结果，统计为零值。
 const emptyResult: ResaleMarketSearchResult = {
@@ -50,6 +57,8 @@ const emptyResult: ResaleMarketSearchResult = {
   samples: [],
   stats: { sampleCount: 0, medianPrice: '0.00', p25Price: '0.00', p75Price: '0.00', minPrice: '0.00', maxPrice: '0.00', freeShippingRateBps: 0 },
   totalCount: 0,
+  // totalCountProvided 为 true 表示平台确实说命中 0 条，与「平台未提供」是两种不同事实。
+  totalCountProvided: true,
   hasMore: false,
 };
 
@@ -155,6 +164,24 @@ describe('ResaleMarket 页面组合行为', /* 当前测试组验证手动行情
 
     expect(screen.getByText('本次搜索没有在售商品，换个关键词再试。')).toBeTruthy();
     expect(screen.getAllByText('暂无行情')).toHaveLength(5);
+    // 平台确实给出了总量 0 时必须照实渲染，不得被「未提供」分支吃掉。
+    expect(screen.getByText(/平台命中 0 条/)).toBeTruthy();
+  });
+
+  test('平台未给出命中总数时不得把字段缺失渲染成命中零条', /* 当前回调验证 totalCountProvided 为 false 时的 0 只代表平台未提供，不等于市场没有商品。 */ async () => {
+    searchMock.mockResolvedValue(unprovidedTotalResult);
+    render(<ResaleMarket />);
+    await waitFor(/* loadAssertion 等待账号选项读取完成。 */ () => expect(accountOptionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('搜索账号'), { target: { value: 'cookie-1' } });
+    fireEvent.change(screen.getByLabelText('搜索关键词'), { target: { value: 'iPad Pro' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索行情' }));
+    await waitFor(/* searchAssertion 等待搜索请求完成。 */ () => expect(searchMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByText(/平台未给出命中总数/)).toBeTruthy();
+    // 最危险的误读是把字段缺失说成「命中 0 条」：有样本时这样展示会直接与样本列表自相矛盾。
+    expect(screen.queryByText(/平台命中/)).toBeNull();
+    expect(screen.getByText('iPad Pro 11 256G')).toBeTruthy();
   });
 
   test('搜索失败时展示错误横幅并提示原因', /* 当前回调验证平台失败不会被静默吞掉。 */ async () => {

@@ -837,6 +837,49 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(screen.getByRole('status').textContent).toContain('已下架该平台商品');
   });
 
+  test('下架成功后同一草稿的改价面板与待确认改价一起关闭', /* 当前回调验证商品已不在售时不再留改价入口，否则使用者会对已下架商品再发一次真实改价请求。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    expect(screen.getByLabelText('目标价（元）')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    // 改价确认框开着时下架：确认框若不清掉，确认后会对已下架商品发起真实改价。
+    fireEvent.click(screen.getByRole('button', { name: '提交改价' }));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+
+    // 下架与改价确认框共用同一个 alertdialog role；直接点确认下架（改价确认框已被本次下架接管之前的下架确认框取代）。
+    fireEvent.click(screen.getByRole('button', { name: '下架' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认下架该商品' }));
+    await waitFor(/* delistAssertion 等待下架请求完成。 */ () => expect(delistMock).toHaveBeenCalledTimes(1));
+    await waitFor(/* refreshAssertion 等待下架后的列表刷新。 */ () => expect(draftsMock).toHaveBeenCalledTimes(2));
+
+    // 列表刷新仍返回已上架草稿，因此面板消失只能来自下架成功后的主动关闭，而不是渲染守卫按状态隐藏。
+    expect(screen.getByRole('button', { name: '下架' })).toBeTruthy();
+    await waitFor(/* panelAssertion 等待改价面板关闭。 */ () => expect(screen.queryByLabelText('目标价（元）')).toBeNull());
+    expect(screen.queryByLabelText('改价 已上架的 AirPods Pro 2')).toBeNull();
+    // 待确认改价也必须清掉：残留的确认框确认后会对已下架商品发起真实改价。
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(repriceMock).not.toHaveBeenCalled();
+  });
+
+  test('下架失败时同一草稿的改价面板保持且输入不丢失', /* 当前回调验证结果不确定时不得替使用者丢弃已填的目标价。 */ async () => {
+    draftsMock.mockResolvedValue([publishedDraft]);
+    delistMock.mockRejectedValueOnce(new Error('下架结果不确定，需人工核对'));
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '改价' }));
+    fireEvent.change(screen.getByLabelText('目标价（元）'), { target: { value: '799.00' } });
+    fireEvent.click(screen.getByRole('button', { name: '下架' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认下架该商品' }));
+
+    await waitFor(/* noticeAssertion 等待下架失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('下架失败：下架结果不确定，需人工核对'));
+    expect((screen.getByLabelText('目标价（元）') as HTMLInputElement).value).toBe('799.00');
+    expect(repriceMock).not.toHaveBeenCalled();
+  });
+
   test('下架失败时提示原因且不重复发起下架请求', /* 当前回调验证结果不确定时不得自动重放。 */ async () => {
     draftsMock.mockResolvedValue([publishedDraft]);
     delistMock.mockRejectedValueOnce(new Error('下架结果不确定，需人工核对'));

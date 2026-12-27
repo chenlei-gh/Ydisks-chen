@@ -346,11 +346,13 @@ func TestSearchMarketStoresSamplesAndReturnsStats(t *testing.T) {
 	// ctx 是测试上下文。
 	ctx := context.Background()
 	// page 是平台返回的一页结果；HasMore 为 true 用来证明应用层不会据此翻页。
+	// TotalCountProvided 明确为 true：平台确实给出了命中总数，137 是真事实而不是「未提供」。
 	f.searcher.page = MarketSearchPage{
-		Samples:    []MarketSample{marketSampleSample("item-1", 10000), marketSampleSample("item-2", 12000)},
-		Page:       1,
-		HasMore:    true,
-		TotalCount: 137,
+		Samples:            []MarketSample{marketSampleSample("item-1", 10000), marketSampleSample("item-2", 12000)},
+		Page:               1,
+		HasMore:            true,
+		TotalCount:         137,
+		TotalCountProvided: true,
 	}
 	// stats 是按关键词预设的统计，用于证明返回的统计来自落库后的重新聚合。
 	f.samples.keywordStats[marketStoreKey(1, "耳机")] = marketStatsSample()
@@ -390,7 +392,8 @@ func TestSearchMarketStoresSamplesAndReturnsStats(t *testing.T) {
 		t.Fatalf("落库入参异常: user=%d keyword=%q", f.samples.gotReplaceUserID, f.samples.gotReplaceKeyword)
 	}
 
-	if result.Keyword != "耳机" || len(result.Samples) != 2 || result.TotalCount != 137 || !result.HasMore {
+	if result.Keyword != "耳机" || len(result.Samples) != 2 || result.TotalCount != 137 || !result.HasMore ||
+		!result.TotalCountProvided {
 		t.Fatalf("搜索结果异常: %+v", result)
 	}
 	// 返回样本必须带上落库主键：前端「录入候选池」按主键定位使用者点选的那一条，

@@ -73,6 +73,9 @@ type resaleMarketSearchResultResponse struct {
 	Stats resaleMarketStatsResponse `json:"stats"`
 	// TotalCount 是平台给出的命中总数，仅用于展示；平台不给时为 0。
 	TotalCount int `json:"total_count"`
+	// TotalCountProvided 表示平台是否真的给出了命中总数。
+	// 为 false 时 total_count 的 0 只代表「平台未提供」，展示层不得把它渲染成「命中 0 条」。
+	TotalCountProvided bool `json:"total_count_provided"`
 	// HasMore 表示平台是否还有后续页，仅用于展示；调用方不得据此自动翻页。
 	HasMore bool `json:"has_more"`
 }
@@ -125,6 +128,7 @@ func newResaleMarketStatsResponse(stats resaleapp.MarketStats) resaleMarketStats
 func newResaleMarketSearchResultResponse(result resaleapp.MarketSearchResult) resaleMarketSearchResultResponse {
 	return resaleMarketSearchResultResponse{
 		Keyword: result.Keyword, Samples: newResaleMarketSampleResponses(result.Samples),
-		Stats: newResaleMarketStatsResponse(result.Stats), TotalCount: result.TotalCount, HasMore: result.HasMore,
+		Stats: newResaleMarketStatsResponse(result.Stats), TotalCount: result.TotalCount,
+		TotalCountProvided: result.TotalCountProvided, HasMore: result.HasMore,
 	}
 }

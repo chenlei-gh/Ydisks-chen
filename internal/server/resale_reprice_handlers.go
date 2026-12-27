@@ -31,7 +31,11 @@ const resaleRepriceEventsMaxLimit = 1000
 //
 // 映射口径：输入校验失败（含缺少二次确认）400；草稿或采购单不存在 404；
 // 草稿已锁定、底价被跌破、只降不涨被拒、草稿远端状态不确定、改价结果不确定 409；
-// 频率受限 429；熔断 409；无关联采购单（成本下限未知）409；其余一律 502。
+// 平台侧本地闸门拦下（平台零写请求）409；频率受限 429；熔断 409；无关联采购单（成本下限未知）409；其余一律 502。
+//
+// 平台侧本地闸门必须落 409 而不是 502：平台快照已读到、写请求确认未发出、价格未变，
+// 它是「商品条件不成立」而不是「上游结果不可用」，落 502 会让使用者以为重试就能成功。
+// 该分支只按闸门类型渲染固定中文文案并透出平台层固定安全说明，绝不回显平台字段原值。
 //
 // 刻意不提供 500 分支：改价必然依赖上游平台，平台不可用、平台拒绝、凭证不可用与本地收口失败
 // 都属于「上游结果不可用」，统一成 502 能让前端用同一套提示处理，也避免把平台原始报错泄露给使用者。
@@ -41,6 +45,8 @@ const resaleRepriceEventsMaxLimit = 1000
 func writeResaleRepriceError(w http.ResponseWriter, r *http.Request, err error) {
 	// validation 保存可直接展示给用户的校验失败原因。
 	var validation *resaleapp.ValidationError
+	// localGate 保存平台侧本地闸门事实；它决定 409 响应里透出的具体拦截原因。
+	var localGate *resaleapp.RepriceLocalGateError
 	switch {
 	case errors.As(err, &validation):
 		writeErrRequest(w, r, http.StatusBadRequest, validation.Message)
@@ -60,6 +66,9 @@ func writeResaleRepriceError(w http.ResponseWriter, r *http.Request, err error) 
 		writeErrRequest(w, r, http.StatusConflict, "改价已熔断，需人工核对后恢复")
 	case errors.Is(err, resaleapp.ErrRepriceUncertain):
 		writeErrRequest(w, r, http.StatusConflict, "改价结果不确定，需人工核对")
+	case errors.Is(err, resaleapp.ErrRepriceLocalGate) && errors.As(err, &localGate):
+		// message 是透出给使用者的具体拦截原因；闸门类型闭集 + 平台层固定安全说明，不含平台字段原值。
+		writeErrRequest(w, r, http.StatusConflict, localGate.Error())
 	case errors.Is(err, resaleapp.ErrNoFloor):
 		writeErrRequest(w, r, http.StatusConflict, "无关联采购单，无法确认成本下限，不能改价")
 	case errors.Is(err, resaleapp.ErrRepriceRateLimited):

@@ -83,6 +83,11 @@ type MarketSearchPage struct {
 	HasMore bool
 	// TotalCount 是平台给出的命中总数，仅用于展示；平台不给时为 0。
 	TotalCount int
+	// TotalCountProvided 表示平台是否真的给出了命中总数。
+	// 必须与 TotalCount 同源：只有平台候选字段存在且可解析时才为 true，
+	// 因此 totalCount=0 且本字段为 true 才是「平台确实说命中 0 条」，
+	// 而本字段为 false 时的 0 只代表「平台未提供」，展示层不得把它渲染成「命中 0 条」。
+	TotalCountProvided bool
 }
 
 // MarketSearcher 是行情搜索平台端口（消费者定义，最小）。
@@ -123,6 +128,8 @@ type MarketSearchResult struct {
 	Stats MarketStats
 	// TotalCount 是平台给出的命中总数，仅用于展示。
 	TotalCount int
+	// TotalCountProvided 表示平台是否真的给出了命中总数；为 false 时 TotalCount 的 0 只代表「平台未提供」。
+	TotalCountProvided bool
 	// HasMore 表示平台是否还有后续页，仅用于展示；应用层不会据此翻页。
 	HasMore bool
 }
@@ -215,11 +222,12 @@ func (s *MarketService) SearchMarket(ctx context.Context, userID int64, accountI
 		return MarketSearchResult{}, statsErr
 	}
 	return MarketSearchResult{
-		Keyword:    normalizedKeyword,
-		Samples:    stored,
-		Stats:      stats,
-		TotalCount: page.TotalCount,
-		HasMore:    page.HasMore,
+		Keyword:            normalizedKeyword,
+		Samples:            stored,
+		Stats:              stats,
+		TotalCount:         page.TotalCount,
+		TotalCountProvided: page.TotalCountProvided,
+		HasMore:            page.HasMore,
 	}, nil
 }
 

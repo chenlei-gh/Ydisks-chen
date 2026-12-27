@@ -1109,3 +1109,279 @@ func TestResaleDependenciesRepriceFactoriesReturnNilForNilReceiver(t *testing.T)
 		t.Fatalf("依赖齐备时改价工厂必须构造出实例")
 	}
 }
+
+// TestMapResaleRepriceGateErrorTranslatesTypedGateErrors 验证四道快照闸门的类型化平台错误
+// 被翻译成应用层本地闸门错误，并把写前平台快照售价与安全补充说明带过端口边界。
+// 改前价是审计里唯一可信的价格事实：闸门拦下时写请求确认未发出，快照售价就是本次尝试之前的平台实际售价。
+func TestMapResaleRepriceGateErrorTranslatesTypedGateErrors(t *testing.T) {
+	// cases 覆盖四道快照闸门；wantKind 是期望的应用层闸门类型。
+	cases := []struct {
+		// name 是当前闸门的名称。
+		name string
+		// sentinel 是当前闸门的平台哨兵。
+		sentinel error
+		// wantKind 是期望的应用层闸门类型。
+		wantKind resaleapp.RepriceLocalGateKind
+	}{
+		{name: "虚拟类目", sentinel: mtop.ErrItemEditVirtualCategory, wantKind: resaleapp.RepriceGateVirtualCategory},
+		{name: "多规格", sentinel: mtop.ErrItemEditMultiSKU, wantKind: resaleapp.RepriceGateMultiSKU},
+		{name: "非在售", sentinel: mtop.ErrItemEditNotOnSale, wantKind: resaleapp.RepriceGateNotOnSale},
+		{name: "只降不涨", sentinel: mtop.ErrItemEditNotDecrease, wantKind: resaleapp.RepriceGateNotDecrease},
+	}
+	// testCase 是当前闸门形态。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// platformErr 是平台层返回的闸门错误：哨兵 + 类型化闸门事实 + 零请求标记。
+			platformErr := errors.Join(
+				fmt.Errorf("%w: 闸门诊断", testCase.sentinel),
+				&mtop.ItemEditGateError{BeforePriceCents: 19800, Reason: "平台内部诊断文本", SafeDetail: "类目名命中虚拟或服务类关键词"},
+				mtop.ErrItemEditNotSent,
+			)
+			// mapped 是翻译后的应用层错误。
+			mapped := mapResaleRepriceError(platformErr)
+			if !errors.Is(mapped, resaleapp.ErrRepriceLocalGate) {
+				t.Fatalf("必须翻译成应用层本地闸门哨兵: %v", mapped)
+			}
+			if errors.Is(mapped, resaleapp.ErrRepriceUncertain) {
+				t.Fatalf("本地闸门绝不允许置不确定：平台零写请求，使用者修正后可以再次尝试: %v", mapped)
+			}
+			// localGate 是应用层本地闸门事实。
+			var localGate *resaleapp.RepriceLocalGateError
+			if !errors.As(mapped, &localGate) {
+				t.Fatalf("必须带应用层类型化闸门错误: %v", mapped)
+			}
+			if localGate.Kind != testCase.wantKind {
+				t.Errorf("闸门类型应为 %q，实际=%q", testCase.wantKind, localGate.Kind)
+			}
+			if localGate.BeforePriceCents != 19800 {
+				t.Errorf("改前价必须带过端口边界 19800（单位：分），实际=%d", localGate.BeforePriceCents)
+			}
+			if localGate.Detail != "类目名命中虚拟或服务类关键词" {
+				t.Errorf("安全补充说明必须透传，实际=%q", localGate.Detail)
+			}
+			// 平台原始错误必须留在错误链上，供人工核对时定位原因。
+			if !errors.Is(mapped, testCase.sentinel) || !errors.Is(mapped, mtop.ErrItemEditNotSent) {
+				t.Errorf("必须保留平台原始错误链: %v", mapped)
+			}
+		})
+	}
+}
+
+// TestMapResaleRepriceGateErrorToleratesUntypedErrors 验证平台错误只带哨兵、不带类型化闸门事实时
+// 仍然按闸门分类，但改前价留 0 且不 panic、不改变分类。
+// 历史调用方与既有回归用例注入的正是这种形态；把它当成提取失败崩溃会让闸门修复反过来破坏既有路径。
+func TestMapResaleRepriceGateErrorToleratesUntypedErrors(t *testing.T) {
+	// cases 覆盖四道快照闸门的非类型化形态。
+	cases := []struct {
+		// name 是当前闸门的名称。
+		name string
+		// sentinel 是当前闸门的平台哨兵。
+		sentinel error
+		// wantKind 是期望的应用层闸门类型。
+		wantKind resaleapp.RepriceLocalGateKind
+	}{
+		{name: "虚拟类目", sentinel: mtop.ErrItemEditVirtualCategory, wantKind: resaleapp.RepriceGateVirtualCategory},
+		{name: "多规格", sentinel: mtop.ErrItemEditMultiSKU, wantKind: resaleapp.RepriceGateMultiSKU},
+		{name: "非在售", sentinel: mtop.ErrItemEditNotOnSale, wantKind: resaleapp.RepriceGateNotOnSale},
+		{name: "只降不涨", sentinel: mtop.ErrItemEditNotDecrease, wantKind: resaleapp.RepriceGateNotDecrease},
+	}
+	// testCase 是当前闸门形态。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// platformErr 是只带哨兵与零请求标记的平台错误，刻意不含类型化闸门事实。
+			platformErr := errors.Join(fmt.Errorf("%w: 闸门诊断", testCase.sentinel), mtop.ErrItemEditNotSent)
+			// mapped 是翻译后的应用层错误。
+			mapped := mapResaleRepriceError(platformErr)
+			if !errors.Is(mapped, resaleapp.ErrRepriceLocalGate) {
+				t.Fatalf("非类型化闸门错误仍必须按闸门分类: %v", mapped)
+			}
+			if errors.Is(mapped, resaleapp.ErrRepriceUncertain) {
+				t.Fatalf("本地闸门绝不允许置不确定: %v", mapped)
+			}
+			// localGate 是应用层本地闸门事实。
+			var localGate *resaleapp.RepriceLocalGateError
+			if !errors.As(mapped, &localGate) {
+				t.Fatalf("必须带应用层类型化闸门错误: %v", mapped)
+			}
+			if localGate.Kind != testCase.wantKind {
+				t.Errorf("闸门类型应为 %q，实际=%q", testCase.wantKind, localGate.Kind)
+			}
+			// 提取不到平台快照售价时必须留 0 表示未取得，而不是编造一个价格。
+			if localGate.BeforePriceCents != 0 {
+				t.Errorf("提取不到快照售价时改前价必须留 0，实际=%d", localGate.BeforePriceCents)
+			}
+			if localGate.Detail != "" {
+				t.Errorf("提取不到安全说明时必须留空串，实际=%q", localGate.Detail)
+			}
+			if !errors.Is(mapped, testCase.sentinel) {
+				t.Errorf("必须保留平台原始错误链: %v", mapped)
+			}
+		})
+	}
+}
+
+// TestMapResaleRepriceErrorKeepsNonGateClassifications 验证非闸门失败不被误报成平台侧本地闸门。
+// 裸零请求标记同时覆盖参数无效、签名令牌始终缺失与载荷构造失败，
+// 把它们报成「商品条件不成立」会让凭证不可用与服务端缺陷伪装成使用者可以修正的问题。
+func TestMapResaleRepriceErrorKeepsNonGateClassifications(t *testing.T) {
+	// cases 覆盖非闸门失败形态；wantUncertain 表示是否必须置不确定。
+	cases := []struct {
+		// name 是当前失败形态的名称。
+		name string
+		// platformErr 是该形态注入的平台错误。
+		platformErr error
+		// wantUncertain 表示该错误是否必须被翻译成不确定哨兵。
+		wantUncertain bool
+	}{
+		{name: "裸零请求标记", platformErr: errors.Join(errors.New("商品改价请求未发出"), mtop.ErrItemEditNotSent)},
+		{name: "签名令牌始终缺失", platformErr: errors.Join(errors.New("缺少签名令牌"), mtop.ErrItemEditNotSent)},
+		{name: "平台明确拒绝", platformErr: mtop.ErrItemEditRejected},
+		{name: "传输失败", platformErr: errors.New("connection reset"), wantUncertain: true},
+		{
+			name: "风控验证",
+			platformErr: &mtop.MTopResponseError{
+				API: "商品改价接口", Kind: mtop.MTopErrorRiskVerification, Ret: []string{"FAIL_SYS_USER_VALIDATE"},
+			},
+			wantUncertain: true,
+		},
+	}
+	// testCase 是当前失败形态。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// mapped 是翻译后的应用层错误。
+			mapped := mapResaleRepriceError(testCase.platformErr)
+			if errors.Is(mapped, resaleapp.ErrRepriceLocalGate) {
+				t.Fatalf("非闸门失败绝不允许翻译成本地闸门: %v", mapped)
+			}
+			// localGate 是可能存在的应用层本地闸门事实；非闸门失败必须提取不到。
+			var localGate *resaleapp.RepriceLocalGateError
+			if errors.As(mapped, &localGate) {
+				t.Fatalf("非闸门失败不得带类型化闸门错误: %+v", localGate)
+			}
+			// gotUncertain 记录本次失败是否被翻译成不确定哨兵。
+			gotUncertain := errors.Is(mapped, resaleapp.ErrRepriceUncertain)
+			if gotUncertain != testCase.wantUncertain {
+				t.Fatalf("错误翻译口径不符合预期: want uncertain=%v got %v err=%v", testCase.wantUncertain, gotUncertain, mapped)
+			}
+			if !errors.Is(mapped, testCase.platformErr) {
+				t.Fatalf("必须保留平台原始错误链: %v", mapped)
+			}
+		})
+	}
+}
+
+// TestResaleRepriceGateKindFollowsPlatformOrder 验证多道闸门同时命中时报告的平台层实际拒绝那一道。
+// 判定顺序必须与平台层 EditItemPrice 的闸门顺序一致：顺序不一致会让使用者看到与平台层不同的拒绝原因。
+func TestResaleRepriceGateKindFollowsPlatformOrder(t *testing.T) {
+	// cases 覆盖多道闸门同时命中的组合；wantKind 是按平台层顺序应报告的类型。
+	cases := []struct {
+		// name 是当前组合的名称。
+		name string
+		// sentinels 是同时命中的平台哨兵，顺序刻意打乱以验证映射不依赖注入顺序。
+		sentinels []error
+		// wantKind 是按平台层闸门顺序应报告的类型。
+		wantKind resaleapp.RepriceLocalGateKind
+	}{
+		{
+			name:      "虚拟类目优先于多规格",
+			sentinels: []error{mtop.ErrItemEditMultiSKU, mtop.ErrItemEditVirtualCategory},
+			wantKind:  resaleapp.RepriceGateVirtualCategory,
+		},
+		{
+			name:      "多规格优先于非在售",
+			sentinels: []error{mtop.ErrItemEditNotOnSale, mtop.ErrItemEditMultiSKU},
+			wantKind:  resaleapp.RepriceGateMultiSKU,
+		},
+		{
+			name:      "非在售优先于只降不涨",
+			sentinels: []error{mtop.ErrItemEditNotDecrease, mtop.ErrItemEditNotOnSale},
+			wantKind:  resaleapp.RepriceGateNotOnSale,
+		},
+		{
+			name:      "四道全部命中时报告虚拟类目",
+			sentinels: []error{mtop.ErrItemEditNotDecrease, mtop.ErrItemEditNotOnSale, mtop.ErrItemEditMultiSKU, mtop.ErrItemEditVirtualCategory},
+			wantKind:  resaleapp.RepriceGateVirtualCategory,
+		},
+	}
+	// testCase 是当前组合。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// joined 是把全部哨兵与零请求标记合并后的平台错误。
+			joined := []error{mtop.ErrItemEditNotSent}
+			joined = append(joined, testCase.sentinels...)
+			// platformErr 是合并后的平台错误。
+			platformErr := errors.Join(joined...)
+			// kind、matched 是按平台层顺序判定的闸门类型与是否命中。
+			kind, matched := resaleRepriceGateKind(platformErr)
+			if !matched || kind != testCase.wantKind {
+				t.Fatalf("闸门类型应为 %q，实际=%q matched=%v", testCase.wantKind, kind, matched)
+			}
+		})
+	}
+}
+
+// TestResaleRepriceGateErrorDoesNotLeakPlatformValues 验证应用层闸门错误不回显平台字段原值。
+// 平台层 Reason 允许含平台内部状态文本供诊断，但它绝不能经应用层闸门错误传到传输层并被回显给使用者。
+func TestResaleRepriceGateErrorDoesNotLeakPlatformValues(t *testing.T) {
+	// platformRaw 是平台返回的内部状态原值。
+	const platformRaw = "PLATFORM_INTERNAL_STATUS_7"
+	// platformErr 是非在售闸门错误：Reason 带平台原值，SafeDetail 为空。
+	platformErr := errors.Join(
+		fmt.Errorf("%w: itemStatus=%q", mtop.ErrItemEditNotOnSale, platformRaw),
+		&mtop.ItemEditGateError{BeforePriceCents: 19800, Reason: "itemStatus=\"" + platformRaw + "\"", SafeDetail: ""},
+		mtop.ErrItemEditNotSent,
+	)
+	// mapped 是翻译后的应用层错误。
+	mapped := mapResaleRepriceError(platformErr)
+	// localGate 是应用层本地闸门事实。
+	var localGate *resaleapp.RepriceLocalGateError
+	if !errors.As(mapped, &localGate) {
+		t.Fatalf("必须带应用层类型化闸门错误: %v", mapped)
+	}
+	// 使用者可见文本只由闸门类型闭集与安全补充说明构成，不得含平台字段原值。
+	if strings.Contains(localGate.Error(), platformRaw) {
+		t.Fatalf("应用层闸门错误文本不得含平台字段原值: %q", localGate.Error())
+	}
+	if localGate.Detail != "" {
+		t.Errorf("非在售闸门的安全补充说明必须为空，实际=%q", localGate.Detail)
+	}
+	// 平台原值仍必须留在平台原始错误链上，供人工核对时定位原因。
+	if !strings.Contains(mapped.Error(), platformRaw) {
+		t.Errorf("平台原始错误链必须保留平台原值供诊断: %v", mapped)
+	}
+}
+
+// TestResaleRepriceGateErrorDoesNotLeakPlatformReason 验证平台层诊断文本不经应用层闸门错误外泄。
+// 平台层 Reason 允许含平台内部状态文本供诊断，传输层按类型渲染固定文案时取的是 localGate.Error()，
+// 因此 Reason 绝不能被应用层错误文本带上；平台原值仍必须留在平台原始错误链上供人工核对。
+func TestResaleRepriceGateErrorDoesNotLeakPlatformReason(t *testing.T) {
+	// platformRaw 是平台返回的内部状态原值，只允许出现在平台原始错误链上。
+	const platformRaw = "PLATFORM_INTERNAL_STATUS_7"
+	// platformErr 是虚拟类目闸门错误，Reason 刻意带上平台原值以验证它不会被应用层错误文本带出。
+	platformErr := errors.Join(
+		fmt.Errorf("%w: 类目关键词命中虚拟商品", mtop.ErrItemEditVirtualCategory),
+		&mtop.ItemEditGateError{
+			BeforePriceCents: 19800,
+			Reason:           "诊断: itemStatus=\"" + platformRaw + "\"",
+			SafeDetail:       "类目名命中虚拟或服务类关键词",
+		},
+		mtop.ErrItemEditNotSent,
+	)
+	// mapped 是翻译后的应用层错误。
+	mapped := mapResaleRepriceError(platformErr)
+	// localGate 是应用层本地闸门事实；传输层回显的就是它的 Error()。
+	var localGate *resaleapp.RepriceLocalGateError
+	if !errors.As(mapped, &localGate) {
+		t.Fatalf("必须带应用层类型化闸门错误: %v", mapped)
+	}
+	if strings.Contains(localGate.Error(), platformRaw) {
+		t.Fatalf("应用层闸门错误文本不得含平台诊断原值: %q", localGate.Error())
+	}
+	if localGate.Detail != "类目名命中虚拟或服务类关键词" {
+		t.Errorf("安全补充说明必须透传，实际=%q", localGate.Detail)
+	}
+	// 平台原值仍必须留在平台原始错误链上，供人工核对时定位原因。
+	if !strings.Contains(mapped.Error(), platformRaw) {
+		t.Errorf("平台原始错误链必须保留平台原值供诊断: %v", mapped)
+	}
+}

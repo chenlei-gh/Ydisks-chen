@@ -443,6 +443,8 @@ const marketResult: ResaleMarketSearchResult = {
   samples: [],
   stats: { sampleCount: 0, medianPrice: '0.00', p25Price: '0.00', p75Price: '0.00', minPrice: '0.00', maxPrice: '0.00', freeShippingRateBps: 0 },
   totalCount: 0,
+  // totalCountProvided 为 true 表示平台确实给出了总量 0，而不是协议字段缺失；两者在展示层必须可区分。
+  totalCountProvided: true,
   hasMore: false,
 };
 

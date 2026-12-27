@@ -4854,8 +4854,10 @@ export interface components {
             /** @description 本次搜索落库的在售商品；无结果时为空数组 */
             samples: components["schemas"]["ResaleMarketSample"][];
             stats: components["schemas"]["ResaleMarketStats"];
-            /** @description 平台给出的命中总数，仅用于展示 */
+            /** @description 平台给出的命中总数，仅用于展示；平台未提供时为 0 */
             total_count: number;
+            /** @description 平台是否真的给出了命中总数；为 false 时 total_count 的 0 只代表平台未提供，不得渲染成命中 0 条 */
+            total_count_provided: boolean;
             /** @description 平台是否还有后续页，仅用于展示；服务端永不自动翻页 */
             has_more: boolean;
         };

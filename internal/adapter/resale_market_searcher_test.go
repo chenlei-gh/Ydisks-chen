@@ -71,7 +71,8 @@ func resaleMarketTestPage(updatedCookies string) *mtop.MarketSearchPage {
 				SellerID: "seller-2", DetailURL: "https://example.test/item/2", ImageURL: "https://example.test/img/2.png",
 			},
 		},
-		Page: 1, HasMore: true, TotalCount: 57, UpdatedCookies: updatedCookies,
+		// TotalCountProvided 明确为 true：平台确实给出了命中总数，因此 TotalCount=57 是真事实而不是「未提供」。
+		Page: 1, HasMore: true, TotalCount: 57, TotalCountProvided: true, UpdatedCookies: updatedCookies,
 	}
 }
 
@@ -107,8 +108,8 @@ func TestResaleMarketSearcherIssuesSinglePlatformRequest(t *testing.T) {
 	if !strings.Contains(client.gotCookies, "unb=1") {
 		t.Fatalf("平台调用必须收到账号凭证")
 	}
-	if page.Page != 1 || !page.HasMore || page.TotalCount != 57 {
-		t.Fatalf("分页信息必须原样透传: %+v", page)
+	if page.Page != 1 || !page.HasMore || page.TotalCount != 57 || !page.TotalCountProvided {
+		t.Fatalf("分页信息与「平台是否给出命中总数」必须原样透传: %+v", page)
 	}
 	if len(page.Samples) != 2 {
 		t.Fatalf("样本条数必须与平台一致，got %d", len(page.Samples))

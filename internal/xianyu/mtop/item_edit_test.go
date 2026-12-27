@@ -1101,3 +1101,191 @@ func TestItemEditPriceQueuesThroughPacer(t *testing.T) {
 		}
 	}
 }
+
+// TestItemEditGateErrorCarriesBeforePrice 验证四道快照闸门拒绝改价时都带上写前平台快照售价。
+// 这条事实是审计里唯一可信的「改价前平台实际售价」：闸门拦下时写请求确认未发出，
+// 因此快照售价就是本次尝试之前平台上的实际售价；丢失它会让审计只能把改前价记成 0。
+func TestItemEditGateErrorCarriesBeforePrice(t *testing.T) {
+	// cases 覆盖四道快照闸门；mutate 把替身快照改成命中该闸门的形态，targetCents 是本次改价目标。
+	cases := []struct {
+		// name 是当前闸门的名称。
+		name string
+		// mutate 把替身快照改成命中当前闸门的形态。
+		mutate func(snapshot map[string]any)
+		// targetCents 是本次改价目标，单位为分。
+		targetCents int64
+		// wantSentinel 是当前闸门必须命中的哨兵。
+		wantSentinel error
+	}{
+		{
+			name: "虚拟类目",
+			mutate: func(snapshot map[string]any) {
+				snapshot["itemCatDTO"] = map[string]any{"catId": "50025401", "catName": "游戏点卡"}
+			},
+			targetCents:  itemEditTestTargetCents,
+			wantSentinel: ErrItemEditVirtualCategory,
+		},
+		{
+			name: "多规格",
+			mutate: func(snapshot map[string]any) {
+				snapshot["itemSkuList"] = []any{map[string]any{"skuId": "1", "priceInCent": "19800"}}
+			},
+			targetCents:  itemEditTestTargetCents,
+			wantSentinel: ErrItemEditMultiSKU,
+		},
+		{
+			name: "非在售",
+			mutate: func(snapshot map[string]any) {
+				snapshot["itemStatus"] = "1"
+			},
+			targetCents:  itemEditTestTargetCents,
+			wantSentinel: ErrItemEditNotOnSale,
+		},
+		{
+			name:         "只降不涨",
+			mutate:       func(map[string]any) {},
+			targetCents:  itemEditTestRaiseCents,
+			wantSentinel: ErrItemEditNotDecrease,
+		},
+	}
+	// testCase 是当前闸门形态。
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// state 是替身状态；按当前闸门形态改写快照。
+			state := newItemEditTestState()
+			testCase.mutate(state.snapshot)
+			// server 是替身服务。
+			server := startItemEditTestServer(t, state)
+			// client 是改价客户端。
+			client := newItemEditTestClient(server)
+			// result、err 分别是改价结果与失败原因。
+			result, err := client.EditItemPrice(context.Background(), itemEditTestCookies, itemEditTestItemID, testCase.targetCents)
+			if result != nil || err == nil {
+				t.Fatalf("闸门必须拒绝改价: result=%+v err=%v", result, err)
+			}
+			if !errors.Is(err, testCase.wantSentinel) {
+				t.Fatalf("必须命中对应闸门哨兵: %v", err)
+			}
+			if !errors.Is(err, ErrItemEditNotSent) {
+				t.Fatalf("闸门拒绝必须同时带零请求标记: %v", err)
+			}
+			// gate 是错误链上的平台层闸门事实；缺失即说明快照售价没有过端口边界。
+			var gate *ItemEditGateError
+			if !errors.As(err, &gate) {
+				t.Fatalf("闸门拒绝必须带类型化闸门错误: %v", err)
+			}
+			if gate.BeforePriceCents != itemEditTestSameCents {
+				t.Errorf("BeforePriceCents 应为写前平台快照售价 %d（单位：分），实际=%d", itemEditTestSameCents, gate.BeforePriceCents)
+			}
+			if gate.Reason == "" {
+				t.Errorf("Reason 必须给出具体闸门原因供诊断")
+			}
+			// observation 是替身观察到的请求事实；闸门拒绝必须零写请求。
+			observation := state.observe()
+			if observation.PriceRequests != 0 {
+				t.Errorf("闸门拒绝必须零写请求，实际=%d", observation.PriceRequests)
+			}
+		})
+	}
+}
+
+// TestItemEditGateErrorSafeDetailExcludesPlatformValues 验证对外安全的 SafeDetail 不含平台字段原值。
+// 非在售闸门的 Reason 必须带 itemStatus 原值供诊断，但 SafeDetail 只能为空：
+// 它会随错误链传到传输层并被回显给使用者，回显平台状态原值既可能泄露内部标识，也会让使用者误以为重试就能成功。
+func TestItemEditGateErrorSafeDetailExcludesPlatformValues(t *testing.T) {
+	// state 是替身状态；把状态改成平台自定义的已下架文本，验证原值不会被放进 SafeDetail。
+	state := newItemEditTestState()
+	state.snapshot["itemStatus"] = "PLATFORM_INTERNAL_STATUS_7"
+	// server 是替身服务。
+	server := startItemEditTestServer(t, state)
+	// client 是改价客户端。
+	client := newItemEditTestClient(server)
+	// _, err 是改价失败原因。
+	_, err := client.EditItemPrice(context.Background(), itemEditTestCookies, itemEditTestItemID, itemEditTestTargetCents)
+	// gate 是错误链上的平台层闸门事实。
+	var gate *ItemEditGateError
+	if !errors.As(err, &gate) {
+		t.Fatalf("非在售拒绝必须带类型化闸门错误: %v", err)
+	}
+	if gate.SafeDetail != "" {
+		t.Errorf("非在售闸门的 SafeDetail 必须为空，实际=%q", gate.SafeDetail)
+	}
+	if !strings.Contains(gate.Reason, "PLATFORM_INTERNAL_STATUS_7") {
+		t.Errorf("Reason 必须保留平台状态原值供诊断，实际=%q", gate.Reason)
+	}
+	if strings.Contains(gate.SafeDetail, "PLATFORM_INTERNAL_STATUS_7") {
+		t.Errorf("SafeDetail 绝不允许含平台字段原值: %q", gate.SafeDetail)
+	}
+}
+
+// TestItemEditGateErrorSafeDetailIsFixedConstant 验证虚拟类目闸门的 SafeDetail 只能取本文件内的固定常量。
+// 判定函数只会返回五个固定常量之一，因此 SafeDetail 不可能带上平台返回的类目名等字段原值。
+func TestItemEditGateErrorSafeDetailIsFixedConstant(t *testing.T) {
+	// reasons 是虚拟类目闸门全部可能的固定常量文本。
+	reasons := []string{
+		string(itemEditVirtualReasonNoCategory),
+		string(itemEditVirtualReasonEmptyCategory),
+		string(itemEditVirtualReasonKeyword),
+		string(itemEditVirtualReasonItemType),
+		string(itemEditVirtualReasonNoResellNode),
+	}
+	// state 是替身状态；把类目改成命中关键词的虚拟类目，类目名带平台原值以验证它不会进 SafeDetail。
+	state := newItemEditTestState()
+	state.snapshot["itemCatDTO"] = map[string]any{"catId": "50025401", "catName": "游戏点卡"}
+	// server 是替身服务。
+	server := startItemEditTestServer(t, state)
+	// client 是改价客户端。
+	client := newItemEditTestClient(server)
+	// _, err 是改价失败原因。
+	_, err := client.EditItemPrice(context.Background(), itemEditTestCookies, itemEditTestItemID, itemEditTestTargetCents)
+	// gate 是错误链上的平台层闸门事实。
+	var gate *ItemEditGateError
+	if !errors.As(err, &gate) {
+		t.Fatalf("虚拟类目拒绝必须带类型化闸门错误: %v", err)
+	}
+	// matched 表示 SafeDetail 是否落在固定常量闭集内。
+	matched := false
+	// reason 是闭集中的单个固定常量文本。
+	for _, reason := range reasons {
+		if gate.SafeDetail == reason {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Errorf("SafeDetail 必须取自固定常量闭集，实际=%q", gate.SafeDetail)
+	}
+	if strings.Contains(gate.SafeDetail, "游戏点卡") {
+		t.Errorf("SafeDetail 绝不允许含平台类目名原值: %q", gate.SafeDetail)
+	}
+}
+
+// TestItemEditNonGatePathsCarryNoGateError 验证非闸门零请求路径不带上类型化闸门错误。
+// 参数无效与签名令牌始终缺失同样带零请求标记，但它们不是「平台快照已读到、平台层闸门拒绝」，
+// 带上闸门错误会让适配器把凭证不可用与服务端缺陷误报成商品条件不成立。
+func TestItemEditNonGatePathsCarryNoGateError(t *testing.T) {
+	// state 是替身状态。
+	state := newItemEditTestState()
+	// server 是替身服务。
+	server := startItemEditTestServer(t, state)
+	// client 是改价客户端。
+	client := newItemEditTestClient(server)
+	// _, invalidErr 是参数无效时的失败原因。
+	_, invalidErr := client.EditItemPrice(context.Background(), itemEditTestCookies, itemEditTestItemID, 0)
+	// _, tokenErr 是签名令牌始终缺失时的失败原因。
+	_, tokenErr := client.EditItemPrice(context.Background(), itemEditTestCookiesWithoutToken, itemEditTestItemID, itemEditTestTargetCents)
+	// gate 保存可能存在的平台层闸门事实；两条路径都必须提取不到。
+	for name, err := range map[string]error{"参数无效": invalidErr, "令牌缺失": tokenErr} {
+		if err == nil {
+			t.Fatalf("%s 必须失败", name)
+		}
+		if !errors.Is(err, ErrItemEditNotSent) {
+			t.Errorf("%s 必须带零请求标记: %v", name, err)
+		}
+		// gate 是错误链上可能存在的闸门事实。
+		var gate *ItemEditGateError
+		if errors.As(err, &gate) {
+			t.Errorf("%s 绝不允许带类型化闸门错误: %+v", name, gate)
+		}
+	}
+}

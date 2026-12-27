@@ -147,14 +147,25 @@ func (r *ResaleRepricer) RepriceDraft(ctx context.Context, input resaleapp.Draft
 //
 // 判定顺序不可调整：
 //  1. 可证明平台未收到任何写请求 → 普通错误，价格未变，允许再次尝试；
+//     其中四道快照闸门（虚拟类目、多规格、非在售、只降不涨）额外翻译成应用层本地闸门哨兵，
+//     因为它们意味着「平台快照已读到但平台层自行拒绝」而不是「端口未被调用」。
 //  2. 平台明确拒绝（商品价格未变）→ 普通错误，允许再次尝试；
 //  3. 其余全部（风控、会话失效、平台系统错误、响应无法解析、HTTP 状态异常、传输失败、
 //     签名令牌重试耗尽、回读售价与目标不符）→ 包装不确定哨兵，应用层据此永久禁止自动重放。
 //
 // 第 1 条必须先于第 3 条：零请求错误的错误链里同时带着令牌过期分类，
 // 先判不确定会让缺少签名令牌的账号被永久锁死，而平台侧其实什么都没发生。
+//
+// 四道快照闸门必须收窄到各自哨兵而不是整个零请求标记：
+// 零请求标记同时覆盖参数无效、签名令牌始终缺失与载荷构造失败，
+// 把它们当成「平台侧闸门拦下」会把凭证不可用与服务端缺陷误报成商品条件不成立。
 // 平台错误文本不回显给使用者：其中可能含平台内部返回码与响应片段，由传输层改用固定文案。
 func mapResaleRepriceError(err error) error {
+	// gateErr 保存四道快照闸门的应用层翻译结果；非 nil 时必须最先返回，
+	// 否则零请求标记会把凭证不可用与服务端缺陷误报成商品条件不成立。
+	if gateErr := mapResaleRepriceGateError(err); gateErr != nil {
+		return gateErr
+	}
 	if errors.Is(err, mtop.ErrItemEditNotSent) {
 		return err
 	}
@@ -162,6 +173,58 @@ func mapResaleRepriceError(err error) error {
 		return err
 	}
 	return errors.Join(resaleapp.ErrRepriceUncertain, err)
+}
+
+// mapResaleRepriceGateError 把平台四道快照闸门错误翻译成应用层本地闸门错误。
+//
+// err 是平台改价方法返回的失败原因；返回值是应用层本地闸门错误（含哨兵与平台原始错误链），
+// 不属于四道闸门时返回 nil，由调用方继续走零请求、平台拒绝与不确定三条分支。
+//
+// 翻译必须同时完成两件事：
+//  1. 把「平台层闸门已读到平台快照售价」这条事实带到应用层，供审计如实记录改前价；
+//  2. 把使用者可见的原因收敛成应用层闭集类型与平台层固定安全文本，绝不把平台字段原值带上去。
+//
+// 平台错误可能不是类型化闸门错误（既有测试与历史调用方只注入哨兵 join 的普通错误），
+// 此时提取不到平台快照售价，改前价留 0 表示未取得，不得因此改变错误分类或引入 panic。
+func mapResaleRepriceGateError(err error) error {
+	// kind 是本次命中的闸门类型；按平台层判定顺序取第一个成立的哨兵，保持与平台层闸门顺序一致。
+	kind, matched := resaleRepriceGateKind(err)
+	if !matched {
+		return nil
+	}
+	// gateErr 保存平台层类型化闸门错误；提取失败时保持 nil，改前价留 0。
+	// gate 是平台层带上来的闸门事实；其 Reason 禁止对外传播，只取快照售价与安全补充说明。
+	var gate *mtop.ItemEditGateError
+	// beforePriceCents 是写请求发出前平台快照里的实际售价，单位为分；平台未给出时为 0。
+	beforePriceCents := int64(0)
+	// safeDetail 是可安全对外展示的补充说明，只取平台层固定常量文本。
+	safeDetail := ""
+	if errors.As(err, &gate) {
+		beforePriceCents = gate.BeforePriceCents
+		safeDetail = gate.SafeDetail
+	}
+	// localGate 是应用层本地闸门事实；平台原始错误必须留在错误链上，供人工核对时定位原因。
+	localGate := &resaleapp.RepriceLocalGateError{Kind: kind, BeforePriceCents: beforePriceCents, Detail: safeDetail}
+	return errors.Join(resaleapp.ErrRepriceLocalGate, localGate, err)
+}
+
+// resaleRepriceGateKind 按平台层闸门顺序判定平台错误属于哪一道快照闸门。
+// err 是平台改价方法返回的失败原因；返回值依次是命中的闸门类型与是否命中。
+// 判定顺序必须与平台层 EditItemPrice 的闸门顺序一致：同一件商品同时命中多道闸门时，
+// 报告的类型就是平台层实际拒绝的那一道，顺序不一致会让使用者看到与平台层不同的拒绝原因。
+func resaleRepriceGateKind(err error) (resaleapp.RepriceLocalGateKind, bool) {
+	switch {
+	case errors.Is(err, mtop.ErrItemEditVirtualCategory):
+		return resaleapp.RepriceGateVirtualCategory, true
+	case errors.Is(err, mtop.ErrItemEditMultiSKU):
+		return resaleapp.RepriceGateMultiSKU, true
+	case errors.Is(err, mtop.ErrItemEditNotOnSale):
+		return resaleapp.RepriceGateNotOnSale, true
+	case errors.Is(err, mtop.ErrItemEditNotDecrease):
+		return resaleapp.RepriceGateNotDecrease, true
+	default:
+		return "", false
+	}
 }
 
 // begin 在账号凭证锁内读取平台凭证视图并创建本次请求的 Cookie 会话。

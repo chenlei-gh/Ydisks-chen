@@ -1857,6 +1857,128 @@ needed in a foreign key constraint
 
 因此本批**不修复**该失败，也**不宣称** `make cover-browser` 通过。浏览器覆盖率数字本轮**未产出**。
 
+### 6.13 v1.0 冻结期缺陷修复验证证据（2026-12-27 实测）
+
+本轮**不是新批次**，而是 §8.4 冻结期内由使用者实测报告的四处缺陷收口（§8.4 第 3 条情形①「使用者报告真实闭环缺陷」）。本轮**零新增平台请求**：四处修复分别落在错误面、本地事实传递、展示守卫与展示文案，不新增任何 MTOP 出站调用。
+
+**四处缺陷与根因**
+
+| # | 使用者报告的现象 | 根因（已核实代码，非推测） | 修复 |
+| --- | --- | --- | --- |
+| 1 | 改价返回 502 | 平台层 `item_edit.go` 的四道快照闸门拦下时返回 `ErrItemEditNotSent`，应用层 `reprice.go` 把具体原因丢弃成固定文案，传输层 `resale_reprice_handlers.go` 无对应分支而落 default 502 | 平台层新增类型化 `ItemEditGateError`（带改前快照售价）；适配器翻译成应用层 `RepriceLocalGateError` + `ErrRepriceLocalGate` 哨兵；传输层映射为 **409** 并透出闸门类型闭集文案 |
+| 2 | 改价审计原价/目标价记成 ¥0.00 | 适配器出错时返回空 `DraftRepriceResult{}`，已读到的快照价被丢弃；应用层失败分支硬编码 `0, 0` | 类型化错误把 `BeforePriceCents` 带过端口边界，应用层 `errors.As` 命中后如实写入审计；**`AfterPriceCents` 仍为 0**（价格未生效） |
+| 3 | 下架后仍显示改价输入框 | `ResaleDrafts.tsx` 只判断 `repriceTargetId === item.id`，漏 `item.status === 'published'`；下架刷新列表时未清空 `repriceTargetId` | 渲染守卫补 `status === 'published'`；下架**成功**后主动 `closeRepricePanel()` 并清待确认改价；**失败路径不动面板**（不替使用者丢弃已填目标价） |
+| 4 | 行情搜索显示「平台命中 0 条」 | `market_search.go` 读不到总量字段时返回 0 表示「平台未提供」，前端直接渲染成命中零条 | 平台层新增 `marketSearchTotalCountProvided`；契约新增 `total_count_provided`（加法式 required，不改 `total_count` 可空性）；前端区分「平台命中 N 条」与「平台未给出命中总数」 |
+
+**三条关键设计判断（后续不得推翻）**
+
+1. **409 只收窄到四道快照闸门**（`ErrItemEditVirtualCategory` / `ErrItemEditMultiSKU` / `ErrItemEditNotOnSale` / `ErrItemEditNotDecrease`）。裸 `ErrItemEditNotSent` 覆盖的**参数无效、签名令牌始终缺失、载荷构造失败**三条路径**保持 502**：令牌缺失是凭证不可用、载荷构造失败是服务端缺陷，报成「本地闸门拦下」会误导使用者。
+2. **透出原因必须闭集安全**。平台 `itemStatus` 等字段原值**绝不回显**：`ItemEditGateError.Reason` 仅供诊断与日志，`SafeDetail` 只允许平台层 5 个 `itemEditVirtualReason*` 固定常量；传输层按 `Kind` 渲染固定中文文案。
+3. **不放宽 `itemEditVirtualCategoryKeywords`**。使用者测试商品「【自动发货】英语单词速记课程」类目「软件/网站开发」**确实是虚拟商品**；第八批实测虚拟课程 `1104794589295` → `FAIL_BIZ_USER_NOT_AUTH`。对「不要单靠类目名子串一刀切」的回应方向是**补充判定依据**（已透出具体原因让使用者区分「平台规则」与「本仓库证据不足」），**不是删关键词**。总原则：**闸门判定保持严格，但错误面必须诚实**。
+
+**以下命令全部在 macOS arm64、`go1.26.4`、`node v24.24.0`、`golangci-lint 2.12.2` 上实际执行并通过**
+
+| 命令 | 结果 |
+| --- | --- |
+| `gofmt -l`（`git ls-files '*.go'` 排除 `internal/webui/static`） | 无输出 |
+| `git diff --check` | 无空白错误（exit=0） |
+| `go vet ./...` | 零告警（exit=0） |
+| `golangci-lint run ./...` | `0 issues.` |
+| `go run ./tools/architecturecheck`（**无参数**） | 通过 |
+| `go run ./tools/apicheck` | 通过 |
+| `go run ./tools/migrationcheck` | 通过 |
+| `go run ./tools/docscheck` | 通过 |
+| `go run ./tools/commentlint -mode check -root .` | 通过（**首轮实测抓出 1 项失败并已修**，见下） |
+| `npm --prefix frontend run comments:check` | 通过 |
+| `npm --prefix frontend run typecheck` | 零报错 |
+| `npm --prefix frontend run api:check` | 无漂移 |
+| `go test ./...` | 全部包 ok（`internal/server` 155.110s、`internal/adapter` 58.124s、`internal/xianyu/mtop` 53.177s） |
+| `npm --prefix frontend run test` | **149 files / 1258 tests 全绿**（第九批基线 1254，本轮 +4） |
+| `make smoke` | exit=0，`冒烟通过` |
+| `make test-server-race` | exit=0；`ok xianyu-go/internal/server 6.538s` |
+| `make cover` | exit=0；Go 语句总覆盖率 **90.5%** |
+| `npm --prefix frontend run test:coverage` | exit=0；全量语句 **93.93%** / 分支 80.21% / 函数 94.31% / 行 96.24%；`app/features/resale` **98.19% / 85.58% / 100% / 98.2%** |
+| `npm run build --prefix frontend` | 通过（`built in 2.37s`） |
+| `npx vitest run bundleBoundary.test.ts` | 3 tests 全绿 |
+
+**本轮新增 / 修改生产代码的聚焦覆盖率（`go tool cover -func=cover.out` 实测）**
+
+| 位置 | 函数 | 语句覆盖率 |
+| --- | --- | --- |
+| `internal/xianyu/mtop/item_edit.go` | `Error`（`ItemEditGateError`） | **100.0%** |
+| `internal/xianyu/mtop/item_edit.go` | `EditItemPrice` | **95.0%** |
+| `internal/xianyu/mtop/market_search.go` | `marketSearchTotalCount` / `marketSearchTotalCountProvided` | **100.0% / 100.0%** |
+| `internal/adapter/resale_repricer.go` | `mapResaleRepriceError` / `mapResaleRepriceGateError` / `resaleRepriceGateKind` | **100.0% / 100.0% / 100.0%** |
+| `internal/application/resale/errors.go` | `Label` / `Error`（`RepriceLocalGateError`） | **100.0% / 100.0%** |
+| `internal/application/resale/reprice.go` | `repriceOnPlatform` | **100.0%** |
+| `internal/server/resale_reprice_handlers.go` | `writeResaleRepriceError` | **100.0%** |
+
+前端（`make cover-frontend` 实测）：`app/features/resale` 下 `api.ts` **100.0%** / `format.ts` **99.39%** / `hooks.ts` **97.33%** / `types.ts` **100.0%**（页面组件按 `frontend/vite.config.ts` 的 `app/features/*/pages/**` 排除项不计入，其业务行为在 Hook/API 模块中验证）。
+
+**覆盖率声明**：Go 语句 **90.5%**（`make cover`，**未使用** `RUN_BROWSER_INTEGRATION=1`）；前端语句 **93.93%**（`npm --prefix frontend run test:coverage`）。真实账号 / 外部平台例外：本轮**零新增平台请求**，所有新测试均用 `httptest` 替身与注入端口，无任何测试需要真实账号。
+
+**本轮新增测试（16 个 Go 顶层测试 + 4 个前端用例）**
+
+| 文件 | 新增 | 说明 |
+| --- | --- | --- |
+| `internal/xianyu/mtop/item_edit_test.go` | +4 | `TestItemEditGateErrorCarriesBeforePrice`（4 子）、`TestItemEditGateErrorSafeDetailExcludesPlatformValues`、`TestItemEditGateErrorSafeDetailIsFixedConstant`、`TestItemEditNonGatePathsCarryNoGateError` |
+| `internal/xianyu/mtop/market_search_test.go` | +2 | `TestMarketSearchTotalCountProvided`（13 子）、`TestMarketSearchPageCarriesTotalCountProvided`（4 子） |
+| `internal/adapter/resale_repricer_test.go` | +6 | `TestMapResaleRepriceGateErrorTranslatesTypedGateErrors`（4 子）、`TestMapResaleRepriceGateErrorToleratesUntypedErrors`（4 子）、`TestMapResaleRepriceErrorKeepsNonGateClassifications`（5 子）、`TestResaleRepriceGateKindFollowsPlatformOrder`（4 子）、`TestResaleRepriceGateErrorDoesNotLeakPlatformValues`、`TestResaleRepriceGateErrorDoesNotLeakPlatformReason` |
+| `internal/application/resale/reprice_test.go` | +3 | `TestRepriceDraftRecordsGateBeforePrice`（4 子）、`TestRepriceDraftKeepsZeroPricesWithoutGateError`（2 子）、`TestRepriceLocalGateErrorTextIsClosedSet`（5 子） |
+| `internal/server/resale_reprice_handlers_test.go` | +3 | `TestResaleRepricePlatformLocalGateIsConflict`（4 子）、`TestResaleRepriceBareNotSentStaysBadGateway`、`TestResaleRepriceUntypedGateErrorIsConflictWithoutPrice`；配套新增 `repriceGateRequest` 辅助函数（非 2xx 用例不能复用 `resaleRequest`，后者会对 2xx 调 `assertOpenAPIRecordedSuccessResponse`） |
+| `internal/adapter/resale_market_searcher_test.go`、`internal/application/resale/market_test.go`、`internal/server/resale_market_handlers_test.go`、`frontend/app/features/resale/{api,hooks}.test.ts` | 夹具同步 | 既有夹具补 `TotalCountProvided` / `total_count_provided` 并加「未提供时为 false」反向断言 |
+| `frontend/app/features/resale/api.test.ts` | +1 | 搜索结果原样透传平台是否给出命中总数，不由 `totalCount` 推断 |
+| `frontend/app/features/resale/pages/ResaleMarket.test.tsx` | +1 | 平台未给出命中总数时不得把字段缺失渲染成命中零条；空态用例加 `/平台命中 0 条/` 断言 |
+| `frontend/app/features/resale/pages/ResaleDrafts.test.tsx` | +2 | 下架成功后同一草稿的改价面板与待确认改价一起关闭；**下架失败时面板保持且输入不丢失** |
+
+**变异验证（全部真的让测试转红，恢复后转绿）**
+
+| 变异 | 捕获结果 |
+| --- | --- |
+| `resale_reprice_handlers.go` 给 409 分支加 `case false &&` 短路 | 4 子用例 + 非类型化用例全红；`TestResaleRepriceBareNotSentStaysBadGateway` **正确保持绿**（证明它不依赖 409 分支） |
+| `resale_reprice_handlers.go` 把 `localGate.Error()` 换成 `err.Error()` | 5 处断言捕获，响应体真实泄漏平台原值（含 `itemStatus="PLATFORM_INTERNAL_STATUS_7"` 与 `改价在本地闸门被拒绝：itemStatus=...`） |
+| `reprice.go` 删掉 `beforePriceCents = gateErr.BeforePriceCents` | 4 子用例红：`审计改前价必须是写前平台快照售价 18000（单位：分），实际=0` |
+| `reprice.go` 删掉 `rejectedReason = gateErr.Error()` | 4 子用例红：审计原因不含闸门类型说明，退回固定文案 |
+
+**门禁首轮实测抓出并已修复的问题**
+
+`go run ./tools/commentlint -mode check -root .` **首轮 exit=1**：`internal/adapter/resale_repricer.go:164: [local-variable] gateErr 缺少中文注释`。本轮新增代码此前从未跑过该门禁。已补注释后复跑通过（exit=0）。**教训**：新增代码必须当轮跑 commentlint，不得留到提交前。
+
+**页面分片字节（`npm run build --prefix frontend` 后 `stat -f%z` 实测）**
+
+| 页面 | 第九批 | 本轮 | 净增 | 预算 | 余量 |
+| --- | --- | --- | --- | --- | --- |
+| `ResaleDrafts` | 28254 | **28310** | +56 | 29696（29 KiB） | 1386 |
+| `ResaleMarket` | 7619 | **7680** | +61 | 8192（8 KiB） | 512 |
+| `ResaleCandidates` | 13415 | 13415 | 0 | 14336（14 KiB） | 921 |
+
+**嵌入产物重建的差异归因（已逐文件核实，非推演）**
+
+本轮改了前端源码，因此按 AGENTS.md 重建 `internal/webui/static`。重建后共 11 个 chunk 哈希变化，已逐个 diff 归因：
+
+- **`format` chunk**：唯一实质变化是缺陷 4 的 `totalCountProvided:e.total_count_provided`。
+- **`ResaleDrafts`**（78 行差异）与 **`ResaleMarket`**（24 行差异）：缺陷 3 与缺陷 4 的实质代码变化。
+- **`ResaleCandidates` / `ResaleInspections` / `ResaleLedger` / `ResaleProfits` / `ResaleSales`**：仅 import 的 `format` chunk 哈希变化，自身代码字节完全相同（`diff` 仅 1 行 import）。
+- **`Chat` / `Settings`**：仅 import 的 `index` chunk 哈希变化。
+- **`index` chunk**：仅 `__vite__mapDeps` 的哈希映射表更新。
+
+`internal/webui/static` 文件总数重建前后均为 **62**，无新增或丢失文件。
+
+**冻结项与范围复核**
+
+`git status --porcelain -- internal/browser internal/automation internal/engine internal/xianyu/mtop/pacer.go internal/xianyu/mtop/downshelf.go internal/application/resale/screening.go docs/architecture/refactoring-master-plan.md docs/slider-captcha-frozen-spec.md` **输出为空**：冻结滑块七文件、自动化与引擎包、账号级节拍器、下架平台层、筛选服务与重构总计划在本轮零改动。`internal/xianyu/mtop/downshelf_live_probe_test.go` 保持**未跟踪、不提交、不删除**。`cover.out` / `cover-browser.out` / `frontend/coverage/` 由 `.gitignore` 排除且本轮已清理，未进入工作区。
+
+**结构性零平台请求证据**：本轮未新增任何 `mtop.NewClient()` 调用点或 `editItemPriceOnce` / `searchMarketItemsOnce` 调用点；`git diff` 中 `internal/xianyu/mtop` 的改动只有错误类型构造、总量字段判据与注释，不含新的出站请求路径。
+
+**诚实声明**
+
+- **`make cover-browser` 本轮未通过**：`TestReferencePlaywrightSliderBrowserIntegration` 断言 `duration_ms=1309` 越界（上限 `1300`，见 `internal/browser/token_captcha_fallback_integration_test.go:125`），`moves=93` / `vertical_span=22` / `overshoot=11` 均合规且日志显示「滑块验证成功」。`internal/browser` 本轮零改动，失败文件属 `docs/slider-captcha-frozen-spec.md` 冻结范围，**本轮不得修改**。**注意**：直接跑 `make cover-browser` 会命中 Go 测试缓存并返回 `ok 64.1%`，**该结果不构成通过证据**；必须用 `RUN_BROWSER_INTEGRATION=1 go test -count=1 ./internal/browser` 才能复现失败。浏览器覆盖率数字本轮**未产出**。
+- **本机无 MySQL / PostgreSQL**。本轮**未新增迁移**（`goose_db_version` 上限仍为 `00073`），因此不涉及新的三方言风险；`00073` 的三方言证据仍只由 CI run `51942799761` 提供（§6.11），**本机只有 SQLite 实测**。
+- **运行中的服务仍是旧二进制**（§7 第九批行仍然成立，本轮未重启服务，需使用者同意）：`00073` 未应用，`GET /api/v1/resale/reprice-events` 返回 404。**本轮四处修复在运行中的实例上尚未生效**，需重启后才能实测。
+- **实物类目复测仍有一个未验证前提**：商品 `836143955627`（懒人沙发，`catId=50025401`）的**真实 `catName` 未知**。测试夹具中同一 `catId` 配了不同类目名（`item_edit_test.go:142` 默认 `懒人沙发`、`:433/480/499` 关键词用例覆写为 `游戏点卡`），**不能据此推断真实类目名**。若真实 `catName` 命中 `itemEditVirtualCategoryKeywords`，实物也会被闸门拦下——但**本轮修复后该情形会返回 409 并透出具体原因**，不再是误导性的 502。
+- 本轮未做压货调度自动降价、未做自动下单付款、未做自动上架；路线图任何章节**不得**把本轮描述为「系统自动降价」或「全自动买卖」。
+- 虚拟类目 / 多规格 / 写频率阈值仍未实测（沿用 §6.10 与 §8.2.1 的结论，本轮未改变）。`ErrItemEditRejected` 判据仍无真实账号证据。
+
 ## 7. 遗留与风险
 
 | 项 | 说明 |
@@ -1901,6 +2023,7 @@ needed in a foreign key constraint
 | 第九批（2026-12-27）：`skipped` 在可达 200 响应中恒为 `false` | `resale_reprice_handlers.go:132` 要求 `AppliedPriceCents > 0`，因此 `skipped` 永远走 4xx。前端守卫是**防御未来改动**，当前不可达。**不是缺陷** |
 | 第九批（2026-12-27）：`make cover-browser` 未通过 | 冻结滑块集成测试 `TestReferencePlaywrightSliderBrowserIntegration` 的 `duration_ms` 越界（实测 1774–1874 > 上限 1300），`moves` / `vertical_span` / `overshoot` 均合规且滑块验证成功。`internal/browser` 本批零改动；同一断言在 §6.1 已记录为既有环境性失败；不带 `-coverprofile` 时同代码 `ok`。**本批不修复**（文件属冻结范围），浏览器覆盖率数字本轮**未产出**。详见 §6.12 |
 | 第九批（2026-12-27）：运行中的服务未应用 `00073` | 运行中的实例仍是第八批之前的旧二进制：`goose_db_version MAX = 72`，`resale_reprice_events` 表不存在，`GET /api/v1/resale/reprice-events` 返回 404。**本批未重启服务**（需使用者同意）。本批的改价界面与审计列表在运行中的实例上**尚不可用**，需备份 SQLite 后用最新代码重启 |
+| v1.0 冻结期缺陷修复（2026-12-27）：四处使用者实测缺陷已收口 | 本地闸门拦下改价误报 502（现为 **409 + 闸门类型闭集文案**）、改价审计改前价记 0（现如实记录平台快照售价）、下架后仍显示改价输入框（现下架成功后关闭面板且失败不动面板）、行情搜索把「平台未提供总量」渲染成命中 0 条（现区分「平台命中 N 条」与「平台未给出命中总数」）。**证据见 §6.13**。遗留：①**运行中的服务未重启**，四处修复在运行中的实例上尚未生效；② `AfterPriceCents` 语义在 DB 层（`db/resale_reprice.go:29`「改价目标价」）与应用层（`reprice.go`「改价后平台实际生效售价」）**注释仍不一致**，openapi 与 server DTO 采信 DB 口径，**本轮不修**但已确保 rejected 分支 `AfterPriceCents` 保持 0 不加剧；③ 实物类目复测仍缺真实 `catName` 证据；④ `make cover-browser` 仍因冻结文件失败 |
 
 ### 7.1 已收口的历史校核项（2026-12-26 核实代码归档）
 

@@ -517,6 +517,8 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({
 
   // confirmDraftDelist 执行用户已确认的下架；下架后无论成败都关闭确认框，避免重复提交。
   // 下架恰好对应一次平台请求，因此这里不重试、不重放；失败原因由页内提示交给使用者判断。
+  // 下架成功后必须关闭同一草稿的改价面板：商品已不在售，改价面板失去意义，
+  // 留着会让使用者对着已下架商品再发一次真实改价请求。
   const confirmDraftDelist = async (): Promise<void> => {
     // targetId 是本次已确认下架的草稿主键；确认框关闭后该值不再可用，因此先读出。
     const targetId = pendingDelistId;
@@ -524,6 +526,14 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({
     if (targetId === null) return;
     try {
       await delistDraft(targetId);
+      // 同一草稿的改价面板必须一起关闭：商品已不在售，面板留着会让使用者对着已下架商品再发一次真实改价请求。
+      // 只在面板确实属于这件草稿时关闭，避免误关使用者在下架等待期间打开的另一条草稿面板。
+      // 下架失败时不动面板，保留输入便于使用者查看原因。
+      if (repriceTargetId === targetId) {
+        closeRepricePanel();
+      }
+      // 同一草稿的待确认改价也必须清掉：确认框若还开着，确认后会对已下架商品发起真实改价。
+      setPendingRepriceId(/* previousPendingId 是清空前的待确认改价主键；null 表示当前没有待确认改价。 */ previousPendingId => (previousPendingId === targetId ? null : previousPendingId));
       showNotice('已下架该平台商品', 'success');
     } catch (/* delistError 是下架失败原因，Hook 已保存用户可见错误。 */ delistError) {
       showNotice(`下架失败：${(delistError as Error).message}`, 'warning');
@@ -704,7 +714,7 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({
                   <button type="button" disabled={saving || repricing} onClick={/* callback 打开当前草稿的改价面板；改价本身由确认框二次确认。 */ () => requestDraftReprice(item)} className={RESALE_DRAFT_SECONDARY_ACTION_CLASS}><Edit3 className="h-3.5 w-3.5" />改价</button>
                 </div>
               )}
-              {repriceTargetId === item.id && (
+              {repriceTargetId === item.id && item.status === 'published' && (
                 <section className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/60 p-4 text-xs" aria-label={`改价 ${item.title}`}>
                   <p className="font-bold text-amber-900">受控改价：草稿发布价 {formatYuan(item.price)} 只作参考，改价不会修改草稿</p>
                   <p className="mt-2 text-slate-600">{RESALE_REPRICE_DIRECTION_HINT}</p>
