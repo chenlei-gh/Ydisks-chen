@@ -459,6 +459,8 @@ type ApplicationPorts struct {
 	itemCatalogMutation ItemCatalogMutationPort
 	// itemAISettings 是商品级 AI 配置用例。
 	itemAISettings ItemAISettingsPort
+	// itemKnowledgeResync 是商品 AI 知识库一键重同步用例。
+	itemKnowledgeResync ItemKnowledgeResyncPort
 	// accountLogin 是 Cookie 与二维码登录用例 Port。
 	accountLogin AccountLoginPort
 	// qrLogin 是二维码平台流程用例 Port。
@@ -576,6 +578,8 @@ type ApplicationPortsInput struct {
 	Keywords               KeywordsPort
 	Settings               SettingsPort
 	Admin                  AdminPort
+	// ItemKnowledgeResync 是商品 AI 知识库一键重同步用例；追加在结构体末尾是为了不切断上方字段的列对齐段。
+	ItemKnowledgeResync ItemKnowledgeResyncPort
 }
 
 // NewApplicationPorts 将组合根已经验证的用例依赖冻结为 Server 私有快照。
@@ -594,7 +598,7 @@ func NewApplicationPorts(input ApplicationPortsInput) *ApplicationPorts {
 		uncertainNotifications: input.UncertainNotifications, notificationChannels: input.NotificationChannels,
 		analytics: input.Analytics, automationIssues: input.AutomationIssues, automationAudit: input.AutomationAudit, automationRules: input.AutomationRules,
 		cards: input.Cards, deliveryTemplates: input.DeliveryTemplates, apiRequestTester: input.APIRequestTester, publishAutomationRules: input.PublishAutomationRules, defaultReplies: input.DefaultReplies, itemGreetings: input.ItemGreetings, library: input.Library,
-		keywords: input.Keywords, settings: input.Settings, admin: input.Admin, runtimeLogs: input.RuntimeLogs, resale: input.Resale,
+		keywords: input.Keywords, settings: input.Settings, admin: input.Admin, runtimeLogs: input.RuntimeLogs, resale: input.Resale, itemKnowledgeResync: input.ItemKnowledgeResync,
 	}
 }
 

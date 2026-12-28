@@ -20,6 +20,7 @@ func (s *Server) mountVersionedItems(r chi.Router) {
 		r.Get("/api/v1/items/publish-operations/{operation_id}", s.getSinglePublishOperation)
 		r.Put("/api/v1/items/{cookie_id}/{item_id}", s.updateItem)
 		r.Put("/api/v1/items/{cookie_id}/{item_id}/ai-settings", s.updateItemAISettings)
+		r.Post("/api/v1/items/{cookie_id}/{item_id}/ai-settings/resync", s.resyncItemAISettings)
 		r.Delete("/api/v1/items/{cookie_id}/{item_id}", s.deleteItem)
 		r.Put("/api/v1/items/{cookie_id}/{item_id}/multi-spec", s.setItemMultiSpec)
 		r.Put("/api/v1/items/{cookie_id}/{item_id}/multi-quantity-delivery", s.setItemMultiQuantity)

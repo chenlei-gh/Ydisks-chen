@@ -241,7 +241,7 @@ func TestAICostFloorNeverEntersPrompt(t *testing.T) {
 		t.Fatalf("议价回复失败: result=%+v err=%v", result, err)
 	}
 	// prompt 是本次回复实际使用的系统提示词；底价不得出现在其中任何位置。
-	prompt := buildSystemPrompt("", "商品", 100, "描述", "", 10, 20, 3, 1, true, "bargain_only", true)
+	prompt := buildSystemPrompt("", "商品", 100, "描述", "", "", 10, 20, 3, 1, true, "bargain_only", true)
 	// leaked 是逐个检查的底价泄露特征词；命中任一即说明底价金额或成本语义进入了系统提示词。
 	for _, leaked := range []string{"87.50", "8750", "底价", "成本"} {
 		if strings.Contains(prompt, leaked) {

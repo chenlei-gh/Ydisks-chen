@@ -197,6 +197,25 @@ func (r *ResaleDrafts) Update(ctx context.Context, draft ResaleDraft) error {
 	return nil
 }
 
+// FindPublishedByItem 按用户、上架账号与平台商品标识反查已上架草稿。
+// 只认 status='published'：草稿态与 uncertain 态都不代表平台上架事实成立，重同步不得据此写入知识库，
+// 否则一条从未上架成功的草稿会把邮费与发货地写成在售商品的公开事实。
+// 无匹配时返回本包既有的 ErrNotFound，不新增哨兵，让「该商品没有已上架草稿」在两层之间只有一种表达。
+func (r *ResaleDrafts) FindPublishedByItem(ctx context.Context, userID int64, cookieID, itemID string) (*ResaleDraft, error) {
+	// draft、err 保存按主键倒序取第一条已上架草稿的扫描结果与扫描错误。
+	draft, err := scanResaleDraft(r.DB.QueryRowContext(ctx,
+		`SELECT `+resaleDraftColumns+` FROM resale_drafts
+		 WHERE user_id=? AND listed_cookie_id=? AND published_item_id=? AND status='published'
+		 ORDER BY id DESC LIMIT 1`, userID, cookieID, itemID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &draft, nil
+}
+
 // Delete 删除用户名下的草稿；记录不存在或不属于该用户时返回 ErrNotFound。
 func (r *ResaleDrafts) Delete(ctx context.Context, userID, id int64) error {
 	// res、err 保存删除结果。

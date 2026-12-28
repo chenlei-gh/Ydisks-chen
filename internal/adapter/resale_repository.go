@@ -181,6 +181,29 @@ func (r *ResaleRepository) FloorByListedItem(ctx context.Context, cookieID, item
 	return floorCents, nil
 }
 
+// FindByListedItem 按用户、上架账号与平台商品标识反查仍可能成交的采购单候选，按主键倒序返回全部候选。
+// 反查必须带 user 过滤：这是知识库重同步的授权依据，与不带过滤的 FloorByListedItem、ExistsByListedItem 口径不同。
+// 转换时只保留主键与成色备注：归属用户与状态在应用层不再需要，而买入价、底价与目标毛利从不进入查询结果，
+// 因此本方法不可能把任何经营数值带到应用层。
+func (r *ResaleRepository) FindByListedItem(ctx context.Context, userID int64, cookieID, itemID string) ([]resaleapp.ListedPurchase, error) {
+	// err 保存 validate 调用的失败原因。
+	if err := r.validate(); err != nil {
+		return nil, err
+	}
+	// refs、queryErr 保存数据库候选引用与查询失败原因；查询失败原样上抛，不能伪装成「没有关联采购单」。
+	refs, queryErr := r.store.ResalePurchases.FindByListedItem(ctx, userID, cookieID, itemID)
+	if queryErr != nil {
+		return nil, queryErr
+	}
+	// purchases 保存转换后的应用层候选；初始化为空切片，让「没有候选」与「查询失败」在调用方一侧保持可区分。
+	purchases := make([]resaleapp.ListedPurchase, 0, len(refs))
+	// ref 是当前待转换的数据库采购单引用。
+	for _, ref := range refs {
+		purchases = append(purchases, resaleapp.ListedPurchase{ID: ref.ID, ConditionNote: ref.ConditionNote})
+	}
+	return purchases, nil
+}
+
 // Get 读取用户成本参数；从未保存过时转换为应用层 ErrCostSettingsNotFound。
 // 四张筛选关键词表在本方法解码：任一张损坏都必须报错，
 // 否则四层筛选会静默退化成「不限制」，使用者设好的护栏等于被关掉。
@@ -270,4 +293,5 @@ var (
 	_ resaleapp.PurchaseRepository     = (*ResaleRepository)(nil)
 	_ resaleapp.CostSettingsRepository = (*ResaleRepository)(nil)
 	_ resaleapp.FloorReader            = (*ResaleRepository)(nil)
+	_ resaleapp.ListedPurchaseFinder   = (*ResaleRepository)(nil)
 )

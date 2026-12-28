@@ -273,3 +273,46 @@ func buildResaleRepricer(dependencies Dependencies) resaleapp.DraftRepricer {
 	}
 	return repricer
 }
+
+// buildKnowledgeResyncService 构造商品 AI 知识库一键重同步应用服务。
+//
+// 它按同一组依赖工厂重新构造采购单、草稿与验货适配器，而不是复用 buildResaleService 内部的局部实例：
+// buildResaleService 只返回 ServiceSet，把重同步挂进去会改动既有签名并波及全部既有装配测试。
+// 重新构造是安全的：这三个适配器只包数据库仓储，构造期不触碰平台客户端，也不发起任何平台请求，
+// 因此不会绕开账号级节流器；验货门禁仍然只有 requirePassedInspection 一处口径。
+//
+// 降级范围只有一种：商品依赖缺失导致知识库同步适配器为 nil。此时重同步没有写入目标，
+// 返回 nil 服务与 nil 错误，由调用方按「能力未接入」处理，而不是让一个增强项阻断整个应用启动。
+func buildKnowledgeResyncService(dependencies Dependencies) (*resaleapp.KnowledgeResyncService, error) {
+	// repository 是带 user 过滤的采购单反查适配器；缺失时重同步失去授权依据，必须拒绝而不是半装配。
+	repository := dependencies.ResaleDependencies.NewResaleRepository()
+	if repository == nil {
+		return nil, fmt.Errorf("转卖台账数据库适配器未初始化")
+	}
+	// draftRepository 是已上架草稿反查适配器；缺失时邮费与发货地事实无处可取，必须拒绝而不是半装配。
+	draftRepository := dependencies.ResaleDependencies.NewResaleDraftRepository()
+	if draftRepository == nil {
+		return nil, fmt.Errorf("转卖上架草稿数据库适配器未初始化")
+	}
+	// inspectionRepository 是验货记录适配器；缺失时上架门禁失去唯一数据来源，必须拒绝而不是半装配。
+	inspectionRepository := dependencies.ResaleDependencies.NewResaleInspectionRepository()
+	if inspectionRepository == nil {
+		return nil, fmt.Errorf("转卖验货记录数据库适配器未初始化")
+	}
+	// inspections、inspectionsErr 是验货门禁应用服务及其构造错误；重同步必须复用它的 requirePassedInspection，不另写验货判断。
+	inspections, inspectionsErr := resaleapp.NewInspectionService(inspectionRepository, repository)
+	if inspectionsErr != nil {
+		return nil, fmt.Errorf("构造验货服务失败: %w", inspectionsErr)
+	}
+	// syncer 是商品 AI 知识库系统区写入适配器；nil 表示组合根未接入商品用例，重同步整体降级为不可用。
+	syncer := buildItemKnowledgeSyncer(dependencies)
+	if syncer == nil {
+		return nil, nil
+	}
+	// service、serviceErr 是重同步服务及其构造错误；时钟在这里显式注入，与受控改价共用同一时间基准。
+	service, serviceErr := resaleapp.NewKnowledgeResyncService(repository, draftRepository, inspections, syncer, func() int64 { return time.Now().Unix() })
+	if serviceErr != nil {
+		return nil, fmt.Errorf("构造知识库重同步服务失败: %w", serviceErr)
+	}
+	return service, nil
+}

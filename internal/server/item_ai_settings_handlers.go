@@ -1,14 +1,27 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
 	itemapp "xianyu-go/internal/application/items"
+	resaleapp "xianyu-go/internal/application/resale"
 	"xianyu-go/internal/auth"
 )
+
+// ItemKnowledgeResyncPort 定义商品 AI 知识库一键重同步能力；实现方必须按用户归属授权并复用上架门禁口径。
+type ItemKnowledgeResyncPort interface {
+	// ResyncItemFacts 重新同步指定上架商品的公开事实到知识库系统区，返回写入的系统区正文与同步时间（Unix 秒）。
+	ResyncItemFacts(context.Context, int64, string, string) (string, int64, error)
+}
+
+// itemKnowledgeResyncApplication 返回商品 AI 知识库一键重同步用例。
+func (server *Server) itemKnowledgeResyncApplication() ItemKnowledgeResyncPort {
+	return server.applicationServiceSet().itemKnowledgeResync
+}
 
 // itemAISettingsUpdateRequest 是保存商品级 AI 配置的 HTTP 请求 DTO。
 // 它只覆盖人工区：系统区与接管标记由上架同步独占写入，因此本 DTO 刻意不包含这三个字段，
@@ -102,6 +115,60 @@ func (s *Server) writeItemAISettingsError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 	default:
 		writeErr(w, http.StatusInternalServerError, "商品 AI 配置操作失败")
+	}
+}
+
+// resyncItemAISettings 把指定上架商品的公开事实重新写入知识库系统区，并返回同步后的完整商品 AI 配置。
+// 它只写系统区：人工区与三态覆盖不参与本端点，成功后必须重新读取完整配置返回，
+// 而不是只回本次写入的事实文本——否则前端无法在同一响应里同时刷新人工区与系统区。
+func (s *Server) resyncItemAISettings(w http.ResponseWriter, r *http.Request) {
+	// cookieID 和 itemID 是当前请求定位商品的稳定标识。
+	cookieID, itemID := chi.URLParam(r, "cookie_id"), chi.URLParam(r, "item_id")
+	if !s.requireCookieOwnership(w, r, cookieID) {
+		return
+	}
+	// session 保存认证中间件注入的当前用户身份。
+	session := auth.SessionFromContext(r.Context())
+	// resyncPort 是本端点唯一允许使用的重同步能力；组合根未接入商品用例时为 nil，此时按能力不可用处理。
+	resyncPort := s.itemKnowledgeResyncApplication()
+	if resyncPort == nil {
+		writeErr(w, http.StatusInternalServerError, "商品知识库重同步失败")
+		return
+	}
+	// _, _, resyncErr 是本次写入的系统区正文、同步时间（Unix 秒）和失败原因；
+	// 成功路径不回传这两个值：本端点只向客户端返回重新读取后的完整配置，避免响应出现第二个 DTO 形态。
+	if _, _, resyncErr := resyncPort.ResyncItemFacts(r.Context(), session.UserID, cookieID, itemID); resyncErr != nil {
+		writeItemKnowledgeResyncError(w, resyncErr)
+		return
+	}
+	// saved、savedErr 是重同步落库后重新读取的规范化完整配置及读取失败原因。
+	saved, savedErr := s.itemAISettingsApplication().Get(r.Context(), session.UserID, cookieID, itemID)
+	if savedErr != nil {
+		writeItemKnowledgeResyncError(w, savedErr)
+		return
+	}
+	writeJSON(w, http.StatusOK, itemAISettingsHTTPResponse(saved))
+}
+
+// writeItemKnowledgeResyncError 把重同步链路的稳定应用错误映射为统一错误包络与 HTTP 状态。
+// 每个分支都取哨兵错误的固定文案而不是 err.Error()：上层一旦用 fmt.Errorf 包装上下文，
+// 透传 err.Error() 会把仓储或 SQL 细节带给客户端；匹配仍用 errors.Is 以兼容包装错误。
+func writeItemKnowledgeResyncError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, resaleapp.ErrKnowledgeResyncNoListedPurchase):
+		writeErr(w, http.StatusNotFound, resaleapp.ErrKnowledgeResyncNoListedPurchase.Error())
+	case errors.Is(err, resaleapp.ErrInspectionNotFound):
+		writeErr(w, http.StatusConflict, resaleapp.ErrInspectionNotFound.Error())
+	case errors.Is(err, resaleapp.ErrInspectionNotPassed):
+		writeErr(w, http.StatusConflict, resaleapp.ErrInspectionNotPassed.Error())
+	case errors.Is(err, resaleapp.ErrDraftNotFound):
+		writeErr(w, http.StatusNotFound, resaleapp.ErrDraftNotFound.Error())
+	case errors.Is(err, itemapp.ErrItemAISettingsForbidden):
+		writeErr(w, http.StatusForbidden, itemapp.ErrItemAISettingsForbidden.Error())
+	case errors.Is(err, itemapp.ErrItemAISettingsItemNotFound):
+		writeErr(w, http.StatusNotFound, itemapp.ErrItemAISettingsItemNotFound.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, "商品知识库重同步失败")
 	}
 }
 

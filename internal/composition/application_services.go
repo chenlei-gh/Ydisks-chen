@@ -137,6 +137,8 @@ type Services struct {
 	library *libraryapp.Service
 	// resale 是转卖采购台账、成本参数与底价查询应用服务集合。
 	resale *resaleapp.ServiceSet
+	// knowledgeResync 是商品 AI 知识库一键重同步应用服务；nil 表示未接入商品用例，重同步能力不可用。
+	knowledgeResync *resaleapp.KnowledgeResyncService
 	// keywords 是关键词规则与指定商品回复应用服务。
 	keywords *keywordsapp.Service
 	// settings 是系统、用户和账号 AI 设置应用服务。
@@ -366,12 +368,29 @@ type TransportPorts struct {
 	Admin    *adminapp.Service
 	// RuntimeLogs 是管理员运行日志查询用例。
 	RuntimeLogs *logsapp.Service
+	// KnowledgeResync 是商品 AI 知识库一键重同步端口；追加在结构体末尾是为了不切断上方字段的列对齐段。
+	// 字段类型刻意声明为接口而非具体指针：nil 指针装进接口会形成 typed-nil，调用方无法用 == nil 识别能力缺失。
+	KnowledgeResync ItemKnowledgeResyncPort
+}
+
+// ItemKnowledgeResyncPort 是组合层向 transport 投影的商品 AI 知识库一键重同步窄端口。
+// 它只声明 transport 真正调用的那一个方法，避免 composition 核心反向依赖 internal/server。
+// 本端口只在组合层内部使用：Server 侧另有自己的消费者接口，两者按结构化子类型互相满足。
+type ItemKnowledgeResyncPort interface {
+	// ResyncItemFacts 重新同步指定上架商品的公开事实到知识库系统区，返回写入的系统区正文与同步时间（Unix 秒）。
+	ResyncItemFacts(ctx context.Context, userID int64, cookieID, itemID string) (string, int64, error)
 }
 
 // TransportPorts 返回已完成构造的只读服务引用；调用方不得在运行期替换任何字段。
 func (services *Services) TransportPorts() TransportPorts {
 	if services == nil {
 		return TransportPorts{}
+	}
+	// knowledgeResyncPort 是投影后的重同步端口；底层服务为 nil 时必须保持 nil 接口，
+	// 否则 nil 指针会被装进接口形成 typed-nil，transport 侧的 nil 兜底会失效并在首次调用时 panic。
+	var knowledgeResyncPort ItemKnowledgeResyncPort
+	if services.knowledgeResync != nil {
+		knowledgeResyncPort = services.knowledgeResync
 	}
 	return TransportPorts{
 		Orders: services.orders, OrderRefreshJobs: services.orderRefreshJobs, ItemSinglePublish: services.itemSinglePublish,
@@ -386,7 +405,7 @@ func (services *Services) TransportPorts() TransportPorts {
 		UncertainNotifications: services.uncertainNotifications, NotificationChannels: services.notificationChannels,
 		Analytics: services.analytics, AutomationIssues: services.automationIssues, AutomationAudit: services.automationAudit, AutomationRules: services.automationRules, DeliveryTemplates: services.deliveryTemplates,
 		Cards: services.cards, APICardTester: services.apiCardTester, PublishAutomationRules: services.publishAutomationRules, DefaultReplies: services.defaultReplies, ItemGreetings: services.itemGreetings, Library: services.library,
-		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale,
+		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale, KnowledgeResync: knowledgeResyncPort,
 	}
 }
 
@@ -490,6 +509,13 @@ func New(dependencies Dependencies) (*Services, error) {
 		return nil, authenticationErr
 	}
 	services.authentication = authentication
+	// knowledgeResync、knowledgeResyncErr 分别是知识库重同步服务及其构造错误；
+	// 它只消费 dependencies 上的转卖与商品工厂，不依赖本函数前面已构造的任何服务，因此放在收尾处装配。
+	knowledgeResync, knowledgeResyncErr := buildKnowledgeResyncService(dependencies)
+	if knowledgeResyncErr != nil {
+		return nil, knowledgeResyncErr
+	}
+	services.knowledgeResync = knowledgeResync
 	return services, nil
 }
 

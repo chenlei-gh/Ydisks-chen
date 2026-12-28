@@ -387,6 +387,7 @@ func testServerDependencies(authentication *auth.Service, databaseHealth Databas
 		DeliveryTemplates:      ports.DeliveryTemplates,
 		PublishAutomationRules: ports.PublishAutomationRules, DefaultReplies: ports.DefaultReplies, ItemGreetings: ports.ItemGreetings, Library: ports.Library, Keywords: ports.Keywords,
 		Settings: ports.Settings, Admin: ports.Admin, RuntimeLogs: ports.RuntimeLogs, Resale: ports.Resale,
+		ItemKnowledgeResync: ports.KnowledgeResync,
 	})}
 }
 

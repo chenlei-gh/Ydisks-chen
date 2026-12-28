@@ -293,6 +293,60 @@ func (r *ResalePurchases) ExistsByListedItem(ctx context.Context, cookieID, item
 	return true, nil
 }
 
+// ListedPurchaseRef 是按上架商品反查到的采购单引用；只含重同步需要的稳定标识与可披露成色事实，不含任何成本或底价数值。
+type ListedPurchaseRef struct {
+	// ID 是采购单主键，用于关联最新验货记录。
+	ID int64
+	// UserID 是采购单归属用户，用于授权校验。
+	UserID int64
+	// ConditionNote 是采购单成色备注原文，属于可对买家披露的白名单事实。
+	ConditionNote string
+	// Status 是采购单当前状态，取值来自 resalePurchaseFloorStatuses 认可集合。
+	Status string
+}
+
+// FindByListedItem 按用户、上架账号与平台商品标识反查仍可能成交的采购单，按主键倒序返回全部候选。
+// 必须带 user 过滤：这是重同步的授权依据，与不带过滤的 ExistsByListedItem 口径不同。
+// 必须返回候选列表而不是 LIMIT 1：多笔关联由应用层判定唯一性。
+// 状态过滤复用 resalePurchaseFloorStatusClause，与底价反查共用同一套认可集合：
+// 另写一份状态列表会让「仍可能成交」这条口径在底价与重同步之间分叉。
+func (r *ResalePurchases) FindByListedItem(ctx context.Context, userID int64, cookieID, itemID string) ([]ListedPurchaseRef, error) {
+	// trimmedCookieID、trimmedItemID 是去除首尾空白后的上架账号与平台商品标识；空白不算有效定位条件。
+	trimmedCookieID, trimmedItemID := strings.TrimSpace(cookieID), strings.TrimSpace(itemID)
+	if userID <= 0 || trimmedCookieID == "" || trimmedItemID == "" {
+		return []ListedPurchaseRef{}, nil
+	}
+	// statusClause、statusArgs 是与底价反查共用的状态过滤片段与对应绑定参数。
+	statusClause, statusArgs := resalePurchaseFloorStatusClause()
+	// queryArgs 按占位符出现顺序拼装：用户、上架账号与商品标识在前，状态列表在后。
+	queryArgs := append([]any{userID, trimmedCookieID, trimmedItemID}, statusArgs...)
+	// rows、err 保存候选采购单查询结果与数据库错误。
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT id, user_id, condition_note, status FROM resale_purchases
+		 WHERE user_id=? AND listed_cookie_id=? AND listed_item_id=? AND `+statusClause+`
+		 ORDER BY id DESC`, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	// refs 保存读取到的候选引用；初始化为空切片，让「没有候选」与「查询失败」在调用方一侧保持可区分。
+	refs := []ListedPurchaseRef{}
+	for rows.Next() {
+		// ref 保存当前行扫描出的采购单引用。
+		var ref ListedPurchaseRef
+		// scanErr 保存该行的列类型或空值错误；任一行读不通都必须整批失败，避免把残缺候选集当成完整结果。
+		if scanErr := rows.Scan(&ref.ID, &ref.UserID, &ref.ConditionNote, &ref.Status); scanErr != nil {
+			return nil, scanErr
+		}
+		refs = append(refs, ref)
+	}
+	// rowsErr 保存遍历结束后的游标错误；中断的读取不能被当成「没有更多候选」。
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return nil, rowsErr
+	}
+	return refs, nil
+}
+
 // ResaleCostSettingsStore 是成本参数的数据库访问入口。
 type ResaleCostSettingsStore struct {
 	// DB 是共享数据库连接池。

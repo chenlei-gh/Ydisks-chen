@@ -18,7 +18,21 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   // ItemList 页面承载商品列表、规则筛选及跨标签页发布协调锁逻辑，实际约 67.77 KiB，70 KiB 预算容纳该功能并保留少量余量。
   ItemList: 70 * 1024,
   // 单商品发布操作恢复作为独立 feature chunk，限制新增逻辑体积且不放宽 ItemList 主分片预算。
+  // 第十批新增「上架事实一键重同步」时本分片一度达 8597 字节超预算 405 字节；根因是重同步 adapter 写在
+  // app/features/items/api.ts，而该文件只因被 singlePublishOperation.ts 引用就整块归入本分片并被 10 个页面分片共享。
+  // 瘦身做法：在 vite.config.ts 的 manualChunks 中给 api.ts 显式独立分片 items-api，
+  // 实测本分片降到 2087 字节（净省 6510 字节），因此本条预算保持不变。
   'item-publish-operation': 8 * 1024,
+  // items-api 是商品 feature 的 API 适配器独立分片，被 10 个页面分片共享；新增预算以防 adapter 无限增长。
+  // 实测 6583 字节，8 KiB 预算保留余量。
+  'items-api': 8 * 1024,
+  // ItemAISettingsModal 弹窗分片承载商品级 AI 配置读写与系统区只读展示，改前实测 7755 字节。
+  // 本批新增「上架事实一键重同步」：重同步回调与代次保护、两个状态与一个取消控制器、
+  // 三条分类失败文案（中文按 UTF-8 三字节计）、重同步按钮与分类错误段落，实测 9235 字节（余量 1005）。
+  // 瘦身核查结论：复用的 Loader2 与 AlertCircle 均在 icons-vendor 共享 chunk，分片内不重复携带图标代码；
+  // 三条失败文案均为单处使用，提取常量净收益低于声明开销；分片内无未用导出残留；
+  // 该弹窗按需懒加载、不进入首屏，因此只新增预算而不调整任何既有条目。
+  ItemAISettingsModal: 10 * 1024,
   // Settings 页面新增“费用单价”输入区块后实际约 31.3 KiB，32 KiB 预算容纳系统配置、AI 模型与用量面板并保留少量余量。
   Settings: 32 * 1024,
   // Rules 页面包含模板发货模式入口、模板变量编辑器、规则筛选和商品首次回复面板，实际约 80 KiB，81 KiB 预算保留少量余量。

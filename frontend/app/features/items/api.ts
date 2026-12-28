@@ -112,6 +112,38 @@ export const updateItemAISettings = async (cookieId: string, itemId: string, set
     };
 }
 
+// ItemKnowledgeResyncFailureKind 归一重同步失败的用户可见类别：no_purchase_order 对应 404（缺少关联的已上架采购单），
+// inspection_not_passed 对应 409（验货未通过或无验货记录），其余（含主动取消、超时与 5xx）统一归为 unknown，
+// 让界面只按类别出文案而不必把原始错误透给用户。
+export type ItemKnowledgeResyncFailureKind = 'no_purchase_order' | 'inspection_not_passed' | 'unknown';
+
+// itemKnowledgeResyncFailureKind 把重同步失败原因收窄为可区分的类别；取消与超时不是 ApiError，一律归为 unknown。
+export const itemKnowledgeResyncFailureKind = (
+    // error 是重同步请求抛出且已由调用方过滤掉取消语义后的失败原因，只用于判定类别。
+    error: unknown,
+): ItemKnowledgeResyncFailureKind => {
+    if (!(error instanceof ApiError)) return 'unknown';
+    if (error.status === 404) return 'no_purchase_order';
+    if (error.status === 409) return 'inspection_not_passed';
+    return 'unknown';
+}
+
+// resyncItemKnowledge 触发单件商品的上架事实重同步，返回服务端重新写入系统区后的完整配置，供界面整体刷新。
+export const resyncItemKnowledge = async (cookieId: string, itemId: string, options?: RequestControlOptions): Promise<ItemAISettings> => {
+    // response 是重同步成功后服务端返回的完整商品级 AI 配置传输对象。
+    const response = await runContractRequest(/* signal 控制重同步请求的取消和超时。 */ signal => contractClient.POST('/api/v1/items/{cookie_id}/{item_id}/ai-settings/resync', {
+      params: { path: { cookie_id: cookieId, item_id: itemId } },
+      signal,
+    }), options);
+    return {
+      ai_override: response.ai_override,
+      item_context: response.item_context,
+      synced_context: response.synced_context,
+      context_manual_locked: response.context_manual_locked,
+      synced_at_unix: response.synced_at_unix,
+    };
+}
+
 // syncItemsFromAccount 从账号同步商品。
 export const syncItemsFromAccount = async (cookieId: string): Promise<ItemSyncResponse> => {
     return runContractRequest(/* signal 控制商品同步请求的取消和超时。 */ signal => contractClient.POST('/api/v1/items/get-all-from-account', { body: { cookie_id: cookieId } as never, signal })) as unknown as Promise<ItemSyncResponse>;

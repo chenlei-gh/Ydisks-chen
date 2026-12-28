@@ -65,6 +65,10 @@ export default defineConfig({
         manualChunks(id) {
           // modulePath 是统一分隔符后的模块绝对路径，用于稳定匹配依赖目录。
           const modulePath = id.split(path.sep).join('/');
+          // 商品 feature 的 API 适配器被十个页面分片共享，单独成块避免它被单品发布分片连带吞入。
+          if (modulePath.includes('/app/features/items/api.')) {
+            return 'items-api';
+          }
           // 单商品发布的持久化恢复提示与请求协调独立成块，避免商品列表主分片超出预算。
           if (modulePath.includes('/app/features/items/singlePublishOperation.')) {
             return 'item-publish-operation';
