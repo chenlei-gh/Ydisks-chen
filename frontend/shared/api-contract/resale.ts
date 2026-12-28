@@ -85,3 +85,9 @@ export type ResaleRepriceRequestTransport = components['schemas']['ResaleReprice
 export type ResaleRepriceResponseTransport = components['schemas']['ResaleRepriceResponse'];
 /** ResaleRepriceEventTransport 表示生成的改价审计事件；uncertain 表示结果不确定，永久禁止自动重放。 */
 export type ResaleRepriceEventTransport = components['schemas']['ResaleRepriceEvent'];
+/** ResaleListedItemAdoptionRequestTransport 表示生成的老商品接入请求；confirm_physical_shipment 必须为 true 否则服务端返回 409。 */
+export type ResaleListedItemAdoptionRequestTransport = components['schemas']['ResaleListedItemAdoptionRequest'];
+/** ResaleListedItemAdoptionResponseTransport 表示生成的老商品接入响应；knowledge_sync_available 恒为 false，notices 必须原样展示。 */
+export type ResaleListedItemAdoptionResponseTransport = components['schemas']['ResaleListedItemAdoptionResponse'];
+/** ResaleListedItemRepriceResponseTransport 表示生成的老商品改价响应；skipped 为 true 时平台零请求，三个金额单位都是元。 */
+export type ResaleListedItemRepriceResponseTransport = components['schemas']['ResaleListedItemRepriceResponse'];

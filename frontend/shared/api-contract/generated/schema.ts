@@ -1899,6 +1899,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/listed-items/adoptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 把一件已在售的老商品接入转卖工作台
+         * @description 为从平台同步进来的在售商品建立一张采购单（status=listed），使它获得冻结底价、议价护栏、毛利台账与受控改价能力。 本端点零平台请求，只读本地 item_info 事实。 接入会让该商品的所有订单被发货单号门禁判定为实物订单，因此 confirm_physical_shipment 必须为 true，缺失或为假一律 409。 已接入过、多规格、疑似虚拟类目、商品不存在或已软删一律 409，且只给固定文案，不透出仓储与 SQL 细节。
+         */
+        post: operations["postApiV1ResaleListedItemsAdoptions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}/reprice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 对一件已接入的老商品执行一次受控降价
+         * @description 老商品没有上架草稿，因此走独立用例而不是草稿改价端点；闸门顺序与草稿改价同语义且不可调整。 一次调用在平台层恰好对应「读快照 → 写编辑 → 回读确认」三次请求，无循环、无并发、无批量、无定时重放。 与草稿改价共用同一套频率配额与熔断状态：审计事件以 draft_id=0 标识老商品来源，频率统计按账号聚合，因此两种来源的配额天然互通。 平台结果不确定时返回 409 且永久禁止自动重放。
+         */
+        post: operations["postApiV1ResalePurchasesBypurchase_idReprice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/readiness/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取开卖就绪自检的当前快照
+         * @description 只读当前快照，不重跑任何检查，零平台请求、零 AI token、零外部副作用。 消耗 token 或有真实外部副作用的检查项在快照里一律为 not_run，必须由显式动作端点触发。 响应禁止包含任何 Cookie、Token、密码、API Key、SMTP 凭证与加密元数据；通知渠道只暴露摘要，不暴露渠道配置。 本端点挂在管理员组：自检会暴露账号与配置事实，不新增非管理员入口。
+         */
+        get: operations["getApiV1ReadinessSnapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/readiness/checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 显式执行指定的深度自检项
+         * @description 只有本端点才会真正消耗 AI token 或产生外部副作用（真发通知），因此必须由使用者显式点击触发。 keys 为空数组或含未知 key 一律 400，且不执行任何检查。 单项失败写进该检查项的 status，不把已跑出的结果整体翻成错误状态：自检的价值就是把失败呈现出来，丢掉已得结果会让使用者无从判断。 响应禁止包含任何凭证；AI 与通知上游的原始报错文本一律改写为固定中文文案。
+         */
+        post: operations["postApiV1ReadinessChecks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/readiness/drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 按主营品类用 AI 草拟店铺话术
+         * @description 调一次 AI 生成四类草拟建议：关键词回复、默认回复、发货模板与店铺规则。 本端点只返回建议，不写入任何配置：写入必须由使用者逐条勾选后调用既有写入端点完成。 默认回复与店铺规则对应的写入语义是整行覆盖，会冲掉同行的其它字段，因此响应同时给出当前已配置内容，供前端展示对比并强制显式确认。 响应禁止包含任何凭证；AI 上游的原始报错文本一律改写为固定中文文案。
+         */
+        post: operations["postApiV1ReadinessDrafts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/publish-batches": {
         parameters: {
             query?: never;
@@ -5609,7 +5709,7 @@ export interface components {
             purchase_id: number;
             /**
              * Format: int64
-             * @description 关联草稿主键
+             * @description 关联草稿主键；0 表示本次改价来自老商品（无草稿）路径，与草稿改价共用同一套频率配额与熔断状态
              */
             draft_id: number;
             /** @description 执行改价的账号标识；前置事实未确认时为空串 */
@@ -5636,6 +5736,202 @@ export interface components {
              * @description 事件时间，Unix 秒
              */
             created_at: number;
+        };
+        /** @description 老商品接入请求。cookie_id 与 item_id 定位本地 item_info 里的在售商品； 金额一律为元字符串。接入时刻由服务端写入上架时间，调用方不得指定上架时间、状态与来源候选。 */
+        ResaleListedItemAdoptionRequest: {
+            /**
+             * @description 商品归属的账号标识，必须属于当前登录用户
+             * @example acc1
+             */
+            cookie_id: string;
+            /**
+             * @description 平台商品标识；本地不存在或已软删时返回 409
+             * @example missing-item
+             */
+            item_id: string;
+            /**
+             * @description 采购单标题；留空时用本地商品标题预填
+             * @example 保温杯
+             */
+            title?: string;
+            /**
+             * @description 类目文本；留空时用本地商品类目预填
+             * @example 家居日用
+             */
+            category?: string;
+            /**
+             * @description 成色备注；老商品通常未知，留空即可
+             * @example 九成新
+             */
+            condition_note?: string;
+            /**
+             * @description 配件清单；老商品通常未知，留空即可
+             * @example 无
+             */
+            accessories?: string;
+            /**
+             * @description 买入价，元，两位小数；空串按 0 处理
+             * @example 10.00
+             */
+            buy_price?: string;
+            /**
+             * @description 买入运费，元，两位小数；空串按 0 处理
+             * @example 10.00
+             */
+            buy_shipping?: string;
+            /**
+             * @description 卖出运费，元，两位小数；空串或 0.00 表示沿用成本参数默认值
+             * @example 10.00
+             */
+            sell_shipping?: string;
+            /**
+             * @description 目标毛利，元，两位小数；空串或 0.00 表示沿用成本参数默认值
+             * @example 10.00
+             */
+            target_profit?: string;
+            /**
+             * @description 人工显式指定的冻结底价，元，两位小数；留空时按成本公式推导。底价必须为正，零或负一律 400
+             * @example 15.00
+             */
+            floor_price?: string;
+            /**
+             * Format: int64
+             * @description 买入时间，Unix 秒；老商品买入时间通常未知，省略或 0 表示未知
+             * @example 0
+             */
+            bought_at?: number;
+            /**
+             * @description 使用者已确认接入后该商品的所有订单都需要登记快递单号才能自动确认发货；缺失或为假一律 409 且不写入任何数据
+             * @example true
+             */
+            confirm_physical_shipment: boolean;
+        };
+        /** @description 老商品接入结果。purchase 是新建的采购单；三个能力标记与 notices 必须原样展示给使用者， 不得因为「看起来都是成功」而隐藏知识同步不可用与下架后状态不自动变更这两个事实。 */
+        ResaleListedItemAdoptionResponse: {
+            purchase: components["schemas"]["ResalePurchase"];
+            /** @description 知识同步是否可用；老商品没有上架草稿，恒为 false */
+            knowledge_sync_available: boolean;
+            /** @description 销售登记是否可用；只要求采购单处于已上架状态，因此为 true */
+            sale_registration_available: boolean;
+            /** @description 发货单号门禁行为是否已因本次接入而变更；接入后该商品所有订单都需登记快递单号才能自动确认发货 */
+            shipment_gate_changed: boolean;
+            /** @description 必须展示给使用者的中文声明，含下架后采购单不会自动变更状态需手动置为已放弃 */
+            notices: string[];
+        };
+        /** @description 老商品改价结果；金额单位为元。不含任何凭证、平台原始错误文本与商品标题正文。 */
+        ResaleListedItemRepriceResponse: {
+            /**
+             * Format: int64
+             * @description 被改价的采购单主键
+             */
+            purchase_id: number;
+            /** @description 改价前平台实际售价，元，两位小数；"0.00" 表示未取得可信平台快照，不等于零元 */
+            before_price: string;
+            /** @description 改价后平台实际生效售价，元，两位小数；"0.00" 表示价格未生效，不等于零元 */
+            applied_price: string;
+            /** @description 当时生效的冻结底价，元，两位小数；底价未确认时为 "0.00" */
+            floor_price: string;
+            /** @description 本次是否被本地闸门拦下；为 true 时平台零请求 */
+            skipped: boolean;
+            /** @description 中文原因摘要，可直接展示给使用者；不含任何凭证与平台原始错误文本 */
+            reason: string;
+        };
+        /** @description 一项开卖就绪自检结论。status 为 not_run 表示该项需耗 token 或有真实外部副作用， 只能由显式动作端点触发，快照读取永远不会代为执行。 detail 禁止包含任何凭证、渠道配置与上游原始报错文本。 */
+        ReadinessCheckItem: {
+            /** @description 稳定的检查项标识，供显式动作端点引用 */
+            key: string;
+            /** @description 中文检查项名称，可直接展示 */
+            title: string;
+            /** @description 中文分组名称，如账号、AI、预算、通知、自动化开关 */
+            group: string;
+            /**
+             * @description pass 通过；warn 有隐患但不阻塞；fail 阻塞开卖；not_run 尚未执行且需显式触发
+             * @enum {string}
+             */
+            status: "pass" | "warn" | "fail" | "not_run";
+            /** @description 为 true 且 status 为 fail 时阻塞开卖；warn 与 not_run 不阻塞 */
+            blocking: boolean;
+            /** @description 中文结论说明；不含任何凭证与上游原始报错文本 */
+            detail: string;
+            /** @description 触发该项深度检测的动作键；无需显式动作时为空串 */
+            action_key: string;
+        };
+        /** @description 开卖就绪自检快照。读取快照不重跑任何检查，零平台请求、零 AI token、零外部副作用。 */
+        ReadinessSnapshotResponse: {
+            /**
+             * Format: int64
+             * @description 快照生成时间，Unix 秒
+             */
+            generated_at: number;
+            /** @description 是否已具备开卖条件；只要存在 blocking 且 status 为 fail 的项就为 false */
+            ready: boolean;
+            /** @description 阻塞开卖的检查项数量 */
+            blocking_count: number;
+            /** @description 存在隐患但不阻塞的检查项数量 */
+            warning_count: number;
+            /** @description 尚未执行且需显式触发的检查项数量 */
+            not_run_count: number;
+            checks: components["schemas"]["ReadinessCheckItem"][];
+            /** @description 从本地草稿、采购单与候选聚合出的主营品类预填建议；只是预填，不得当作事实 */
+            category_suggestions: string[];
+        };
+        /** @description 显式深度检测请求。keys 为空数组或含未知 key 一律 400 且不执行任何检查。 本字段刻意不给 example：自动契约覆盖测试会按 example 填入真实动作键，从而在测试里真实消耗 AI token 并发出通知。 */
+        ReadinessCheckRunRequest: {
+            /** @description 待执行的检查项动作键；空数组一律 400 */
+            keys: string[];
+        };
+        /** @description 显式深度检测结果。单项失败写进该项 status，不把已跑出的结果整体翻成错误状态。 */
+        ReadinessCheckRunResponse: {
+            /**
+             * Format: int64
+             * @description 本次执行时间，Unix 秒
+             */
+            ran_at: number;
+            /** @description 本次实际执行的检查项结论 */
+            checks: components["schemas"]["ReadinessCheckItem"][];
+        };
+        /** @description 草拟请求。cookie_id 定位账号级配置（关键词、默认回复、店铺规则）；发货模板是用户级，因此也按该账号归属的用户写入。 cookie_id 刻意不给 example：自动契约覆盖测试会用占位值填入并被归属校验拦成 404，从而保证测试零 AI 调用、零 token 消耗。 */
+        ReadinessDraftRequest: {
+            /** @description 账号标识，必须属于当前登录用户；不属于时返回 404 且不调用任何模型 */
+            cookie_id: string;
+            /**
+             * @description 主营品类文本，由使用者输入；本地聚合只能作预填
+             * @example 数码配件
+             */
+            category: string;
+        };
+        /** @description 一条草拟的关键词回复建议。 */
+        ReadinessDraftKeyword: {
+            /** @description 触发关键词 */
+            keyword: string;
+            /** @description 建议回复内容 */
+            reply: string;
+        };
+        /** @description 一套草拟的发货模板建议。 */
+        ReadinessDraftDeliveryTemplate: {
+            /** @description 模板名称 */
+            name: string;
+            /** @description 按顺序发送的消息内容 */
+            messages: string[];
+        };
+        /** @description 草拟结果。只返回建议，不写入任何配置。 写入必须由使用者逐条勾选后调用既有写入端点完成：关键词只能追加，默认回复与店铺规则的写入是整行覆盖， 因此响应同时给出当前已配置内容，供前端展示对比并强制显式确认。 */
+        ReadinessDraftResponse: {
+            /** @description 本次草拟使用的主营品类 */
+            category: string;
+            /** @description 草拟的关键词回复建议 */
+            keywords: components["schemas"]["ReadinessDraftKeyword"][];
+            /** @description 草拟的默认回复内容 */
+            default_reply: string;
+            /** @description 当前已配置的默认回复；未配置时为空串。写入是覆盖语义，非空时前端必须强制显式确认 */
+            existing_default_reply: string;
+            /** @description 草拟的发货模板建议 */
+            delivery_templates: components["schemas"]["ReadinessDraftDeliveryTemplate"][];
+            /** @description 草拟的店铺规则内容，对应 AI 回复设置里的自定义提示词 */
+            shop_rules: string;
+            /** @description 当前已配置的店铺规则；未配置时为空串。写入是整行覆盖，会冲掉同行的其它字段，非空时前端必须强制显式确认 */
+            existing_shop_rules: string;
+            /** @description 必须展示给使用者的中文声明 */
+            notices: string[];
         };
         ErrorResponse: {
             code: string;
@@ -15142,6 +15438,367 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleListedItemsAdoptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleListedItemAdoptionRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleListedItemAdoptionResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchasesBypurchase_idReprice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleRepriceRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleListedItemRepriceResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ReadinessSnapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessSnapshotResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ReadinessChecks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadinessCheckRunRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessCheckRunResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ReadinessDrafts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadinessDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessDraftResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description AI 上游服务或草拟失败的统一错误响应 */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
