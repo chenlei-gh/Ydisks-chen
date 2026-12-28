@@ -2813,7 +2813,8 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 
 现 **796 行（余 4）**，新增任何 Port 都必然突破门禁（加 1 个 Port 需改 `ApplicationPorts` 字段 + `ApplicationPortsInput` 字段 + `NewApplicationPorts` 映射 + `validate()` 条目 ≈ 6–8 行）。
 
-- **已批准的小提取**：把 40 个 accessor 方法块（645-788 行，**144 行**）拆到新文件 `internal/server/application_ports_accessors.go`。抽出后 `application_ports.go` 约 **652 行**，余量约 **148 行**，足够承载本批 2 个新 Port 且不再触线。
+- **已批准的小提取（✅ 已于 2026-12-28 执行）**：把 accessor 方法块（642-796 行，含 `emptyApplicationPorts` 变量 + **30 个** `*Server` 方法，共 156 行）拆到新文件 `internal/server/application_ports_accessors.go`（157 行）。实测结果：`application_ports.go` **796 → 640 行**，余量 **160 行**，足够承载本批 2 个新 Port 且不再触线。**已验证为纯机械移动**（新文件去掉包声明后与原删除块逐字一致）、`go build ./...` 通过、`architecturecheck` 通过、`commentlint` 通过。
+  - **⚠️ 实现期数字更正**：本节原文写「40 个 accessor 方法块（645-788 行，144 行）」，与代码不符：实际是 **30 个**方法 + 1 个变量，范围 **642-796 行**（156 行）。
 - **不得**提取 `validate()` 之外的接口定义（`type XxxPort interface` 必须留在原文件，避免跨文件散落消费者接口定义）。
 - **gofmt 列对齐注意**：在 tabwriter 对齐的结构体字段块中间插注释行会切断对齐段 → 新字段一律加到结构体**末尾**（`ApplicationPortsInput.ItemKnowledgeResync` 与 `TransportPorts.KnowledgeResync` 是既有范例）。
 - 提取是纯机械移动，**不得**顺手改任何方法体、注释语义或签名。
