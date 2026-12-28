@@ -3,6 +3,17 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import type { AccountDetail,AIReplySettings } from '../api';
 
+// fieldLabelClass 是数值输入框字段标签的共享类名；八处标签外观完全一致，提取为常量避免重复字符串撑大页面分片。
+const fieldLabelClass = 'block text-sm font-bold text-gray-700 mb-2';
+// inputClass 是数值输入框与提示词文本框共享的基础外观类名；文本框在它之后另行追加高度与缩放类名。
+const inputClass = 'w-full ios-input px-4 py-3 rounded-xl';
+// hintClass 是输入框下方单位与口径说明的共享类名；八处说明文字的小字外观完全一致。
+const hintClass = 'text-xs text-gray-500 mt-1';
+// switchTrackClass 是开关胶囊底座的共享类名；底色由各自开关状态决定，宽度与过渡完全一致。
+const switchTrackClass = 'w-14 h-8 rounded-full transition-colors duration-300 relative';
+// switchThumbClass 是开关圆形滑块的共享类名；位移方向由各自开关状态决定，外观与过渡完全一致。
+const switchThumbClass = 'absolute left-1 top-1 w-6 h-6 bg-white rounded-full shadow-md transition-transform duration-300';
+
 // AccountAISettingsModalProps 描述账号 AI 设置弹窗需要的状态和回调。
 export interface AccountAISettingsModalProps {
   // account 是当前正在编辑 AI 设置的账号。
@@ -61,8 +72,8 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
         <div className="modal-body space-y-6">
           <div className="flex items-center justify-between p-4 bg-purple-50 rounded-xl">
             <div><div className="font-bold text-gray-900 flex items-center gap-2"><Bot className="w-4 h-4 text-purple-500" />启用 AI 自动回复</div><div className="text-xs text-gray-500">按下方模式处理买家消息</div></div>
-            <button type="button" onClick={handleEnabledChange} className={`w-14 h-8 rounded-full transition-colors duration-300 relative ${settings.ai_enabled ? 'bg-brand' : 'bg-gray-300'}`} aria-label="切换 AI 自动回复">
-              <span className={`absolute left-1 top-1 w-6 h-6 bg-white rounded-full shadow-md transition-transform duration-300 ${settings.ai_enabled ? 'translate-x-6' : 'translate-x-0'}`} />
+            <button type="button" onClick={handleEnabledChange} className={`${switchTrackClass} ${settings.ai_enabled ? 'bg-brand' : 'bg-gray-300'}`} aria-label="切换 AI 自动回复">
+              <span className={`${switchThumbClass} ${settings.ai_enabled ? 'translate-x-6' : 'translate-x-0'}`} />
             </button>
           </div>
 
@@ -77,44 +88,44 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
 
           <div className="flex items-center justify-between p-4 bg-amber-50 border border-amber-200 rounded-xl">
             <div className="pr-4"><div className="font-bold text-gray-900">自动执行 AI 报价改价</div><div className="text-xs text-gray-600 mt-1">AI 明确报价后，买家在 30 分钟内拍下对应商品时自动修改待付款订单价格。开启 AI 议价后，固定自动化规则改价将不能同时启用。</div></div>
-            <button type="button" onClick={handleAutoAdjustChange} disabled={!settings.ai_enabled} className={`w-14 h-8 rounded-full transition-colors duration-300 relative flex-shrink-0 ${settings.auto_adjust_price_enabled ? 'bg-amber-500' : 'bg-gray-300'} ${!settings.ai_enabled ? 'opacity-50 cursor-not-allowed' : ''}`} aria-label="切换 AI 自动改价">
-              <span className={`absolute left-1 top-1 w-6 h-6 bg-white rounded-full shadow-md transition-transform duration-300 ${settings.auto_adjust_price_enabled ? 'translate-x-6' : 'translate-x-0'}`} />
+            <button type="button" onClick={handleAutoAdjustChange} disabled={!settings.ai_enabled} className={`${switchTrackClass} flex-shrink-0 ${settings.auto_adjust_price_enabled ? 'bg-amber-500' : 'bg-gray-300'} ${!settings.ai_enabled ? 'opacity-50 cursor-not-allowed' : ''}`} aria-label="切换 AI 自动改价">
+              <span className={`${switchThumbClass} ${settings.auto_adjust_price_enabled ? 'translate-x-6' : 'translate-x-0'}`} />
             </button>
           </div>
 
           <div className="flex items-center justify-between p-4 bg-red-50 border border-red-200 rounded-xl">
             <div className="pr-4"><div className="font-bold text-gray-900">先拍后砍：反向自动改订单价</div><div className="text-xs text-gray-600 mt-1">买家先拍下未付款、聊天谈妥价格后，系统会自动修改真实订单价格。默认关闭；需与上方「自动执行 AI 报价改价」同时开启才生效。</div><div className="text-xs text-red-700 mt-2">风险提示：该平台路径尚未在真实未付款订单上实测，建议先小范围验证后再全量开启。</div></div>
-            <button type="button" onClick={handleReversePriceChange} className={`w-14 h-8 rounded-full transition-colors duration-300 relative flex-shrink-0 ${settings.reverse_price_enabled ? 'bg-red-500' : 'bg-gray-300'}`} aria-label="切换先拍后砍反向自动改价">
-              <span className={`absolute left-1 top-1 w-6 h-6 bg-white rounded-full shadow-md transition-transform duration-300 ${settings.reverse_price_enabled ? 'translate-x-6' : 'translate-x-0'}`} />
+            <button type="button" onClick={handleReversePriceChange} className={`${switchTrackClass} flex-shrink-0 ${settings.reverse_price_enabled ? 'bg-red-500' : 'bg-gray-300'}`} aria-label="切换先拍后砍反向自动改价">
+              <span className={`${switchThumbClass} ${settings.reverse_price_enabled ? 'translate-x-6' : 'translate-x-0'}`} />
             </button>
           </div>
 
           <div className="border-t border-gray-200 pt-6">
             <h3 className="text-lg font-bold text-gray-900 mb-4">砍价策略</h3>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div><label className="block text-sm font-bold text-gray-700 mb-2">最大折扣比例 (%)</label><input type="number" value={settings.max_discount_percent} onChange={handleDiscountPercentChange} className="w-full ios-input px-4 py-3 rounded-xl" min="0" max="100" /><p className="text-xs text-gray-500 mt-1">例如：10 表示最多降价 10%；设为 0 表示不允许降价</p></div>
-              <div><label className="block text-sm font-bold text-gray-700 mb-2">最大折扣金额 (元)</label><input type="number" value={settings.max_discount_amount} onChange={handleDiscountAmountChange} className="w-full ios-input px-4 py-3 rounded-xl" min="0" /><p className="text-xs text-gray-500 mt-1">例如：100 表示最多降价 100 元；设为 0 表示不允许降价</p></div>
-              <div><label className="block text-sm font-bold text-gray-700 mb-2">最大砍价轮次</label><input type="number" value={settings.max_bargain_rounds} onChange={handleBargainRoundsChange} className="w-full ios-input px-4 py-3 rounded-xl" min="1" max="10" /><p className="text-xs text-gray-500 mt-1">买家最多可以砍价的次数</p></div>
+              <div><label className={fieldLabelClass}>最大折扣比例 (%)</label><input type="number" value={settings.max_discount_percent} onChange={handleDiscountPercentChange} className={inputClass} min="0" max="100" /><p className={hintClass}>例如：10 表示最多降价 10%；设为 0 表示不允许降价</p></div>
+              <div><label className={fieldLabelClass}>最大折扣金额 (元)</label><input type="number" value={settings.max_discount_amount} onChange={handleDiscountAmountChange} className={inputClass} min="0" /><p className={hintClass}>例如：100 表示最多降价 100 元；设为 0 表示不允许降价</p></div>
+              <div><label className={fieldLabelClass}>最大砍价轮次</label><input type="number" value={settings.max_bargain_rounds} onChange={handleBargainRoundsChange} className={inputClass} min="1" max="10" /><p className={hintClass}>买家最多可以砍价的次数</p></div>
             </div>
           </div>
 
           <div className="border-t border-gray-200 pt-6">
             <h3 className="text-lg font-bold text-gray-900 mb-3">模型输出限制</h3>
-            <div className="max-w-xs"><label className="block text-sm font-bold text-gray-700 mb-2">最大输出 Token 数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_completion_tokens ?? 0} onChange={handleMaxCompletionTokensChange} className="w-full ios-input px-4 py-3 rounded-xl" /><p className="text-xs text-gray-500 mt-1">设为 0 表示不设置应用层上限，实际输出由模型服务商决定。不同模型可能有各自的限制。</p></div>
+            <div className="max-w-xs"><label className={fieldLabelClass}>最大输出 Token 数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_completion_tokens ?? 0} onChange={handleMaxCompletionTokensChange} className={inputClass} /><p className={hintClass}>设为 0 表示不设置应用层上限，实际输出由模型服务商决定。不同模型可能有各自的限制。</p></div>
           </div>
 
           <div className="border-t border-gray-200 pt-6">
             <h3 className="text-lg font-bold text-gray-900 mb-4">调用预算</h3>
             <p className="text-xs text-gray-500 mb-4">限制 AI 在单个会话或单条消息上的调用次数与累计耗时，防止异常消息持续消耗模型费用。所有值设为 0 表示不限制；预算耗尽后该消息将回退到默认回复。</p>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div><label className="block text-sm font-bold text-gray-700 mb-2">单会话最多调用次数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_calls_per_chat ?? 0} onChange={handleBudgetChange('max_calls_per_chat')} className="w-full ios-input px-4 py-3 rounded-xl" aria-label="单会话最多调用次数" /><p className="text-xs text-gray-500 mt-1">同一买家会话内允许的模型调用总次数</p></div>
-              <div><label className="block text-sm font-bold text-gray-700 mb-2">单条消息最多调用次数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_calls_per_message ?? 0} onChange={handleBudgetChange('max_calls_per_message')} className="w-full ios-input px-4 py-3 rounded-xl" aria-label="单条消息最多调用次数" /><p className="text-xs text-gray-500 mt-1">同一买家消息含重试在内允许的调用次数</p></div>
-              <div><label className="block text-sm font-bold text-gray-700 mb-2">单会话累计耗时上限 (毫秒)</label><input type="number" inputMode="numeric" min="0" step="100" value={settings.max_duration_ms_per_chat ?? 0} onChange={handleBudgetChange('max_duration_ms_per_chat')} className="w-full ios-input px-4 py-3 rounded-xl" aria-label="单会话累计耗时上限" /><p className="text-xs text-gray-500 mt-1">同一买家会话内模型调用的累计时长，例如 60000 表示 60 秒</p></div>
-              <div><label className="block text-sm font-bold text-gray-700 mb-2">单条消息累计耗时上限 (毫秒)</label><input type="number" inputMode="numeric" min="0" step="100" value={settings.max_duration_ms_per_message ?? 0} onChange={handleBudgetChange('max_duration_ms_per_message')} className="w-full ios-input px-4 py-3 rounded-xl" aria-label="单条消息累计耗时上限" /><p className="text-xs text-gray-500 mt-1">同一买家消息含重试在内的累计时长</p></div>
+              <div><label className={fieldLabelClass}>单会话最多调用次数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_calls_per_chat ?? 0} onChange={handleBudgetChange('max_calls_per_chat')} className={inputClass} aria-label="单会话最多调用次数" /><p className={hintClass}>同一买家会话内允许的模型调用总次数</p></div>
+              <div><label className={fieldLabelClass}>单条消息最多调用次数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_calls_per_message ?? 0} onChange={handleBudgetChange('max_calls_per_message')} className={inputClass} aria-label="单条消息最多调用次数" /><p className={hintClass}>同一买家消息含重试在内允许的调用次数</p></div>
+              <div><label className={fieldLabelClass}>单会话累计耗时上限 (毫秒)</label><input type="number" inputMode="numeric" min="0" step="100" value={settings.max_duration_ms_per_chat ?? 0} onChange={handleBudgetChange('max_duration_ms_per_chat')} className={inputClass} aria-label="单会话累计耗时上限" /><p className={hintClass}>同一买家会话内模型调用的累计时长，例如 60000 表示 60 秒</p></div>
+              <div><label className={fieldLabelClass}>单条消息累计耗时上限 (毫秒)</label><input type="number" inputMode="numeric" min="0" step="100" value={settings.max_duration_ms_per_message ?? 0} onChange={handleBudgetChange('max_duration_ms_per_message')} className={inputClass} aria-label="单条消息累计耗时上限" /><p className={hintClass}>同一买家消息含重试在内的累计时长</p></div>
             </div>
           </div>
 
-          <div><label className="block text-sm font-bold text-gray-700 mb-2">{settings.ai_mode === 'full_service' ? '店铺客服规则（可选）' : '自定义提示词（可选）'}</label><textarea value={settings.custom_prompts} onChange={handlePromptChange} placeholder={settings.ai_mode === 'full_service' ? '例如：现货商品 24 小时内发货；不确定的问题请引导买家联系人工客服。' : '例如：回复时保持礼貌专业，使用简洁的语言。'} className="w-full ios-input px-4 py-3 rounded-xl h-40 resize-none" /></div>
+          <div><label className={fieldLabelClass}>{settings.ai_mode === 'full_service' ? '店铺客服规则（可选）' : '自定义提示词（可选）'}</label><textarea value={settings.custom_prompts} onChange={handlePromptChange} placeholder={settings.ai_mode === 'full_service' ? '例如：现货商品 24 小时内发货；不确定的问题请引导买家联系人工客服。' : '例如：回复时保持礼貌专业，使用简洁的语言。'} className={`${inputClass} h-40 resize-none`} /></div>
           <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
             <h4 className="font-bold text-blue-900 mb-2 flex items-center gap-2"><Settings className="w-4 h-4" />AI如何工作</h4>
             <ul className="text-xs text-blue-800 space-y-1"><li>• 关键词回复仍然优先于 AI</li><li>• 全场景模式会结合商品信息和店铺规则回答</li><li>• 砍价消息始终受折扣和轮次限制</li><li>• 只有开启自动改价后，已发送给买家的有效报价才会用于真实订单改价</li></ul>

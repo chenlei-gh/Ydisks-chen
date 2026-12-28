@@ -2046,6 +2046,75 @@ needed in a foreign key constraint
 - **本轮未重跑覆盖率与并发门禁**：`make cover`、`make cover-frontend`（`npm --prefix frontend run test:coverage`）、`make test-server-race`、`make cover-browser` 本轮**均未执行**，因此本节**不产出任何覆盖率百分比**；不得沿用 §6.13 的 90.5% / 93.93% 作为本轮数字。`make cover-browser` 已知因冻结滑块测试 `duration_ms` 越界失败（见 §6.13），本轮 `internal/browser` 零改动、状态不变。
 - 虚拟类目 / 多规格 / 写频率阈值仍未实测（沿用 §6.10 与 §8.2.1 的结论，本轮未改变）。`ErrItemEditRejected` 判据仍无真实账号证据。
 
+### 6.15 第十批验证证据（2026-12-28 实测）
+
+本节记录 v2.0 第十批「卖货端核心 AI 客服与议价闭环」的**完整门禁实测结果**，以及门禁本身抓出的回归与修复。环境：macOS arm64、`go1.26.4`、`node v24.11.1`。工具链不在默认 PATH，每条命令前置：
+
+```sh
+PATH="/Users/chenlei/.local/toolchains/node24/bin:/Users/chenlei/.local/toolchains/go1.26.4/bin:/Users/chenlei/.local/toolchains/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+```
+
+**门禁实测结果（全部实际执行）**
+
+| 命令 | 结果 |
+| --- | --- |
+| `make check`（`fmt architecture api-check docs-check migration-check vet lint test comments`） | 通过；`golangci-lint` `0 issues.`；`commentlint` Go 与前端均通过 |
+| `make cover` | 通过，Go 语句 **90.5%** |
+| `make cover-frontend` | 通过，149 files / **1270 tests** 全绿，语句 **93.94%**、分支 80.26%、函数 94.31%、行 96.24% |
+| `make frontend` | 通过，嵌入产物已重建 |
+| `make smoke` | `冒烟通过` |
+| `make test-server-race` | `ok xianyu-go/internal/server 6.338s` |
+| `git diff --check` | 无空白错误（exit=0） |
+| `make cover-browser` | **未跑**：本轮 `internal/browser` 零改动（K 冻结清单文件未触碰），且已知因冻结滑块测试 `duration_ms` 越界失败（见 §6.13），状态不变 |
+
+**门禁抓出的回归：`AccountList` 分片超预算 593 字节**
+
+`make cover-frontend` 在提交 `6ca1c842` 上**确定性失败**（已在干净 worktree 复现并重跑 `npm run build` 确认产物哈希与大小一致，非陈旧产物）：
+
+```
+FAIL  bundleBoundary.test.ts > 每个业务页面 chunk 都保持在独立预算内
+AssertionError: AccountList 分片超过 72704 字节预算: expected 73297 to be less than or equal to 72704
+Test Files  1 failed | 148 passed (149)
+Tests  1 failed | 1269 passed (1270)
+```
+
+根因：第十批给账号 AI 设置弹窗新增「先拍后砍」开关，`AccountList` 分片 71915 → **73297**（净增 1382 字节），但 `frontend/bundleBoundary.test.ts:13` 的 `AccountList: 71 * 1024 = 72704` 未跟着调整——该文件在 `6ca1c842` 中未被修改。
+
+**修复手段：瘦身，不放宽预算**
+
+按 `bundleBoundary.test.ts:44-54` 的要求，先做零风险瘦身而非直接放宽预算。`AccountAISettingsModal.tsx` 新增 5 个模块级常量，替换重复类名串（每个常量均配独立中文语义注释）：
+
+| 常量 | 值 | 替换处数 |
+| --- | --- | --- |
+| `fieldLabelClass` | `block text-sm font-bold text-gray-700 mb-2` | 9 |
+| `inputClass` | `w-full ios-input px-4 py-3 rounded-xl` | 9 |
+| `hintClass` | `text-xs text-gray-500 mt-1` | 8 |
+| `switchTrackClass` | `w-14 h-8 rounded-full transition-colors duration-300 relative` | 3 |
+| `switchThumbClass` | `absolute left-1 top-1 w-6 h-6 bg-white rounded-full shadow-md transition-transform duration-300` | 3 |
+
+**实测结果**：`AccountList` 分片 **73297 → 72236 字节**（净省 1061 字节），预算 72704，**余量 468 字节**，门禁转绿。改动零行为变化（类名字符串逐字相同，仅提升为常量引用）。
+
+**页面分片字节（`make frontend` 后 `ls -l` 实测）**
+
+| 页面 | 第十批前 | 本轮 | 净增 | 预算 | 余量 |
+| --- | --- | --- | --- | --- | --- |
+| `AccountList` | 71915 | **72236** | +1321 | 72704（71 KiB） | 468 |
+| `ResaleDrafts` | 28254 | 28310 | +56 | 29696（29 KiB） | 1386 |
+| `ResaleMarket` | 7619 | 7680 | +61 | 8192（8 KiB） | 512 |
+| `ItemAISettingsModal` | 6350 | **7755** | +1405 | **无预算条目** | — |
+
+**⚠️ 体积护栏缺口**：`PAGE_CHUNK_BUDGETS` 实际共 **19 条**，其中**不含** `ItemAISettingsModal`。§9.7 偏离 4 把重同步入口指定到该文件，但该文件本批净增 1405 字节却**无任何体积护栏**。建议下一批补登记 `'ItemAISettingsModal': 10 * 1024`（现 7755，余 2485）。
+
+**诚实声明**
+
+- **知识库系统区写了但 AI 读不到**：写入链路完整（`drafts.go:515` → `composition/application_services_resale.go:140` → `adapter/item_ai_settings.go:65` → `db/item_ai_settings.go:101`），前端能只读展示（`ItemAISettingsModal.tsx:246`），但 `internal/engine` **完全不读**——`ai.go:164` 只传 `itemSettings.Context`，`:489` 的 `appendItemContext`（`:565-577`）只输出 `<item_context>`，`<item_synced_facts>` 全仓零命中。**更关键的是**：三段式议价主路径（`ai.go:143-161`）在 `planBargainReply` 之后直接 `return`，**根本不经过 `buildSystemPrompt`**，因此即使补上系统区注入，**对议价主路径零收益**，只对全场景客服生效。这是设计裁决点，不是纯代码缺口。详见 §9.8.4。
+- **一键重同步入口不存在**：`ItemAISettingsModal` 只有 4 个按钮（关闭 `:175`、重载 `:190`、取消 `:264`、保存 `:265`）；`api/openapi.yaml:4041-4085` 只有 GET 与 PUT 两个 operation；`knowledge_sync_status` 全仓零命中。隐藏阻塞点：`requirePassedInspection`（`inspections.go:138`）需要 `userID + purchaseID`，而**全仓无方法能从 `(cookieID, itemID)` 反查 purchase/draft 全文**——`FloorByListedItem` 只返回底价，`ExistsByListedItem` 只返回 bool 且注释明确「不带 user 过滤」（不能做授权）。详见 §9.8.4。
+- **两处未接线**（影响较小，已核实）：`FloorForItem`（`application/resale/floor_lookup.go:34`）**只有测试调用**——但底价本身**已生效**（`engine/ai_floor.go` → `adapter/engine_floor_reader.go` → `adapter/resale_repository.go:174`）；`AIReversePricingRuns.ListByCookie`（`db/ai_reverse_pricing.go:167`）**无 HTTP 出口**——反向改价审计只能写不能查；`ChatMessage.Parts`（`message_aggregate.go:142`）生产唯一读取是 `message_dispatcher.go:407` 只取 `len()` 打日志，无下游消费者。
+- **F（先拍后砍）挂载本轮未动**：`HandleAIReversePricing`（`internal/automation/ai_reverse_pricing.go:201`）仍无生产调用方。原方案（挂 `center.go:382` 的 `TriggerBargainPending` 之前）已被**否决**，推荐改为挂 `internal/engine/reply.go:316` 之后。详见 §9.8.2。
+- **§9.8.3 两项待验证项状态不变**：MySQL/Postgres 的 `intent` 写入与聚合仍未验证（`TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 为空，仅 SQLite 实测）。
+- 本批新增迁移 `00074`（C）、`00075`（F），三方言编号与最终 schema 已由 `make migration-check` 确认对齐；迁移最大编号为 `00075`，**第十一批从 `00076` 起**。
+- **运行中的服务未重启**（需使用者同意）：本轮瘦身为纯前端改动，产物已重建嵌入，运行中实例需重启后才加载新资源。
+
 ## 7. 遗留与风险
 
 | 项 | 说明 |
@@ -2299,7 +2368,7 @@ needed in a foreign key constraint
 | 未付款存量取值是 `processing` + 历史数字码 `"1"` | `db/orders_ext.go:440-449` `NormalizeOrderStatus`、`:412-417` `OrderStatusMap` | 需新增未付款取值集合常量 |
 | `buyer_id` **无索引**（现有 `idx_orders_cookie_item(cookie_id,item_id)`） | `00069:70` | 新查询必须配新索引 |
 | `AdjustOrderPriceContext` 最多 4 次 token 重签、仅 token 过期重试、风控/会话过期原样上抛、走 pacer 默认 2s 间隔、**不标记后台节流** | `mtop/adjust_price.go:18`、`:42-43`、`:109`；`mtop/pacer.go:17` | 反向改价必须标记 `WithBackgroundPacing`（≥5s） |
-| `ResaleDrafts` 生产分片 28254 字节 / 预算 29696，**余量仅约 1442 字节** | `frontend/bundleBoundary.test.ts:55` | 草稿页不得新增交互按钮 |
+| `ResaleDrafts` 生产分片 28310 字节 / 预算 29696，**余量仅约 1386 字节** | `frontend/bundleBoundary.test.ts:55` | 草稿页不得新增交互按钮 |
 
 **B. 防抖聚合设计（替换 `scheduleDebouncedReply`）**
 
@@ -2319,14 +2388,14 @@ needed in a foreign key constraint
 1. **迁移 `00074_item_ai_settings_synced_facts`（三方言编号与最终 schema 对齐）**：`item_ai_settings` 新增 `synced_context`（TEXT，**MySQL 不设 DEFAULT**，否则报 1101）、`context_manual_locked`（NOT NULL DEFAULT 0，三方言布尔/整数口径与 `00053` 现有风格一致）、`synced_at_unix`（BIGINT NOT NULL DEFAULT 0）。**不修改**既有 `ai_override` 三态 CHECK 与 `item_context` 长度 CHECK。
 2. **人工区与系统区分离（替代路线图「保留手动锁定标记」的不明确表述）**：
    - 人工区 = 既有 `item_context`；系统区 = 新增 `synced_context`。
-   - 提示词注入时两者**分别用不同标签**（`<item_context>` 与 `<item_synced_facts>`），且**都**受 `untrustedProductDataRule` 约束。
+   - 提示词注入时两者**分别用不同标签**（`<item_context>` 与 `<item_synced_facts>`），且**都**受 `untrustedProductDataRule` 约束。**⚠️ 实现期校正**：写入链路已完整（`drafts.go:515` → `composition/application_services_resale.go:140` → `adapter/item_ai_settings.go:65` → `db/item_ai_settings.go:101`），前端已能只读展示（`ItemAISettingsModal.tsx:246`），但**engine 侧未接线**：`ai.go:164` 的 `buildSystemPrompt` 只传 `itemSettings.Context`，`:489` 只调 `appendItemContext` 输出 `<item_context>`，**`<item_synced_facts>` 标签全仓不存在**。详见 §9.8.4。
    - 人工保存 `item_context` **永不覆盖** `synced_context`；系统同步**永不写** `item_context`。
    - `context_manual_locked` 语义 = **锁定人工区**：人工一旦编辑过 `item_context` 即自动置 1，系统同步因此更没有理由触碰人工区。该列只表达「人工区已被人工接管」这一事实，不改变 `ai_override` 三态。
    - 删除条件扩展：仅当 `Override == inherit` **且** `item_context` 与 `synced_context` **都为空**时才物理 `Delete`。
 3. **同步内容（严格白名单，**不含任何成本/底价/毛利数值**）**：验货结论（`pass`/`fail`）、成色、瑕疵、配件清单、包邮方式与邮费金额、发货地。**冻结底价不写入任何提示词区域**——底价继续只走独立端口（见 E.3），因为 `item_context` 与 `synced_context` 都会被注入提示词并声明为不可信数据区，买家可通过对话套出。**这是对 §9.3.1 正文「冻结底价摘要」的明确偏离，理由见 §9.7。**
 4. **同步触发点与失败语义**：在 `PublishDraft`（`drafts.go:410-478`）平台发布成功、草稿与采购单回写**之后**执行，沿用既有「可安全重试错误」范式（`drafts.go:459/464/475`）：同步失败**不包装** `ErrDraftPublishUncertain`、**不得**把草稿改成 `uncertain`、**不得**把发布成功响应改成失败。同步是纯本地数据库写，失败不影响平台事实。
 5. **端口可选**：`DraftService` 新增可选 `knowledgeSyncer`（nil 降级，与 `writer`/`publisher`/`delister` 一致），避免改动全部既有草稿测试。
-6. **一键重同步入口：只放商品页 `ItemAISettingsModal`（独立 chunk）**。草稿页 `ResaleDrafts` 生产分片 28254 字节 / 预算 29696，**余量仅约 1442 字节**，新增按钮必然超预算；草稿页只做**只读状态展示**（`knowledge_sync_status`），不新增交互。数据源 = `requirePassedInspection` 返回的**最新验货记录**（与发布门禁同源，保证重同步与发布口径一致、幂等）。
+6. **一键重同步入口：只放商品页 `ItemAISettingsModal`（独立 chunk）**。草稿页 `ResaleDrafts` 生产分片 28310 字节 / 预算 29696，**余量仅约 1386 字节**，新增按钮必然超预算；草稿页只做**只读状态展示**（`knowledge_sync_status`），不新增交互。数据源 = `requirePassedInspection` 返回的**最新验货记录**（与发布门禁同源，保证重同步与发布口径一致、幂等）。**⚠️ 实现期校正**：本条**未落地**——`ItemAISettingsModal` 仍只有关闭/重载/取消/保存四个按钮，`api/openapi.yaml` 的 `/api/v1/items/{cookie_id}/{item_id}/ai-settings` 只有 GET 与 PUT 两个 operation，`knowledge_sync_status` 全仓零命中。详见 §9.8.4。
 7. **必须保持不变**：`Save` 的校验顺序（`application/items/item_ai_settings.go:95-127` 不可调换）、`Get` 无记录返回 `inherit` + 空 Context + **nil error**（契约测试 `versioned_item_contract_test.go:54-90`）、三态常量两处同步、`internal/db/multidb_test.go:129-146` 的 DB 层约束断言。
 
 **D. FishBargain 三段式议价 + Promise Guard**
@@ -2369,19 +2438,19 @@ needed in a foreign key constraint
 2. **四类事件**：① 疑似诈骗/引导加微信或站外交易；② 明确售后纠纷/退货威胁/平台介入；③ 触及成本底价但高成交意向买家；④ AI 置信度低或连续多轮无法解答（含商品资料缺失导致的转人工提问）。
 3. **通知类别**：`EventManualInterventionRequired`（`notify/notifier.go:43`，展示名「需要人工处理」），**脱敏**，只含会话与商品标识，**不含消息正文与任何凭证**。
 4. **幂等键**：`manual-intervention:chat-triage:<accountID>:<chatID>:<messageID>`（`messageID` 取聚合后最后一条，缺失时用聚合文本哈希）。去重靠 `(channel_id, idempotency_key)` 唯一约束。
-5. **预算**：走 `intent` 任务类型 + 独立硬上限常量 `intentCallsPerAggregation = 1`（每次聚合最多 1 次意图/分诊调用，**不受账号预算配置影响**，防止未配预算账号被无限调用）。
+5. **预算**：走 `intent` 任务类型 + 独立硬上限常量 `intentCallsPerAggregation = 1`（每次聚合最多 1 次意图/分诊调用，**不受账号预算配置影响**，防止未配预算账号被无限调用）。**⚠️ 实现期校正**：分诊**不调用任何模型**——`internal/adapter/adapter_chat_triage.go` 全文只有纯正则 `matchChatTriageRules`（`:104`），文件头 `:5` 已写明原因；因此分诊**零 token、零预算占用**，但 `intent` 任务类型仍被意图提取（`ai_intent.go`）实际使用，H.1 的白名单扩展仍必要。
 
 **H. AI 用量与预算（记账白名单扩展）**
 
 1. `db/ai_usage.go:56-58` 白名单新增 `"intent"`（意图提取与异常分诊共用；长度 5 ≤ MySQL `VARCHAR(16)`）。已核实 `00062` 三方言**均无 `task_type` CHECK 约束**，**无需迁移**。
 2. 同步更新：`internal/server/ai_usage_handlers.go:58` 注释、`api/openapi.yaml:10806` enum（`[text, vision]` → `[text, vision, intent]`）、重新生成 `frontend/shared/api-contract/generated/schema.ts`、新增真实 handler 契约测试。
-3. 一次聚合回复最多 **2 次**模型调用（① 意图提取/分诊 ② 话术生成），二者都必须经 `requestAICompletion` 的预算钩子与记账（`ai.go:231-234`、`:271`/`:278`），不得新增绕过记账的模型调用。
+3. 一次聚合回复最多 **2 次**模型调用（① 意图提取/分诊 ② 话术生成），二者都必须经 `requestAICompletion` 的预算钩子与记账（`ai.go:231-234`、`:271`/`:278`），不得新增绕过记账的模型调用。**⚠️ 实现期校正**：本条与 §9.7 偏离 6 未同步——偏离 6 已把「最多 2 次」降为 **1 次**（策略路径不调 LLM 生成话术），实现与偏离 6 一致；`ai.go:146`→`:155`→`:160` 确认策略路径在 `planBargainReply` 之后直接 `return`，**不经过 `buildSystemPrompt`、不调话术生成模型**。
 
 **I. 前端与契约**
 
 1. **OpenAPI 是 `/api/v1/**` 唯一契约源**：新增/变更 operation 必须更新 `api/openapi.yaml` → `npm --prefix frontend run api:generate` 重新生成 `schema.ts`（生成类型只读）→ 加真实 handler 契约测试。
 2. 请求 schema 每个 property 必须给 `example`（否则自动覆盖测试用 `"contract-test"` 填充会让金额解析 400）；每个 operation 必须声明 handler 可能返回的**全部**状态码。
-3. **草稿页 `ResaleDrafts` 不新增交互按钮**（余量仅约 1442 字节）；知识库重同步入口只放商品页 `ItemAISettingsModal`。若确需放宽预算，必须在 `bundleBoundary.test.ts:44-54` 注释记录改前字节、净增与瘦身核查结论。
+3. **草稿页 `ResaleDrafts` 不新增交互按钮**（余量仅约 1386 字节）；知识库重同步入口只放商品页 `ItemAISettingsModal`。若确需放宽预算，必须在 `bundleBoundary.test.ts:44-54` 注释记录改前字节、净增与瘦身核查结论。
 
 **J. MTOP 频率声明（本批强制）**
 
@@ -2486,7 +2555,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 
 | 批次 | 状态 | 最终提交 | 证据 |
 | --- | --- | --- | --- |
-| 第十批 卖货端核心 AI 客服与议价闭环 | 未开始 | — | 设计定稿已写入 §9.3.1.1，偏离登记见 §9.7；实现与全门禁待完成 |
+| 第十批 卖货端核心 AI 客服与议价闭环 | 已完成 | 完成 v2.0 第十批：卖货端 AI 客服与议价闭环 | 见 §6.15（全门禁实测通过）；偏离登记见 §9.7；**实现期发现的三处未接线缺口见 §9.8.4**；F 挂载本轮挂起（§9.8.2） |
 | 第十一批 老商品接入、AI 底座分层记账与开卖就绪自检 | 未开始 | — | 待设计定稿与实现 |
 | 第十二批 多模态选品验货、面单 OCR 与 AI 行情去噪校准 | 未开始 | — | 待设计定稿与实现 |
 | 第十三批 工作台拆包收口、自动成交/退货对账与无偏流动性 | 未开始 | — | 待设计定稿与实现 |
@@ -2494,6 +2563,8 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 第十五批 每日 AI 经营简报、双平台运维收口与数据门槛飞轮 | 未开始 | — | 待设计定稿与实现（进阶飞轮须 ≥30 单数据门槛） |
 
 说明：沿用 §6 纪律——每批状态只能由「未开始」变为「已完成」，开工前必须在本文件补充对应批次的设计定稿小节（接口、迁移、确定性护栏、测试清单），完成全部 §5 验收命令后以单条最终中文提交收口。
+
+**第十批「已完成」的准确口径**：「已完成」指**全门禁实测通过且代码已交付**（§6.15），**不**等于 §9.3.1.1 设计契约已全部落地。第十批存在三处设计承诺未接线（知识库系统区 engine 未读、一键重同步入口不存在、F 反向改价未挂载），已逐条登记在 §9.8.4 与 §9.8.2 并给出下一批的收口方案，**不得在任何文档中把第十批描述为「知识库已生效」「反向改价已生效」或「议价已读取上架事实」**。
 
 ### 9.5 已有能力复用清单与明确不重复建设项（2026-12-27 核实）
 
@@ -2547,8 +2618,8 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 1 | 冻结底价是否写入商品 AI 知识库 | 第 2 条要求把「冻结底价摘要」写入 `item_ai_settings` | C.3：底价**不写入任何提示词区域**，只走独立端口（E.3） | `item_context` 与新增 `synced_context` 都会经 `appendItemContext`（`ai.go:506-518`）注入提示词，并被 `untrustedProductDataRule`（`ai.go:497-503`）声明为**不可信数据区**；买家可通过对话套出底价，等于把毛利底线直接交给买家 | 底价仍由构造期注入端口进入确定性策略规划器（E.1–E.3），在代码层强制执行，不依赖提示词保密；同步白名单显式排除成本/底价/毛利数值 |
 | 2 | Promise Guard 覆盖范围 | 第 3 条要求对「全场景模式与议价模式」统一扫描 | D.3：只覆盖 AI 的 `full_service` 与 `bargain_only`，**不覆盖** API 回复、关键词回复与默认回复 | API/关键词/默认回复是使用者自己撰写并主动配置的内容（`reply.go:345-375` 四级来源中 API 与关键词优先于 AI），确定性拦截等于覆盖使用者意愿，且使用者在 UI 上无法感知内容被改写 | AI 来源保留提示词软约束 `fullServiceCommitmentRule`（`ai.go:451-456`）加发送前硬校验的双保险；非 AI 来源的承诺由使用者自行负责 |
 | 3 | 防抖聚合超限行为 | 第 1 条只写「设条数与总字数上限」，未定义超限行为 | B.2：达到上限**立即投递当前累积并开启新窗口，零丢弃**；不丢最旧、不整体拒绝 | 买家「180出不出」加「在吗」这类顺序里报价可能在前一条，丢最旧会直接丢掉报价；整体拒绝则两条都无回复，与「消除连发丢消息」的批次目标直接冲突 | 窗口与上限为包级常量（`MessageAggregateWindow` / `MessageAggregateMaxParts` / `MessageAggregateMaxRunes`），单测覆盖上限触发与跨窗口累积路径 |
-| 4 | 知识库一键重同步入口位置 | 第 2 条写「支持在草稿/商品页一键重同步」 | C.6：入口**只放商品页** `ItemAISettingsModal`；草稿页只做只读状态展示 | `ResaleDrafts` 生产分片 28254 字节 / 预算 29696 字节，**余量仅约 1442 字节**（`frontend/bundleBoundary.test.ts:55`），新增交互按钮必然超预算 | 草稿页展示只读 `knowledge_sync_status`；重同步数据源与发布门禁同源（`requirePassedInspection` 最新验货记录），保证幂等；若将来必须加草稿页按钮，须先在 `bundleBoundary.test.ts:44-54` 记录改前字节、净增与瘦身核查结论 |
-| 5 | 三段式议价开关默认状态 | 第 3 条未声明开关默认值 | D 整体挂在独立开关后，**默认关闭**；关闭时既有话术与价格安全路径逐字节不变 | 规划器直接决定可见文字与可执行报价，属于成交链路的行为变更；实测前默认开启会把未验证的让价曲线推到真实买家面前 | 开关由 `SystemSettings` 的 `bargain_strategy_enabled` 读取（未知 key 返回空串即关闭，`db/extras.go:379-396`）；关闭时 `strategyEnabled=false`，不读意图、不调规划器、不改任何既有分支 |
+| 4 | 知识库一键重同步入口位置 | 第 2 条写「支持在草稿/商品页一键重同步」 | C.6：入口**只放商品页** `ItemAISettingsModal`；草稿页只做只读状态展示 | `ResaleDrafts` 生产分片 28310 字节 / 预算 29696 字节，**余量仅约 1386 字节**（`frontend/bundleBoundary.test.ts:55`），新增交互按钮必然超预算 | 草稿页展示只读 `knowledge_sync_status`；重同步数据源与发布门禁同源（`requirePassedInspection` 最新验货记录），保证幂等；若将来必须加草稿页按钮，须先在 `bundleBoundary.test.ts:44-54` 记录改前字节、净增与瘦身核查结论。**⚠️ 实现期校正**：本条承诺的两端均未落地，详见 §9.8.4 |
+| 5 | 三段式议价开关默认状态 | 第 3 条未声明开关默认值 | D 整体挂在独立开关后，**默认关闭**；关闭时既有话术与价格安全路径逐字节不变 | 规划器直接决定可见文字与可执行报价，属于成交链路的行为变更；实测前默认开启会把未验证的让价曲线推到真实买家面前 | 开关由 `SystemSettings` 的 **`ai_bargain_strategy_enabled`** 读取（未知 key 返回空串即关闭，`db/extras.go:379-396`）；关闭时 `strategyEnabled=false`，不读意图、不调规划器、不改任何既有分支。**⚠️ 实现期校正**：本条原文把 key 写成 `bargain_strategy_enabled`，与代码 `internal/engine/ai_bargain_strategy.go:288` 的 `const bargainStrategySettingKey = "ai_bargain_strategy_enabled"` **不符**；且 `:294-302` 取值严格 `== "1"`，不是非空即真 |
 | 6 | 规划器只作后置硬校验，不写目标价进提示词 | 第 3 条第二段写「LLM 生成话术」并由规划器给目标价 | 规划器**确定性产出可见文字与唯一授权报价**，不把目标价写入提示词 | 目标价写入提示词等于把授权价交给模型自由发挥，模型可说出低于授权价的话术，而报价落库在文字发送之后（`reply.go:307-316`），越界话术无法回滚 | 策略路径不调 LLM 生成话术（连带 H.3「最多 2 次」降为 1 次）；模型调用只剩意图提取，授权价与底价全程不进入任何提示词区域（呼应偏离 1） |
 | 7 | 意图提取失败回退与硬上限 | 第 1 条只写「失败时确定性回退到正则」 | 回退到 `isBargainMessageText`；硬上限由 `alreadyUsed` 标志 + Context 计数器 + `withAINoRetry` **双层强制** | 单靠 Context 计数器无法阻止同一聚合内不同路径再次调用；单靠标志位则无法跨调用点传递 | 每次聚合最多 1 次意图调用；测试断言 `calls` 为 `0/1/0`（非议价/议价首轮/议价次轮） |
 | 8 | 意图提取的调用位置 | 第 1 条未规定意图提取与 `bargain_only` 闸门的先后 | 意图提取排在 `bargain_only` 闸门**之后** | 非砍价消息在闸门处直接返回 `nil,nil`，意图提取永远不会为它们付费；这与「双向正则复核使判定等价」共同保证 `calls==0/1/0` 天然成立 | 闸门顺序不变（`ai.go:110-113` 优先于意图提取）；守护测试 `ai_item_settings_test.go` 的 12 用例原样通过 |
@@ -2580,14 +2651,25 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 
 **已核实的安全边界（不需改代码）**：暂忙重试只在 `isAdjustPriceTransientBusy` 为真且**不是** `uncertainActionError` 时继续（`action_executor.go:314`）；风控（`RGV587`）、会话过期与结果不确定一律上抛不重试，符合 J 节「遇风控如何中止」。
 
-#### 9.8.2 F 挂载点待裁决（**阻塞项**）
+#### 9.8.2 F 挂载点待裁决（**阻塞项，原方案已否决**）
 
 `HandleAIReversePricing`（`internal/automation/ai_reverse_pricing.go:201`）目前**无生产调用方**，其 `:200` 注释明确写「不挂载到任何事件流：center.go 的 handleTask 在本次改动边界之外」。
 
-- **现状**：功能已完整实现且有 11 个聚焦测试（开关默认关闭、候选歧义转人工、报价幂等、日上限、风控上抛、订单归属校验、数量校验、重复决策不重放），但**运行时不生效**。
-- **挂载方案**：`center.go` 的 `handleTask` 在 `TriggerBargainPending` 分支（`:382-384`）之前插入一次 `HandleAIReversePricing` 调用；返回 `handled=true` 时短路后续自动化，返回 `false` 时继续原流程。`center.go` 现为 748 行（距 800 行上限余 52 行），插入约 15 行可接受。
-- **为什么需要裁决**：`center.go` 属于 §9.3.1.1 K 的**相邻**文件而非禁改清单，但它是砍价免拼与自动发货顺序规则（项目 AGENTS.md）的执行核心。改它需要用户明确授权，且必须重跑砍价顺序的全套守护测试。
+- **现状**：功能已完整实现且有 11 个聚焦测试（开关默认关闭、候选歧义转人工、报价幂等、日上限、风控上抛、订单归属校验、数量校验、重复决策不重放），但**运行时不生效**。全仓 `grep HandleAIReversePricing` 确认**只有定义与测试调用，零生产调用方**。
+- **🔴 原方案（挂 `center.go:382` 的 `TriggerBargainPending` 之前）已被否决**，三条硬理由：
+  1. **会短路免拼唯一入口，订单永久卡死**：返回 `handled=true` 会短路 `handleBargainPending`（**免拼唯一入口**）→ `ClaimBargainFreeShipping` 不领取、阶段表无记录 → 兜底规则禁止补免拼 → 订单永久卡在「待刀成」。这直接违反项目 AGENTS.md「砍价免拼与自动发货顺序」不可变业务规则。
+  2. **Task 四字段在 bargain pending 事件不可靠**：`events_test.go:220` 的真实形态夹具里 `chatID` / `itemID` / `buyerID` **全为空**；`task_preparation.go:34-39` 明确「bargain pending 不按会话猜单」且不回填。
+  3. **完全不校验 `TriggerType`**：`ai_reverse_pricing.go:206` 起只看四字段，全文件 `grep TriggerType` **零命中**。若漏限定，`TriggerOrderPaid` 上 `handled=true` 会**直接短路发卡**。
+- **✅ 推荐方案 D（改挂 `internal/engine/reply.go:316` 之后）**：
+  - 位置：`reply.go:307-316` 的 `if` 块（报价落库成功）**之后**、`res.ReplyOnce` 块之前。
+  - 四字段必然有值：该 `if` 块的条件已包含 `m.ChatID != "" && m.SenderUserID != "" && m.ItemID != ""`，与报价同源，**无需从 bargain pending 事件猜**。
+  - **完全不碰 `center.go`**：`center.go` 是砍价免拼与自动发货顺序的执行核心，改它需用户明确授权并重跑全套守护测试；方案 D 避开该风险面。
+  - **无 import cycle**：`internal/engine/account.go:19` 已 import `internal/automation`，而 automation 对 engine 的 import 为空。
+  - **必须同时补 `TriggerType` 白名单自校验**：在 `ai_reverse_pricing.go:207` 前新增 `TriggerAIQuoteSent` 常量并在函数入口做白名单断言，否则未来误挂到 `TriggerOrderPaid` 无任何守护。
+- **engine 侧依赖形态建议**：定义窄接口 `engine.AIReversePricer`（只暴露 `HandleAIReversePricing(ctx, automation.Task) (bool, error)`），不在 engine 内持有 `*automation.Center`——`Center` 在 `adapter.go:202` 构造，engine 当前不持有它。
+- **门禁余量**：`center.go` 748 行（上限 800）、`handleTask` 跨度 154 行（上限 180）、分支约 36（上限 40，推断值）。方案 D 不改 `center.go`，**余量不受影响**；若将来仍要走 center.go，插入 15 行后**复杂度余量仅 3**，不得用尽。
 - **未挂载的风险**：反向改价功能对使用者不可见，但**不会造成资损**——双开关默认关闭，代码路径不执行。
+- **「零新增 MTOP」口径需裁决**：默认态确实零请求（开关关闭）；启用后为**≤5 次/24h/账号**（日上限），最坏 20 次/业务操作（§9.8.1）。§9.3.1.1 J 的「零新增 MTOP **端点**」仍成立（复用既有 `AdjustOrderPriceContext`），但**「零新增 MTOP 请求」不成立**。
 
 #### 9.8.3 待验证项（本会话已跑通但需持续关注）
 
@@ -2595,3 +2677,61 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | --- | --- | --- |
 | MySQL/Postgres 的 `intent` 写入与聚合 | **未验证** | `TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 为空，仅 SQLite 实测；`db/ai_usage.go` 白名单已含 `"intent"`（长度 5 ≤ `VARCHAR(16)`） |
 | `TestHandleChatMessageKeepsReturnValueWithTriage` | 已通过 | 依赖**取消 Context 触发持久化错误**来验证旁路不改返回值，对 SQLite 驱动行为敏感；当前 SQLite 下稳定通过，跨方言需重验 |
+
+#### 9.8.4 第十批设计契约未接线缺口（2026-12-28 逐条核实）
+
+§9.3.1.1 是第十批的实现契约，但**三条设计承诺实际未落地**。以下全部经 `grep` / `read` 逐条核实，**不得在任何文档中声称这三项已生效**。
+
+##### 9.8.4.1 🔴 知识库系统区写了但 AI 读不到
+
+| 环节 | 状态 | 证据 |
+| --- | --- | --- |
+| 写入链路 | ✅ 完整 | `drafts.go:491` → `composition/application_services_resale.go:140` `buildItemKnowledgeSyncer` → `adapter/item_ai_settings.go:65` → `db/item_ai_settings.go:101` |
+| 前端只读展示 | ✅ 存在 | `ItemAISettingsModal.tsx:246`（空值时显示「尚未同步上架事实；上架成功后由系统自动写入。」） |
+| **engine 读取** | 🔴 **不存在** | `ai.go:164` 的 `buildSystemPrompt` 只传 `itemSettings.Context`；`:489` 只调 `appendItemContext`（`:565-577`）输出 `<item_context>`；**`<item_synced_facts>` 全仓零命中** |
+| 迁移与列 | ✅ 完整 | `00074` 三方言已对齐，`synced_context` / `context_manual_locked` / `synced_at_unix` 三列就位 |
+| 同步白名单无成本泄漏 | ✅ 已核实 | 6 项（验货结论 / 成色 / 瑕疵 / 配件 / 邮费 / 发货地），**无底价 / 成本 / 毛利数值** |
+
+**🔴 比「未接线」更深一层（推翻「补上注入即可」的直觉）**：三段式议价主路径 `ai.go:143-161` 在 `planBargainReply` 之后**直接 `return`，完全不经过 `buildSystemPrompt`**——它只调 `extractBuyerIntent`（用固定的 `intentExtractionPrompt`）。因此**即使补上系统区注入，对议价主路径零收益**，只对全场景客服生效。这是**设计裁决点**，不是纯代码缺口。
+
+| 裁决项 | 选项 | 推荐 |
+| --- | --- | --- |
+| 系统区是否也注入 `intentExtractionPrompt`（议价主路径） | A 不注入 / B 注入 | **A 不注入**（零 token 增长、零注入面；议价由确定性规划器裁决，不依赖商品事实） |
+| `buildSystemPrompt` 加参数 vs 新函数 | A 加参数 / B 新函数 | **A 加参数**（须同步改 9 处测试调用：`ai_test.go:63/72/81/93/104/109/120`、`ai_resale_floor_test.go:244`） |
+
+##### 9.8.4.2 🔴 一键重同步入口不存在
+
+- **前端**：`ItemAISettingsModal.tsx` 只有 4 个按钮（关闭 `:175`、重载 `:190`、取消 `:264`、保存 `:265`），**无重同步按钮**。
+- **契约**：`api/openapi.yaml:4041-4085` 只有 `getApiV1ItemsBycookie_idByitem_idAiSettings` 与 `putApiV1ItemsBycookie_idByitem_idAiSettings` 两个 operation，**无重同步端点**。
+- **草稿页只读状态**：`knowledge_sync_status` **全仓零命中**（Go / TS / TSX / YAML 均无）。
+- **🔴 隐藏阻塞点**：`requirePassedInspection`（`inspections.go:138`）需要 `userID + purchaseID`，而**全仓无方法能从 `(cookieID, itemID)` 反查 purchase / draft 全文**：
+  - `FloorByListedItem` 只返回底价（无 purchase ID / userID）；
+  - `ExistsByListedItem` 只返回 bool 且注释明确「不带 user 过滤」——**不能用于授权**。
+  - **真实工作量**：3 个新查询（反查 purchase、带上 user 过滤的存在性判断、验货记录关联）+ 1 个新用例 + 明确授权口径，**远大于「加一个按钮」**。
+- **建议状态码**：无关联已上架采购单 → **404**；验货未通过 → **409**（与现有 `requirePassedInspection` 语义一致）。
+
+##### 9.8.4.3 🟡 文档与代码不一致（已逐条更正）
+
+| 位置 | 原文档声称 | 代码实际 | 证据 |
+| --- | --- | --- | --- |
+| §9.7 偏离 5 | 开关 key = `bargain_strategy_enabled` | **`ai_bargain_strategy_enabled`**，取值严格 `== "1"` | `ai_bargain_strategy.go:288`、`:294-302` |
+| §9.3.1.1 G.5 | 分诊「走 `intent` 任务类型」 | **分诊不调用任何模型**（纯正则） | `adapter_chat_triage.go:5`、`:104` `matchChatTriageRules` |
+| §9.3.1.1 H.3 | 一次聚合最多 2 次模型调用 | 策略路径实际 **1 次**（偏离 6 已声明降为 1，H.3 未同步） | `ai.go:146` → `:155` → `:160` |
+| §9.3.1.1 A 节 / C.6 / I.3 / §9.7 偏离 4 | `ResaleDrafts` 28254 字节 / 余量 1442 | 实测 **28310 / 余量 1386** | `ls -l` 实测 |
+| §9.3.1.1 C.2 | 系统区用 `<item_synced_facts>` 注入 | **不存在** | 见 §9.8.4.1 |
+
+**已核实成立、无需更正**：§9.7 偏离 7 / 8（`intentCallsPerAggregation = 1` 见 `ai_intent.go:24`、双层强制、排在 `bargain_only` 闸门之后）、偏离 11（分诊只 ①② 且**无 TODO 占位**）、偏离 13、§9.8.1 数字（`adjustPriceTransientRetryLimit = 5`、`attempt < 4`）。
+
+##### 9.8.4.4 🟡 三处未接线（影响较小，不阻塞）
+
+| 项 | 状态 | 影响 |
+| --- | --- | --- |
+| `FloorForItem`（`application/resale/floor_lookup.go:34`） | 只有测试调用 | **无影响**——底价本身已生效（`engine/ai_floor.go` → `adapter/engine_floor_reader.go` → `adapter/resale_repository.go:174`） |
+| `AIReversePricingRuns.ListByCookie`（`db/ai_reverse_pricing.go:167`） | 无 HTTP 出口 | 反向改价审计**只能写不能查**，使用者看不到记录 |
+| `ChatMessage.Parts`（`message_aggregate.go:142`） | 生产唯一读取是 `message_dispatcher.go:407` 只取 `len()` 打日志 | 聚合后的多部分消息**无下游消费者**，聚合本身仍生效 |
+
+##### 9.8.4.5 🟡 体积护栏缺口
+
+`PAGE_CHUNK_BUDGETS` 实际共 **19 条**（`bundleBoundary.test.ts:10-64`），**不含** `ItemAISettingsModal`。§9.7 偏离 4 把重同步入口指定到该文件，但它本批净增 1405 字节（6350 → 7755）却**无任何体积护栏**。建议下一批补登记 `'ItemAISettingsModal': 10 * 1024`（现 7755，余 2485）。
+
+**另注**：`bundleBoundary.test.ts:80` 的用例名仍写「十一个业务页面都生成独立页面 chunk」，但该断言只统计 11 个主路由页面（`Dashboard` / `AccountList` / `OrderList` / `CardList` / `ItemList` / `Settings` / `Rules` / `Notifications` / `Chat` / `DeliveryTemplates` / `RuntimeLogs`），与预算表的 19 条**不是同一口径**，两者均正确，勿混淆。
