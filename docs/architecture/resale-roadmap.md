@@ -3042,7 +3042,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 批次 | 状态 | 最终提交 | 证据 |
 | --- | --- | --- | --- |
 | 第十批 卖货端核心 AI 客服与议价闭环 | 已完成 | 完成 v2.0 第十批：卖货端 AI 客服与议价闭环 | 见 §6.15（全门禁实测通过）；偏离登记见 §9.7；**三处未接线缺口的收口结果见 §6.16**；F 挂载仍挂起（§9.8.2） |
-| 第十一批 老商品接入、AI 底座分层记账与开卖就绪自检 | **实现已全部落盘（工作区未提交）；门禁仅部分实跑通过，尚未收口，不得标为「已完成」** | 尚无最终提交；已提交的前置为 `8717e9e4`（H 节 accessor 拆分）与 `b559d4be`（OpenAPI 契约与生成类型） | 实现结果见 §9.9.3；设计契约见 §9.3.2.1；7 项裁决已批准（见 §9.9）；门禁实测见 §9.3.2.1 K.1、变异测试见 K.2；偏离登记见 §9.7 偏离 14–21 |
+| 第十一批 老商品接入、AI 底座分层记账与开卖就绪自检 | 已完成 | 完成 v2.0 第十一批：老商品接入、AI 分层路由记账与开卖就绪自检 | 实现结果见 §9.9.3；设计契约见 §9.3.2.1；7 项裁决已批准（见 §9.9）；门禁实测见 §9.3.2.1 K.1、变异测试见 K.2；偏离登记见 §9.7 偏离 14–21。前置提交 `8717e9e4`（H 节 accessor 拆分）与 `b559d4be`（OpenAPI 契约与生成类型）；方案 A 收口 `1732693e`（`make cover-browser` 转绿）。**仍存缺口见 §9.9.3 六，不得声称已收口** |
 | 第十二批 多模态选品验货、面单 OCR 与 AI 行情去噪校准 | 未开始 | — | 待设计定稿与实现 |
 | 第十三批 工作台拆包收口、自动成交/退货对账与无偏流动性 | 未开始 | — | 待设计定稿与实现 |
 | 第十四批 滞销 AI 调价/换题参谋与白名单受护栏托管降价 | 未开始 | — | 待设计定稿与实现（换题写回另须独立实测） |
@@ -3056,7 +3056,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 - ❌ **不得**声称「议价已读取上架事实」——议价主路径按裁决 A 不注入系统区；
 - ❌ **不得**声称「反向改价已生效」——F 仍无生产调用方。
 
-**第十一批「实现已落盘」的准确口径（2026-12-29）**：「实现已落盘」只表示**代码、迁移、契约与文档改动已在工作区存在**，**不等于** §9.4 纪律里的「已完成」——后者要求完成全部 §5 验收命令并以单条最终中文提交收口。当前准确表述为：
+**第十一批「已完成」的准确口径（2026-12-29 收口后核对）**：第十一批已以单条最终中文提交 `a6fde1ec` 收口并 push 至 `origin/main`，随后以 `1732693e` 完成方案 A 的 `make cover-browser` 收口；「已完成」指**代码、迁移、契约与文档已提交且 §5 验收命令已实跑**。以下为当前仍成立的准确表述：
 
 - ✅ **后端已交付**（已验证）：老商品接入（`internal/application/resale/adopt.go` 17267 字节 + `adopt_test.go` 47710 字节）、老商品改价（`reprice_listed.go` 23244 字节 + `reprice_listed_test.go` 49005 字节）、HTTP 层（`internal/server/resale_adopt_handlers.go` 15081 字节 + `resale_adopt_handlers_test.go` 49231 字节 / 20 个顶层用例 + `resale_adopt_dto.go` 9937 字节）、轻量层路由（`internal/engine/ai_model_route.go` 4908 字节 + `ai_model_route_test.go` 25764 字节）、用户级记账（`internal/adapter/resale_ai_ledger.go` + `internal/db/resale_ai_usage.go` 7642 字节 + `resale_ai_budget.go` 13660 字节 + 三方言 `00076_resale_ai_usage.sql`）、就绪自检（`internal/application/readiness` 16 文件（12 生产 + 4 测试，整包零 `xianyu-go/internal` import）+ `internal/adapter` 5 个 readiness 文件（2 生产 + 3 测试）+ `internal/server` 6 个 readiness 文件（4 生产 + 2 测试）+ 组合根 `internal/composition/application_services_readiness.go`）；
 - ✅ **前端已交付**（已验证）：`frontend/app/features/readiness` 12 文件、设置页轻量模型输入框（`frontend/app/features/settings/pages/Settings.tsx:311-321`）、老商品接入与改价面板及各自测试、路由三处同步、分片预算已登记 `Settings: 32 * 1024` 与 `ReadinessPanel: 32 * 1024`；
@@ -3290,9 +3290,9 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 17 项自检是否都能做到零新增平台请求 | **能**，0 项「无法查」 | 耗 token 仅 2 项（AI 文本/视觉连通性）；有外部副作用仅 1 项（通知渠道测试，`notifications/channels.go:317-339`）；视觉**无独立入口**（`ai_image.go` 全为买家图片路径） |
 | 新包 `internal/application/readiness` 能否零 internal import | **能**（**已验证**：`grep -rn "xianyu-go/internal" internal/application/readiness/` 只命中 `errors.go:4` 的声明注释，零真实 import） | `internal/application/resale/*.go` 完全零 `xianyu-go/internal` import，沿用消费者定义 port 的纪律 |
 
-#### 9.9.3 本批实现已全部落盘（2026-12-29）；门禁仅部分实跑，尚未收口
+#### 9.9.3 本批已落盘并收口（2026-12-29；提交 `a6fde1ec` + 方案 A `1732693e`）
 
-**结论先行**：第十一批的**后端、前端、迁移、契约与文档改动已全部落盘在工作区**（未提交）。§9.4 纪律里的「已完成」要求「完成全部 §5 验收命令 + 单条最终中文提交」，后者**尚未满足**，因此**本批状态是「实现已落盘、门禁已实跑、尚未收口」，不得标为「已完成」**。门禁实测见 §9.3.2.1 K.1，变异测试见 K.2，`make cover-browser` 失败根因见 K.3。
+**结论先行**：第十一批的**后端、前端、迁移、契约与文档改动已全部提交并 push 至 `origin/main`**（提交 `a6fde1ec`「完成 v2.0 第十一批：老商品接入、AI 分层路由记账与开卖就绪自检」，161 文件 / +23638 −145；暂存已显式排除 `internal/xianyu/mtop/downshelf_live_probe_test.go`）。§9.4 纪律要求的「完成全部 §5 验收命令 + 单条最终中文提交」两项目前均已满足；`make cover-browser` 于后续经用户授权的方案 A 以提交 `1732693e` 转绿。门禁实测明细见 §9.3.2.1 K.1，变异测试见 K.2，`make cover-browser` 失败根因与转绿证据见 K.3；仍存缺口见本节第六部分。
 
 **一、后端交付（已验证，均为文件实测）**
 
@@ -3388,6 +3388,6 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 4 | 主代理串行收口 I 节全部共享文件，并跑完整门禁（§9.3.2.1 K 节） | ✅ **已完成**：共享文件已收口；**全部门禁已实跑通过**（`make check` 全链 EXIT=0、`make cover` 90.5%、`make cover-frontend` 94.04%、`make frontend`、`make smoke`、`make test-server-race`、`go test ./... -count=1` 60 包全 ok；**`make cover-browser` 已于 2026-12-29 经方案 A 转绿，`64.2%`**），明细见 §9.3.2.1 K.1 / K.3 |
 | 5 | 门禁全绿后以**单条最终中文提交**收口 | ✅ **已执行**（提交 `a6fde1ec`「完成 v2.0 第十一批：老商品接入、AI 分层路由记账与开卖就绪自检」，161 文件 / +23638 −145，已 push 至 `origin/main`；暂存已排除 `internal/xianyu/mtop/downshelf_live_probe_test.go`） |
 
-**剩余工作**：① ~~`make cover-browser` 失败~~——**已于 2026-12-29 经方案 A 收口**（见 §9.3.2.1 K.3）；② 补三方言回归证据（`00076` 仅 SQLite 实测，MySQL/Postgres 未验证）——**仍未完成**；③ §9.9.3 第六节列出的已知缺口（预算熔断未接线、回读失败不可感知、config 类零请求不落库、平台写请求最坏 12 次、`Settings` 分片预算耗尽）**均仍未收口**，后续批次不得声称已解决；④ 方案 A 的 2 个文件改动**尚在工作区未提交**（等用户拍板）。
+**剩余工作**：① ~~`make cover-browser` 失败~~——**已于 2026-12-29 经方案 A 收口**（见 §9.3.2.1 K.3）；② 补三方言回归证据（`00076` 仅 SQLite 实测，MySQL/Postgres 未验证）——**仍未完成**；③ §9.9.3 第六节列出的已知缺口（预算熔断未接线、回读失败不可感知、config 类零请求不落库、平台写请求最坏 12 次、`Settings` 分片预算耗尽）**均仍未收口**，后续批次不得声称已解决；④ 方案 A 的 2 个文件改动**已随提交 `1732693e` 提交并 push**（`internal/browser/token_captcha_fallback_integration_test.go`、`docs/slider-captcha-frozen-spec.md`，另含本路线图口径同步）。
 
 **边卖边迭代提醒（§9.1）**：本批多项设计（买家真实口语、行情噪声形态、未付款改价真实表现）仍需真实交易样本校准；建议在推进本批的同时先用现有能力真实上架跑店，用踩坑数据反哺后续批次。
