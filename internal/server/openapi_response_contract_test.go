@@ -75,6 +75,8 @@ func TestOpenAPISuccessContractCoverage(t *testing.T) {
 		{name: "resale-sales-returns-profits", run: TestResaleSaleReturnProfitHandlersContract},
 		{name: "resale-reprice", run: TestResaleRepriceHandlersContract},
 		{name: "item-ai-settings-resync", run: TestItemKnowledgeResyncReturnsCompleteSettings},
+		{name: "resale-listed-item", run: TestResaleListedItemHandlersContract},
+		{name: "readiness", run: TestReadinessHandlersContract},
 	}
 	// scenario 是当前执行的领域真实响应场景。
 	for _, scenario := range scenarios {

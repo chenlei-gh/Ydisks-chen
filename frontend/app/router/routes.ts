@@ -1,5 +1,5 @@
 /** AppRoute 表示认证后可通过浏览器地址直接访问的业务页面。 */
-export type AppRoute = 'dashboard' | 'accounts' | 'chat' | 'orders' | 'sales' | 'cards' | 'items' | 'rules' | 'delivery-templates' | 'library' | 'resale' | 'resale-market' | 'resale-candidates' | 'resale-inspections' | 'resale-drafts' | 'resale-sales' | 'resale-profits' | 'notifications' | 'logs' | 'settings';
+export type AppRoute = 'dashboard' | 'accounts' | 'chat' | 'orders' | 'sales' | 'cards' | 'items' | 'rules' | 'delivery-templates' | 'library' | 'resale' | 'resale-market' | 'resale-candidates' | 'resale-inspections' | 'resale-drafts' | 'resale-sales' | 'resale-profits' | 'notifications' | 'logs' | 'settings' | 'readiness';
 
 /** routeByPath 保存浏览器地址到业务路由标识的唯一映射，避免页面各自解析 URL。 */
 export const routeByPath: Readonly<Record<string, AppRoute>> = {
@@ -23,6 +23,8 @@ export const routeByPath: Readonly<Record<string, AppRoute>> = {
   '/app/notifications': 'notifications',
   '/app/logs': 'logs',
   '/app/settings': 'settings',
+  // '/app/readiness' 是开卖就绪自检页的规范地址；该页面只在管理员会话下可用，由路由壳与导航守卫共同拦截。
+  '/app/readiness': 'readiness',
 };
 
 /** pathByRoute 保存业务路由标识的规范 URL，所有应用内跳转都使用该映射。 */

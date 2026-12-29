@@ -28,6 +28,8 @@ import {
   RESALE_POSTAGE_MODE_LABELS,
   RESALE_POSTAGE_MODE_OPTIONS,
   RESALE_REPRICE_EVENTS_DEFAULT_LIMIT,
+  RESALE_REPRICE_SHARED_QUOTA_NOTE,
+  RESALE_REPRICE_SOURCE_LISTED_ITEM,
   type ResaleDraft,
   type ResaleDraftDraft,
   type ResaleDraftPostageMode,
@@ -738,6 +740,7 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({
         <section className={RESALE_DRAFT_CARD_CLASS} aria-labelledby="resale-reprice-audit-title">
           <h2 id="resale-reprice-audit-title" className="font-black text-slate-900">改价审计</h2>
           <p className="mt-1 text-xs text-slate-500">每一次改价尝试（含被本地闸门拦下）都会追加一行；审计是只读事实记录，不提供修改或删除入口。</p>
+          <p className="mt-1 text-xs text-slate-500">{RESALE_REPRICE_SHARED_QUOTA_NOTE}</p>
           {repriceError !== '' && <p className="mt-3 text-xs font-bold text-amber-700">改价审计读取失败：{repriceError}</p>}
           {repriceLoading && <p className="mt-3 text-xs text-slate-500">正在读取改价审计…</p>}
           {!repriceLoading && repriceEvents.length === 0 && !repriceError && <p className="mt-3 text-sm text-slate-500">还没有改价尝试。</p>}
@@ -746,7 +749,7 @@ const ResaleDrafts: React.FC<ResaleDraftsProps> = ({
               {repriceEvents.map(/* event 是当前审计列表中的单条改价尝试记录。 */ event => (
                 <li key={event.id} className="rounded-2xl bg-slate-50 p-3">
                   <p className="font-bold text-slate-900">{formatRepriceStatus(event.status)} · {formatRepricePlatformContact(event.platformContacted)} · {formatUnixSeconds(event.createdAt)}</p>
-                  <p className="mt-1 text-slate-600">采购单 #{event.purchaseId} · 草稿 #{event.draftId} · 账号 {event.cookieId || '未确认'} · 商品 {event.itemId || '未确认'}</p>
+                  <p className="mt-1 text-slate-600">采购单 #{event.purchaseId} · {event.draftId === 0 ? RESALE_REPRICE_SOURCE_LISTED_ITEM : `草稿 #${event.draftId}`} · 账号 {event.cookieId || '未确认'} · 商品 {event.itemId || '未确认'}</p>
                   <p className="mt-1 text-slate-600">改前 {formatYuan(event.beforePrice)} → 目标 {formatYuan(event.afterPrice)} · 冻结底价 {formatYuan(event.floorPrice)}</p>
                   <p className="mt-1 text-slate-600">{event.reason}</p>
                 </li>

@@ -70,6 +70,14 @@ type Store struct {
 	// ResaleReprice 保存转卖工作台的受控在售改价审计事件；追加式，只新增不覆盖，
 	// 同时是「同账号最小间隔」「单账号单日上限」与「不确定结果熔断」的权威数据源。
 	ResaleReprice *ResaleRepriceEvents
+	// ResaleAIUsage 保存转卖 AI（选品解析与上架写稿）的用户级用量账本；追加式，只新增不覆盖。
+	// 它与账号级 AIUsage 刻意分成两张表：转卖用例只持有使用者身份、没有账号上下文，
+	// 写账号级账本会因缺少 cookie_id 外键行而失败，账号级聚合也必须 JOIN cookies 才取得到数据。
+	// 账本只保存提供商主机名、模型名、任务类型、Token 与耗时，绝不保存提示词、响应正文或 API Key。
+	ResaleAIUsage *ResaleAIUsage
+	// ResaleAIBudget 以原子事务维护转卖 AI 的用户级调用次数与耗时预算计数器。
+	// 本批不装配预算闸门：全仓没有预算上限的配置来源，四个上限恒为 0 即恒不受限，装配即死代码。
+	ResaleAIBudget *ResaleAIBudget
 	// ResaleWrites 保存销售单、退货记录与采购单状态跨仓储原子写入的窄 Unit of Work。
 	ResaleWrites *ResaleWriteUnitOfWork
 	Tokens       *AccountTokens
@@ -158,6 +166,8 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		ResaleSales:             resaleSales,
 		ResaleReturns:           resaleReturns,
 		ResaleReprice:           &ResaleRepriceEvents{DB: db, Dialect: dialect},
+		ResaleAIUsage:           &ResaleAIUsage{DB: db},
+		ResaleAIBudget:          &ResaleAIBudget{DB: db, Dialect: dialect},
 		ResaleWrites:            newResaleWriteUnitOfWork(db, resaleSales, resaleReturns, resalePurchases),
 		Tokens:                  &AccountTokens{DB: db, Dialect: dialect, codec: codec},
 		Renewal:                 &RenewalStore{DB: db, Dialect: dialect},

@@ -31,6 +31,7 @@ import (
 	logsapp "xianyu-go/internal/application/logs"
 	notificationsapp "xianyu-go/internal/application/notifications"
 	orderapp "xianyu-go/internal/application/orders"
+	readinessapp "xianyu-go/internal/application/readiness"
 	resaleapp "xianyu-go/internal/application/resale"
 	settingsapp "xianyu-go/internal/application/settings"
 	"xianyu-go/internal/automation"
@@ -147,6 +148,8 @@ type Services struct {
 	admin *adminapp.Service
 	// runtimeLogs 是管理员运行日志查询用例。
 	runtimeLogs *logsapp.Service
+	// readiness 是开卖就绪自检与店铺话术草拟应用服务；nil 表示自检能力未装配，快照与草拟端点落固定文案。
+	readiness *readinessapp.Service
 }
 
 // LifecycleContext 返回已启动协调器拥有的进程生命周期 Context，供组合层 transport adapter 注册后台 worker。
@@ -202,6 +205,8 @@ type Dependencies struct {
 	SessionRecovery adapter.SessionRecoveryHandler
 	// LifecycleContext 返回进程协调器拥有的应用生命周期 Context。
 	LifecycleContext func() context.Context
+	// ReadinessDependencies 创建开卖就绪自检与草拟用例的持久化适配器；nil 表示自检能力未接入。
+	ReadinessDependencies *adapter.ReadinessDependencies
 }
 
 // settingsRuntimeTransport 将账号运行时控制投影给设置用例，并确保启用或 Cookie 重启永远使用进程生命周期 Context。
@@ -371,6 +376,22 @@ type TransportPorts struct {
 	// KnowledgeResync 是商品 AI 知识库一键重同步端口；追加在结构体末尾是为了不切断上方字段的列对齐段。
 	// 字段类型刻意声明为接口而非具体指针：nil 指针装进接口会形成 typed-nil，调用方无法用 == nil 识别能力缺失。
 	KnowledgeResync ItemKnowledgeResyncPort
+	// Readiness 是开卖就绪自检与店铺话术草拟端口；同样追加在末尾以保持上方字段的列对齐段完整。
+	// 字段类型刻意声明为接口而非具体指针，理由与 KnowledgeResync 相同：nil 指针装进接口会形成 typed-nil，
+	// 而传输层靠 == nil 识别「能力未接入」并落固定文案。
+	Readiness ReadinessPort
+}
+
+// ReadinessPort 是组合层向 transport 投影的开卖就绪自检与店铺话术草拟窄端口。
+// 它只声明 transport 真正调用的那三个方法，避免 composition 核心反向依赖 internal/server；
+// Server 侧另有自己的消费者接口，两者按结构化子类型互相满足。
+type ReadinessPort interface {
+	// Snapshot 读取当前自检快照；不重跑任何检查，因此零平台请求、零 token、零外部副作用。
+	Snapshot(ctx context.Context, userID int64) (readinessapp.Snapshot, error)
+	// RunChecks 显式执行使用者勾选的深度自检项；每次调用都可能真实消耗 token 或真实发出通知。
+	RunChecks(ctx context.Context, userID int64, keys []string) (readinessapp.RunResult, error)
+	// DraftShopContent 按主营品类调用一次模型生成四类店铺话术建议；只返回建议，绝不写入任何配置。
+	DraftShopContent(ctx context.Context, userID int64, cookieID, category string) (readinessapp.Draft, error)
 }
 
 // ItemKnowledgeResyncPort 是组合层向 transport 投影的商品 AI 知识库一键重同步窄端口。
@@ -392,6 +413,11 @@ func (services *Services) TransportPorts() TransportPorts {
 	if services.knowledgeResync != nil {
 		knowledgeResyncPort = services.knowledgeResync
 	}
+	// readinessPort 是投影后的自检端口；底层服务为 nil 时必须保持 nil 接口，理由与 knowledgeResyncPort 相同。
+	var readinessPort ReadinessPort
+	if services.readiness != nil {
+		readinessPort = services.readiness
+	}
 	return TransportPorts{
 		Orders: services.orders, OrderRefreshJobs: services.orderRefreshJobs, ItemSinglePublish: services.itemSinglePublish,
 		ItemBatchPreview: services.itemBatchPreview, ItemBatchManagement: services.itemBatchManagement,
@@ -406,6 +432,7 @@ func (services *Services) TransportPorts() TransportPorts {
 		Analytics: services.analytics, AutomationIssues: services.automationIssues, AutomationAudit: services.automationAudit, AutomationRules: services.automationRules, DeliveryTemplates: services.deliveryTemplates,
 		Cards: services.cards, APICardTester: services.apiCardTester, PublishAutomationRules: services.publishAutomationRules, DefaultReplies: services.defaultReplies, ItemGreetings: services.itemGreetings, Library: services.library,
 		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale, KnowledgeResync: knowledgeResyncPort,
+		Readiness: readinessPort,
 	}
 }
 
@@ -516,6 +543,11 @@ func New(dependencies Dependencies) (*Services, error) {
 		return nil, knowledgeResyncErr
 	}
 	services.knowledgeResync = knowledgeResync
+	// readiness 是开卖就绪自检与店铺话术草拟服务；它只消费 dependencies 上的自检工厂，
+	// 不依赖本函数前面已构造的任何服务，因此同样放在收尾处装配。
+	// 自检是可选增强：装配失败只让自检端点落固定文案，不阻断进程启动。
+	readinessService := buildReadinessService(dependencies)
+	services.readiness = readinessService
 	return services, nil
 }
 

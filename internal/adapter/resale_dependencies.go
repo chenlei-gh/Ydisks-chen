@@ -133,6 +133,16 @@ func (d *ResaleDependencies) NewResaleRepricer(clientProvider func() MTOPClient)
 	return NewResaleRepricer(d.store, clientProvider)
 }
 
+// NewResaleAIUsage 创建转卖 AI 用量账本；nil 接收者返回 nil 以便组合根统一判空。
+// 返回值满足本包消费者定义的 ResaleAIUsageRecorder 窄端口：组合根把它交给带记账的解析器与写稿器构造函数。
+// 账本缺失时组合根必须回落旧构造函数（不带记账），以保持「未接入记账也照常可用」的既有降级语义。
+func (d *ResaleDependencies) NewResaleAIUsage() *db.ResaleAIUsage {
+	if d == nil || d.store == nil || d.store.ResaleAIUsage == nil {
+		return nil
+	}
+	return d.store.ResaleAIUsage
+}
+
 // NewResaleAIDraftConfigReader 创建上架写稿的 AI 配置读取适配器；nil 接收者返回 nil 以便组合根统一判空。
 // 与选品解析的配置读取器共用同一组系统设置，但审计资源名不同，因此必须分开构造。
 func (d *ResaleDependencies) NewResaleAIDraftConfigReader() *ResaleAIDraftConfigReader {

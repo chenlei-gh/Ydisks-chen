@@ -185,18 +185,30 @@ func buildItemKnowledgeSyncer(dependencies Dependencies) resaleapp.ItemKnowledge
 // 降级范围包括：AI 配置读取适配器缺失、解析器构造失败。两种情况都只是让候选失去自动结构化能力，
 // 原文仍然入库，人工可以补齐字段；因此不向上返回错误。
 // 成功时返回的解析器满足应用层 CandidateParser 端口，未配置 AI 时调用会在读取配置后给出面向用户的提示。
+//
+// 用量账本可用时走带记账的构造函数；账本缺失时回落旧构造函数，保持「未接入记账也照常可用」的降级语义。
 func buildResaleCandidateParser(dependencies Dependencies) resaleapp.CandidateParser {
 	// configReader 是 AI 配置读取适配器；nil 接收者返回 nil。
 	configReader := dependencies.ResaleDependencies.NewResaleAIConfigReader()
 	if configReader == nil {
 		return nil
 	}
-	// parser、parserErr 是解析适配器及其构造错误；configReader 为 nil 时构造必然失败。
-	parser, parserErr := adapter.NewResaleAIParser(configReader)
-	if parserErr != nil {
+	// recorder 是转卖 AI 用量账本；nil 表示账本未接入，此时解析器不带记账。
+	recorder := dependencies.ResaleDependencies.NewResaleAIUsage()
+	if recorder == nil {
+		// parser、parserErr 是解析适配器及其构造错误；configReader 为 nil 时构造必然失败。
+		parser, parserErr := adapter.NewResaleAIParser(configReader)
+		if parserErr != nil {
+			return nil
+		}
+		return parser
+	}
+	// recordedParser、recordedParserErr 是带记账的解析适配器及其构造错误。
+	recordedParser, recordedParserErr := adapter.NewResaleAIParserWithRecorder(configReader, recorder)
+	if recordedParserErr != nil {
 		return nil
 	}
-	return parser
+	return recordedParser
 }
 
 // buildResaleAIDraftWriter 构造上架写稿适配器，任何失败都降级为 nil。
@@ -205,18 +217,30 @@ func buildResaleCandidateParser(dependencies Dependencies) resaleapp.CandidatePa
 // 模板只摘录采购与验货原文，草稿仍然生成，人工审核后可以照常发布；因此不向上返回错误。
 // 返回值必须是接口本身而不是带类型的 nil 指针：带类型的 nil 装进接口后不等于 nil，
 // 会让应用层的「未配置 AI」判断失效并在调用时触发空指针。
+//
+// 用量账本可用时走带记账的构造函数；账本缺失时回落旧构造函数，降级口径与选品解析完全一致。
 func buildResaleAIDraftWriter(dependencies Dependencies) resaleapp.DraftWriter {
 	// configReader 是上架写稿专用的 AI 配置读取适配器；审计资源名与选品解析区分，nil 接收者返回 nil。
 	configReader := dependencies.ResaleDependencies.NewResaleAIDraftConfigReader()
 	if configReader == nil {
 		return nil
 	}
-	// writer、writerErr 是写稿适配器及其构造错误。
-	writer, writerErr := dependencies.ResaleDependencies.NewResaleAIDraftWriter(configReader)
-	if writerErr != nil {
+	// recorder 是转卖 AI 用量账本；nil 表示账本未接入，此时写稿器不带记账。
+	recorder := dependencies.ResaleDependencies.NewResaleAIUsage()
+	if recorder == nil {
+		// writer、writerErr 是写稿适配器及其构造错误。
+		writer, writerErr := dependencies.ResaleDependencies.NewResaleAIDraftWriter(configReader)
+		if writerErr != nil {
+			return nil
+		}
+		return writer
+	}
+	// recordedWriter、recordedWriterErr 是带记账的写稿适配器及其构造错误。
+	recordedWriter, recordedWriterErr := adapter.NewResaleAIDraftWriterWithRecorder(configReader, recorder)
+	if recordedWriterErr != nil {
 		return nil
 	}
-	return writer
+	return recordedWriter
 }
 
 // buildResaleDraftPublisher 构造上架草稿发布适配器，任何失败都降级为 nil。

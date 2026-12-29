@@ -1,5 +1,6 @@
 import { contractClient, runContractRequest } from '../../../shared/api-contract/client';
 import type { AccountTransport } from '../../../shared/api-contract/accounts';
+import type { ItemTransport } from '../../../shared/api-contract/items';
 import type {
   ResaleCandidateCreateRequestTransport,
   ResaleCandidateDecisionRequestTransport,
@@ -18,6 +19,9 @@ import type {
   ResaleFloorRequestTransport,
   ResaleInspectionRequestTransport,
   ResaleInspectionTransport,
+  ResaleListedItemAdoptionRequestTransport,
+  ResaleListedItemAdoptionResponseTransport,
+  ResaleListedItemRepriceResponseTransport,
   ResaleMarketSampleTransport,
   ResaleMarketSearchResultTransport,
   ResaleMarketStatsTransport,
@@ -55,6 +59,10 @@ import type {
   ResaleDraftLocation,
   ResaleInspection,
   ResaleInspectionDraft,
+  ResaleListedItem,
+  ResaleListedItemAdoptionDraft,
+  ResaleListedItemAdoptionResult,
+  ResaleListedItemRepriceResult,
   ResaleMarketSample,
   ResaleMarketSearchResult,
   ResaleMarketStats,
@@ -910,4 +918,105 @@ export const listResaleRepriceEvents = async (limit: number, options?: RequestCo
   // response 是改价审计事件列表接口返回的裸数组。
   const response = await runContractRequest(/* signal 控制改价审计读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/resale/reprice-events', { params: { query: { limit } }, signal }), options);
   return (Array.isArray(response) ? response : []).map(toRepriceEvent);
+};
+
+/**
+ * toListedItem 把一行本地在售商品传输对象转换为 UI 模型。
+ * 只保留展示与接入提交所需字段，不携带任何凭证；金额保留服务端给出的元字符串，页面不重算。
+ */
+export const toListedItem = (dto: ItemTransport): ResaleListedItem => ({
+  id: dto.id,
+  cookieId: dto.cookie_id,
+  itemId: dto.item_id,
+  title: dto.item_title,
+  category: dto.item_category,
+  price: dto.item_price,
+  image: dto.item_image,
+  isMultiSpec: dto.is_multi_spec,
+  multiQuantityDelivery: dto.multi_quantity_delivery,
+});
+
+/**
+ * listResaleListedItems 读取当前用户的本地在售商品，供老商品接入选择。
+ * 该端点只读本地 item_info 事实，零平台请求；接口不提供状态筛选参数，在售与软删一律由服务端判定。
+ * cookieId 省略时返回当前用户全部账号的商品；传入时服务端会校验归属，不属于当前用户一律 403。
+ */
+export const listResaleListedItems = async (cookieId: string | undefined, options?: RequestControlOptions): Promise<ResaleListedItem[]> => {
+  // response 是商品列表接口返回的裸数组；非数组载荷归一为空数组，避免页面遍历失败。
+  const response = await runContractRequest(/* signal 控制在售商品读取请求的取消和超时。 */ signal => contractClient.GET('/api/v1/items', {
+    params: { query: { cookie_id: cookieId } },
+    signal,
+  }), options);
+  return (Array.isArray(response) ? response : []).map(toListedItem);
+};
+
+/**
+ * toListedItemAdoptionRequest 把接入草稿转换为契约请求体。
+ * confirm_physical_shipment 逐字提交使用者是否勾选，适配器绝不代为置真：缺失或为假时服务端一律 409 且不写入任何数据。
+ * 底价留空时连同键一起省略，让服务端按成本公式推导；一旦填写则原样提交，由服务端拒绝零与负。
+ */
+const toListedItemAdoptionRequest = (draft: ResaleListedItemAdoptionDraft): ResaleListedItemAdoptionRequestTransport => ({
+  cookie_id: draft.cookieId,
+  item_id: draft.itemId,
+  title: draft.title,
+  category: draft.category,
+  condition_note: draft.conditionNote,
+  accessories: draft.accessories,
+  buy_price: draft.buyPrice,
+  buy_shipping: draft.buyShipping,
+  sell_shipping: draft.sellShipping,
+  target_profit: draft.targetProfit,
+  ...(draft.floorPrice.trim() === '' ? {} : { floor_price: draft.floorPrice }),
+  bought_at: draft.boughtAt,
+  confirm_physical_shipment: draft.confirmPhysicalShipment,
+});
+
+/**
+ * toListedItemAdoptionResult 把接入响应传输对象转换为 UI 模型。
+ * 三个能力标记与 notices 全部原样保留：页面必须完整展示知识同步不可用与下架后状态不自动变更这两个事实，
+ * 因此适配器不做任何「看起来都是成功」的过滤或合并。
+ */
+export const toListedItemAdoptionResult = (dto: ResaleListedItemAdoptionResponseTransport): ResaleListedItemAdoptionResult => ({
+  purchase: toPurchase(dto.purchase),
+  knowledgeSyncAvailable: dto.knowledge_sync_available,
+  saleRegistrationAvailable: dto.sale_registration_available,
+  shipmentGateChanged: dto.shipment_gate_changed,
+  // notices 在响应不是数组时归一为空数组，避免页面遍历失败；数组内容逐条保留，不去重也不合并。
+  notices: Array.isArray(dto.notices) ? [...dto.notices] : [],
+});
+
+/**
+ * adoptResaleListedItem 把一件已在售的老商品接入转卖工作台，为它建立一张已上架采购单。
+ * 该端点零平台请求，只读本地 item_info 事实；接入后该商品的所有订单都需登记快递单号才能自动确认发货。
+ * confirmPhysicalShipment 为假时服务端一律 409 且不写入任何数据，适配器不得代为置真。
+ */
+export const adoptResaleListedItem = async (draft: ResaleListedItemAdoptionDraft, options?: RequestControlOptions): Promise<ResaleListedItemAdoptionResult> => {
+  // response 是接入结果传输对象；notices 与三个能力标记必须原样展示给使用者。
+  const response = await runContractRequest(/* signal 控制老商品接入请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/listed-items/adoptions', { body: toListedItemAdoptionRequest(draft), signal }), options);
+  return toListedItemAdoptionResult(response);
+};
+
+/**
+ * toListedItemRepriceResult 把一次老商品改价的响应传输对象转换为 UI 模型；金额保持服务端给出的元字符串，页面不重算。
+ * skipped 为 true 时平台零请求，因此 beforePrice 与 appliedPrice 都不是新平台事实，页面不得据此展示价格变动。
+ */
+export const toListedItemRepriceResult = (dto: ResaleListedItemRepriceResponseTransport): ResaleListedItemRepriceResult => ({
+  purchaseId: dto.purchase_id,
+  beforePrice: dto.before_price,
+  appliedPrice: dto.applied_price,
+  floorPrice: dto.floor_price,
+  skipped: dto.skipped,
+  reason: dto.reason,
+});
+
+/**
+ * repriceResaleListedItem 对一件已接入的老商品执行一次受控降价；confirm 必须为 true 才会发起真实平台请求。
+ * 老商品没有上架草稿，因此走采购单改价端点而不是草稿改价端点；闸门顺序与草稿改价同语义且不可调整。
+ * 与草稿改价共用同一套频率配额与熔断状态（按账号聚合）；429 表示频率受限，409 表示熔断或结果不确定且永久禁止自动重放。
+ * 服务端刻意不提供批量改价，本函数一次调用只对应一件商品，调用方不得用循环扇出。
+ */
+export const repriceResaleListedItem = async (purchaseId: number, price: string, confirm: boolean, options?: RequestControlOptions): Promise<ResaleListedItemRepriceResult> => {
+  // response 是老商品改价响应传输对象；price 是元字符串，由服务端解析为分。
+  const response = await runContractRequest(/* signal 控制老商品改价请求的取消和超时。 */ signal => contractClient.POST('/api/v1/resale/purchases/{purchase_id}/reprice', { params: { path: { purchase_id: purchaseId } }, body: { price, confirm }, signal }), options);
+  return toListedItemRepriceResult(response);
 };

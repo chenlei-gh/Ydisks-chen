@@ -130,6 +130,26 @@ export default defineConfig({
           ) {
             return 'item-location-picker';
           }
+          // 转卖 feature 的接口适配器、状态 Hook、格式化与常量表被七个转卖页面共享；
+          // 不显式成块时 Rollup 会把它们全部吸进第一个引用它们的分片（实测老商品面板分片因此达 54837 字节），
+          // 因此按 items-api / chat-api 的既有做法逐个显式拆块。
+          if (modulePath.includes('/app/features/resale/api.')) {
+            return 'resale-api';
+          }
+          if (modulePath.includes('/app/features/resale/hooks.')) {
+            return 'resale-runtime';
+          }
+          if (modulePath.includes('/app/features/resale/format.')) {
+            return 'resale-format';
+          }
+          if (modulePath.includes('/app/features/resale/types.')) {
+            return 'resale-types';
+          }
+          // 老商品接入与受控改价两块面板被采购台账页静态引用，独立成块可把它们的代码从台账主分片里移出，
+          // 避免已接近预算上限的台账页面继续膨胀；两个面板同属一条在售商品链路，共用一个分片名保证只产出一个文件。
+          if (modulePath.includes('/app/features/resale/pages/ResaleListedItem')) {
+            return 'resale-listed-item';
+          }
           if (!modulePath.includes('/node_modules/')) {
             return undefined;
           }

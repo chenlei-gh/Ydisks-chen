@@ -71,10 +71,26 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   ResaleSales: 19 * 1024,
   // ResaleProfits 页面承载三类毛利聚合卡片、截断与警示横幅与压货提醒卡片，实际约 10.14 KiB，11 KiB 预算容纳该功能并保留少量余量。
   ResaleProfits: 11 * 1024,
+  // resale-listed-item 是老商品接入与受控改价两块面板的独立分片；两块面板被采购台账页静态引用，
+  // 单独成块后它们的代码不再计入 ResaleLedger 主分片，避免已接近预算上限的台账页继续膨胀。
+  // 本批实测：未显式拆共享块时，Rollup 把 api/hooks/format/types 四个共享模块全吸进本分片而达 54837 字节；
+  // 拆出 resale-api / resale-runtime / resale-format / resale-types 后实测降到 8417 字节，因此本条预算保持不变。
+  'resale-listed-item': 12 * 1024,
+  // resale-api 是转卖 feature 的接口适配器独立分片，被七个转卖页面共享；实测 15271 字节，16 KiB 预算保留余量。
+  'resale-api': 16 * 1024,
+  // resale-runtime 是转卖 feature 的状态 Hook 独立分片，含七个页面的状态机与代次保护；实测 21266 字节，23 KiB 预算保留余量。
+  'resale-runtime': 23 * 1024,
+  // resale-format 是转卖 feature 的展示格式化独立分片，被七个转卖页面共享；实测 5322 字节，8 KiB 预算保留余量。
+  'resale-format': 8 * 1024,
+  // resale-types 是转卖 feature 的常量表与空草稿工厂独立分片，被七个转卖页面共享；实测 6024 字节，8 KiB 预算保留余量。
+  'resale-types': 8 * 1024,
   Notifications: 45 * 1024,
   Chat: 50 * 1024,
   // RuntimeLogs 页面承载运行日志过滤与日志流展示。
   RuntimeLogs: 20 * 1024,
+  // ReadinessPanel 页面承载开卖就绪自检的快照读取、显式深度检测与草拟写入三组状态，
+  // 连同同一 feature 的三个展示组件与 Hook 一起按路由下载，32 KiB 预算覆盖整页的按需下载量。
+  ReadinessPanel: 32 * 1024,
 };
 
 describe('frontend production bundle boundary', /* 当前回调验证生产入口包体和页面分片。 */ () => {

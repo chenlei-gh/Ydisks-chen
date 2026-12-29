@@ -288,10 +288,42 @@ func (r *ResaleRepository) UpsertCostSettings(ctx context.Context, settings resa
 	})
 }
 
+// GetListedItemFact 按账号与平台商品标识读取本地在售商品事实，供老商品接入做准入校验。
+// ctx 是调用方上下文；cookieID、itemID 定位本地 item_info 里的商品；返回值是应用层窄事实与失败原因。
+//
+// 在售判定只有一条口径：数据库查询本身带 deleted_at IS NULL 过滤，因此软删（下架）商品一律落 ErrListedItemNotFound。
+// 本方法绝不引入任何平台状态来源：接入必须零平台请求，读平台在售状态会把一次本地建单变成一次平台请求。
+// 只带回标题、类目与多规格标记三项：商品价格、描述、详情与任何账号凭证都不越过端口边界，
+// 接入因此不可能把平台原始快照或凭证带进采购台账。
+func (r *ResaleRepository) GetListedItemFact(ctx context.Context, cookieID, itemID string) (resaleapp.ListedItemFact, error) {
+	// err 保存 validate 调用的失败原因。
+	if err := r.validate(); err != nil {
+		return resaleapp.ListedItemFact{}, err
+	}
+	// itemsErr 保存商品表入口缺失的失败原因；既有 validate 只检查转卖两张表，
+	// 不检查商品表，因此这里必须单独自检，否则未装配商品仓储时会退化成空指针崩溃。
+	if r.store.Items == nil {
+		return resaleapp.ListedItemFact{}, errors.New("转卖台账数据库适配器未初始化")
+	}
+	// row、queryErr 保存本地商品行与查询失败原因。
+	row, queryErr := r.store.Items.GetByCookieItem(ctx, cookieID, itemID)
+	if queryErr != nil {
+		// 商品不存在与已软删在业务上是同一件事：都不能接入，统一收敛到应用层接入哨兵。
+		if errors.Is(queryErr, db.ErrNotFound) {
+			return resaleapp.ListedItemFact{}, resaleapp.ErrListedItemNotFound
+		}
+		return resaleapp.ListedItemFact{}, queryErr
+	}
+	return resaleapp.ListedItemFact{
+		Title: row.ItemTitle, Category: row.ItemCategory, IsMultiSpec: row.IsMultiSpec,
+	}, nil
+}
+
 // 编译期确认适配器满足应用层端口。
 var (
 	_ resaleapp.PurchaseRepository     = (*ResaleRepository)(nil)
 	_ resaleapp.CostSettingsRepository = (*ResaleRepository)(nil)
 	_ resaleapp.FloorReader            = (*ResaleRepository)(nil)
 	_ resaleapp.ListedPurchaseFinder   = (*ResaleRepository)(nil)
+	_ resaleapp.ListedItemCatalog      = (*ResaleRepository)(nil)
 )

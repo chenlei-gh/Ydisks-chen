@@ -73,6 +73,9 @@ type ResaleAIDraftWriter struct {
 	maxTokens int
 	// maxInputRunes 限制送入模型的采购事实总长度。
 	maxInputRunes int
+	// recorder 追加转卖 AI 用量摘要；nil 表示不记账，写稿行为与未接入记账时逐字一致。
+	// 记账是纯旁路：写入失败只丢弃该错误，绝不把一次成功的写稿翻成错误返回。
+	recorder ResaleAIUsageRecorder
 }
 
 // NewResaleAIDraftWriter 构造上架写稿适配器；config 为 nil 时立即返回错误，避免半构造对象被使用。
@@ -89,6 +92,22 @@ func NewResaleAIDraftWriter(config AIConfigReader) (*ResaleAIDraftWriter, error)
 		maxTokens:     ResaleAIDraftWriterMaxTokens,
 		maxInputRunes: ResaleAIDraftWriterMaxInputRunes,
 	}, nil
+}
+
+// NewResaleAIDraftWriterWithRecorder 构造带用量记账的上架写稿适配器。
+// config 与 recorder 任一为 nil 时立即返回错误，避免半构造对象被使用。
+// 内部先走 NewResaleAIDraftWriter 再装 recorder，保证两条构造路径的默认值完全一致。
+func NewResaleAIDraftWriterWithRecorder(config AIConfigReader, recorder ResaleAIUsageRecorder) (*ResaleAIDraftWriter, error) {
+	if recorder == nil {
+		return nil, errors.New("上架写稿依赖 AI 用量记账端口不能为空")
+	}
+	// writer、constructErr 保存基础写稿器的构造结果与失败原因；失败时原样上抛，不在这里改写错误文本。
+	writer, constructErr := NewResaleAIDraftWriter(config)
+	if constructErr != nil {
+		return nil, constructErr
+	}
+	writer.recorder = recorder
+	return writer, nil
 }
 
 // effectiveLimits 返回本次写稿生效的生成上限与输入上限；字段非正时回落到生产默认值，避免零值结构体发出非法请求。
@@ -110,6 +129,7 @@ func (w *ResaleAIDraftWriter) effectiveLimits() (int, int) {
 // 由应用层降级为确定性模板。任何错误信息都不包含 API 密钥，也不包含模型原文。
 func (w *ResaleAIDraftWriter) WriteDraft(ctx context.Context, userID int64, input resaleapp.DraftWriteInput) (resaleapp.DraftWriteResult, error) {
 	if w == nil || w.config == nil || w.newHTTPClient == nil {
+		// 未装配不记账：此时既没有使用者归属也没有模型名，记账只会产生一条无法统计的废行。
 		return resaleapp.DraftWriteResult{}, errors.New("上架写稿适配器未初始化")
 	}
 	// maxTokens、maxInputRunes 是本次写稿生效的生成上限与输入上限。
@@ -117,11 +137,15 @@ func (w *ResaleAIDraftWriter) WriteDraft(ctx context.Context, userID int64, inpu
 	// userContent、contentErr 保存送入模型的事实清单与构造失败原因。
 	userContent, contentErr := buildResaleAIDraftUserContent(input, maxInputRunes)
 	if contentErr != nil {
+		// 输入超限不记账：它发生在读取 AI 配置之前，没有任何模型名也没有任何模型消耗，属于输入校验而不是模型调用。
 		return resaleapp.DraftWriteResult{}, contentErr
 	}
 	// baseURL、apiKey、model 保存该用户当前生效的连接配置；apiKey 只用于请求头，不进入任何日志与错误。
 	baseURL, apiKey, model, configErr := w.config.AIConfig(ctx, userID)
 	if configErr != nil {
+		// 零请求的配置失败同样记账：账本必须能区分「配置不可用」与「模型调用失败」；
+		// 此时没有任何请求发出，耗时按 0 记账，且没有模型名与地址可记。
+		recordResaleAIDraftUsage(ctx, w.recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.DraftWriteResult{}, fmt.Errorf("读取 AI 配置失败: %w", configErr)
 	}
 	// normalizedURL 是去掉末尾斜杠的端点地址。
@@ -131,36 +155,62 @@ func (w *ResaleAIDraftWriter) WriteDraft(ctx context.Context, userID int64, inpu
 	// normalizedModel 是去除首尾空白后的模型名称。
 	normalizedModel := strings.TrimSpace(model)
 	if normalizedKey == "" || normalizedModel == "" {
+		// 配置不全同样是零请求失败：按 config 分类记账，耗时为 0，绝不为此发出任何请求。
+		recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.DraftWriteResult{}, errors.New("未配置 AI API Key 或模型")
 	}
 	if normalizedURL == "" {
+		// 地址缺失同样是零请求失败：按 config 分类记账，耗时为 0。
+		recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.DraftWriteResult{}, errors.New("未配置 AI API 地址")
 	}
+	// start 是本次出站请求的计时起点。计时只包住 requestCompletion 这一段：
+	// 账本字段 DurationMS 的语义是「本次请求从发出到收到响应的耗时」，不含本地配置读取与本地解码；
+	// 这样零请求的配置失败天然得到 0，也不需要改 requestCompletion 的签名去影响共用同一形状的其它适配器。
+	start := time.Now()
 	// raw、requestErr 保存受大小上限约束的模型响应正文与请求失败原因。
 	raw, requestErr := w.requestCompletion(ctx, normalizedURL, normalizedKey, normalizedModel, userContent, maxTokens)
+	// durationMS 是本次请求的实测耗时（毫秒）；失败与成功都记同一个实测值，失败时 token 一律按 0 记账。
+	durationMS := time.Since(start).Milliseconds()
 	if requestErr != nil {
+		// 阶段标签由 requestCompletion 内部的失败点附加，这里只做归类，不改写对外错误文本。
+		recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, durationMS, resaleAIFailureKind(ctx, requestErr, ""))
 		return resaleapp.DraftWriteResult{}, requestErr
 	}
-	// content、extractErr 保存从响应中提取出的模型正文及提取失败原因。
-	content, extractErr := extractResaleAIChatContent(raw)
+	// content、usage、extractErr 保存从响应中提取出的模型正文、上游 token 用量及提取失败原因。
+	content, usage, extractErr := extractResaleAIChatContentWithUsage(raw)
 	if extractErr != nil {
+		// 提取失败说明正文不可用，token 一律按 0 记账，避免把无法归属的用量挂到使用者头上。
+		recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, durationMS, resaleAIFailureKind(ctx, extractErr, ""))
 		return resaleapp.DraftWriteResult{}, fmt.Errorf("提取写稿回复失败: %w", extractErr)
 	}
 	// payload、decodeErr 保存解析后的模型 JSON 载荷及解析失败原因。
 	payload, decodeErr := decodeResaleAIDraft(content)
 	if decodeErr != nil {
+		// 模型正文不是上架文案属于解码失败；token 按 0 记账以保持失败口径一致。
+		recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, durationMS, resaleAIErrorKindDecode)
 		return resaleapp.DraftWriteResult{}, decodeErr
 	}
-	return normalizeResaleAIDraft(payload, input)
+	// result、normalizeErr 保存通过落地校验的写稿结果与校验失败原因。
+	result, normalizeErr := normalizeResaleAIDraft(payload, input)
+	if normalizeErr != nil {
+		// 落地校验拒绝（缺标题、超长、含未落地断言）属于内容不合法，与解码失败区分开以便后续按标签定位。
+		recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, durationMS, resaleAIErrorKindInvalidContent)
+		return resaleapp.DraftWriteResult{}, normalizeErr
+	}
+	// 成功记账：errorKind 传空串即表示成功，token 取自上游用量（上游未返回 usage 时三项均为 0）。
+	recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, usage, durationMS, "")
+	return result, nil
 }
 
 // requestCompletion 发送一次 chat completion 请求并返回受限读取后的响应正文；密钥只出现在请求头。
 // ctx 绑定调用方取消信号，userContent 是已通过长度校验的事实清单，maxTokens 是本次生成上限。
+// 返回的错误都带受控阶段标签，供用量记账归类；Error() 文本与引入标签之前逐字一致。
 func (w *ResaleAIDraftWriter) requestCompletion(ctx context.Context, baseURL, apiKey, model, userContent string, maxTokens int) ([]byte, error) {
 	// client 是经过地址校验的出站客户端。
 	client, clientErr := w.newHTTPClient(baseURL)
 	if clientErr != nil {
-		return nil, fmt.Errorf("AI API 地址无效: %w", clientErr)
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, fmt.Errorf("AI API 地址无效: %w", clientErr))
 	}
 	// body、marshalErr 保存 JSON 编码后的请求正文及编码失败原因。
 	body, marshalErr := json.Marshal(resaleAIChatRequest{
@@ -170,12 +220,12 @@ func (w *ResaleAIDraftWriter) requestCompletion(ctx context.Context, baseURL, ap
 		Temperature: 0,
 	})
 	if marshalErr != nil {
-		return nil, fmt.Errorf("构造写稿请求失败: %w", marshalErr)
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, fmt.Errorf("构造写稿请求失败: %w", marshalErr))
 	}
 	// request、requestErr 保存绑定调用方取消信号的 HTTP 请求及其创建错误。
 	request, requestErr := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(body))
 	if requestErr != nil {
-		return nil, requestErr
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, requestErr)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
@@ -184,17 +234,17 @@ func (w *ResaleAIDraftWriter) requestCompletion(ctx context.Context, baseURL, ap
 	// response、doErr 保存远端响应及连接、取消或超时错误。
 	response, doErr := client.Do(request)
 	if doErr != nil {
-		return nil, fmt.Errorf("调用 AI 写稿失败: %w", doErr)
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, fmt.Errorf("调用 AI 写稿失败: %w", doErr))
 	}
 	defer response.Body.Close()
 	// raw 是限制大小后读取的响应正文。
 	raw, readErr := readResaleAIResponseBody(response.Body)
 	if readErr != nil {
-		return nil, fmt.Errorf("读取 AI 写稿响应失败: %w", readErr)
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, fmt.Errorf("读取 AI 写稿响应失败: %w", readErr))
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		// 远端正文不回显给调用方，避免把上游返回的敏感内容带进草稿生成链路。
-		return nil, fmt.Errorf("AI 写稿请求失败: HTTP %d", response.StatusCode)
+		return nil, newResaleAIStageError(resaleAIErrorKindHTTPStatus, fmt.Sprintf("AI 写稿请求失败: HTTP %d", response.StatusCode))
 	}
 	return raw, nil
 }

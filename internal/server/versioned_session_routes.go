@@ -19,6 +19,7 @@ func (s *Server) mountHealthAndVersionedRoutes(r chi.Router) {
 	s.mountVersionedReplyRoutes(r)
 	s.mountVersionedLibraryRoutes(r)
 	s.mountVersionedResaleRoutes(r)
+	s.mountVersionedReadinessRoutes(r)
 	s.mountVersionedAdminAnalyticsRoutes(r)
 	s.mountVersionedQRLoginRoutes(r)
 	s.mountVersionedPasswordLoginRoutes(r)

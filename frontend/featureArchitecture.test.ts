@@ -71,10 +71,15 @@ const canonicalPageEntrypoints = [
   'app/features/logs/pages/RuntimeLogs.tsx',
   'app/features/notifications/pages/Notifications.tsx',
   'app/features/orders/pages/OrderList.tsx',
+  // 开卖就绪自检页由路由壳按路由懒加载，是 readiness feature 唯一的页面入口。
+  'app/features/readiness/pages/ReadinessPanel.tsx',
   'app/features/resale/pages/ResaleLedger.tsx',
   'app/features/resale/pages/ResaleMarket.tsx',
   'app/features/resale/pages/ResaleCandidates.tsx',
   'app/features/resale/pages/ResaleInspections.tsx',
+  // 老商品接入与受控改价两块面板被采购台账页直接引用，不是路由壳懒加载的页面，但同样归属转卖 feature 的 pages 目录。
+  'app/features/resale/pages/ResaleListedItemAdoptionPanel.tsx',
+  'app/features/resale/pages/ResaleListedItemRepricePanel.tsx',
   'app/features/resale/pages/ResaleDrafts.tsx',
   'app/features/resale/pages/ResaleSales.tsx',
   'app/features/resale/pages/ResaleProfits.tsx',

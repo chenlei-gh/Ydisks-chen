@@ -7,6 +7,7 @@ import {
   addResaleCandidate,
   addResaleInspection,
   addResaleReturn,
+  adoptResaleListedItem,
   createPurchaseFromCandidate,
   createResaleDraft,
   createResalePurchase,
@@ -20,6 +21,7 @@ import {
   listResaleCandidates,
   listResaleDrafts,
   listResaleInspections,
+  listResaleListedItems,
   listResalePressures,
   listResalePurchases,
   listResaleRepriceEvents,
@@ -31,6 +33,7 @@ import {
   recommendDraftCategory,
   registerResaleSale,
   repriceResaleDraft,
+  repriceResaleListedItem,
   saveResaleCostSettings,
   screenResaleCandidate,
   screenResaleCandidatesBatch,
@@ -41,7 +44,7 @@ import {
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
-import { useResaleCandidates, useResaleCostSettings, useResaleDrafts, useResaleInspections, useResaleLedger, useResaleMarket, useResaleProfits, useResaleSales } from './hooks';
+import { useResaleCandidates, useResaleCostSettings, useResaleDrafts, useResaleInspections, useResaleLedger, useResaleListedItemAdoption, useResaleListedItemReprice, useResaleMarket, useResaleProfits, useResaleSales } from './hooks';
 import type {
   ResaleAccountOption,
   ResaleCandidate,
@@ -52,6 +55,10 @@ import type {
   ResaleDraftDraft,
   ResaleInspection,
   ResaleInspectionDraft,
+  ResaleListedItem,
+  ResaleListedItemAdoptionDraft,
+  ResaleListedItemAdoptionResult,
+  ResaleListedItemRepriceResult,
   ResaleMarketSearchResult,
   ResalePressure,
   ResaleProfitSummary,
@@ -67,11 +74,18 @@ import type {
   ResaleScreeningEntry,
   ResaleScreeningResult,
 } from './types';
+import {
+  RESALE_LISTED_ITEM_ADOPTION_CONFLICT,
+  RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_HINT,
+  RESALE_LISTED_ITEM_REPRICE_CIRCUIT_OPEN,
+  RESALE_LISTED_ITEM_REPRICE_RATE_LIMITED,
+} from './types';
 
 vi.mock('./api', () => ({
   addResaleCandidate: vi.fn(),
   addResaleInspection: vi.fn(),
   addResaleReturn: vi.fn(),
+  adoptResaleListedItem: vi.fn(),
   createPurchaseFromCandidate: vi.fn(),
   createResaleDraft: vi.fn(),
   createResalePurchase: vi.fn(),
@@ -85,6 +99,7 @@ vi.mock('./api', () => ({
   listResaleCandidates: vi.fn(),
   listResaleDrafts: vi.fn(),
   listResaleInspections: vi.fn(),
+  listResaleListedItems: vi.fn(),
   listResalePressures: vi.fn(),
   listResalePurchases: vi.fn(),
   listResaleRepriceEvents: vi.fn(),
@@ -96,6 +111,7 @@ vi.mock('./api', () => ({
   recommendDraftCategory: vi.fn(),
   registerResaleSale: vi.fn(),
   repriceResaleDraft: vi.fn(),
+  repriceResaleListedItem: vi.fn(),
   saveResaleCostSettings: vi.fn(),
   screenResaleCandidate: vi.fn(),
   screenResaleCandidatesBatch: vi.fn(),
@@ -179,6 +195,12 @@ const addReturnMock = vi.mocked(addResaleReturn);
 const profitsSummaryMock = vi.mocked(summarizeResaleProfits);
 // pressureListMock 是压货提醒读取的可控测试替身。
 const pressureListMock = vi.mocked(listResalePressures);
+// listedItemsMock 是在售商品读取的可控测试替身；该端点只读本地 item_info 事实，零平台请求。
+const listedItemsMock = vi.mocked(listResaleListedItems);
+// adoptListedItemMock 是老商品接入请求的可控测试替身；接入会写入一张采购单，因此不得重复提交。
+const adoptListedItemMock = vi.mocked(adoptResaleListedItem);
+// repriceListedItemMock 是老商品改价请求的可控测试替身；一次调用恰好对应一次平台改价请求。
+const repriceListedItemMock = vi.mocked(repriceResaleListedItem);
 
 // purchase 是列表测试使用的最小采购单 UI 模型；candidateId 为 0 表示手工建立。
 const purchase: ResalePurchase = {
@@ -2272,5 +2294,321 @@ describe('useResaleProfits', /* 当前测试组验证毛利看板与压货提醒
     expect(hook.result.current.summary).toBeNull();
     expect(hook.result.current.pressures).toEqual([]);
     expect(hook.result.current.error).toBe('');
+  });
+});
+
+// listedItem 是老商品接入测试使用的最小在售商品 UI 模型；多规格标记为 false 表示服务端不会因多规格拒绝它。
+const listedItem: ResaleListedItem = {
+  id: 41, cookieId: 'cookie-1', itemId: 'item-9001', title: '保温杯', category: '家居日用',
+  price: '59.00', image: 'https://example.invalid/a.png', isMultiSpec: false, multiQuantityDelivery: false,
+};
+
+// listedItemAdoptionDraft 是已勾选发货确认、底价留空的最小接入草稿；底价留空表示交给服务端按成本公式推导。
+const listedItemAdoptionDraft: ResaleListedItemAdoptionDraft = {
+  cookieId: 'cookie-1', itemId: 'item-9001', title: '', category: '', conditionNote: '', accessories: '',
+  buyPrice: '', buyShipping: '', sellShipping: '', targetProfit: '', floorPrice: '', boughtAt: 0,
+  confirmPhysicalShipment: true,
+};
+
+// listedItemAdoptionResult 是一次成功接入的直接结论；知识同步恒为 false，notices 含下架后状态不自动变更的声明。
+const listedItemAdoptionResult: ResaleListedItemAdoptionResult = {
+  purchase: { ...purchase, id: 3, status: 'listed', listedCookieId: 'cookie-1', listedItemId: 'item-9001' },
+  knowledgeSyncAvailable: false, saleRegistrationAvailable: true, shipmentGateChanged: true,
+  notices: ['商品下架后采购单不会自动变更状态，请在台账手动置为已放弃。', '接入不发起任何平台请求。'],
+};
+
+// listedItemRepriceResult 是一次成功老商品改价的直接结论；主键是采购单而不是草稿，金额都是服务端元字符串。
+const listedItemRepriceResult: ResaleListedItemRepriceResult = {
+  purchaseId: 3, beforePrice: '169.00', appliedPrice: '152.10', floorPrice: '110.00', skipped: false,
+  reason: '已向平台发出恰好一次改价请求并取得成功回执',
+};
+
+describe('useResaleListedItemAdoption', /* 当前测试组验证老商品接入的读取、发货确认硬门禁、409 固定文案、并发保护与取消。 */ () => {
+  beforeEach(/* 当前回调彻底重置在售商品与接入 API 替身，避免 once 队列跨用例残留。 */ () => {
+    vi.resetAllMocks();
+    listedItemsMock.mockResolvedValue([listedItem]);
+    adoptListedItemMock.mockResolvedValue(listedItemAdoptionResult);
+  });
+
+  test('读取在售商品按账号下推并写入列表', /* 当前回调验证读取只读本地事实，且账号参数不被适配层丢弃。 */ async () => {
+    // hook 保存老商品接入 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品接入 Hook 测试实例。 */ () => useResaleListedItemAdoption());
+    await act(/* loadAction 执行一次带账号的在售商品读取。 */ async () => {
+      await hook.result.current.loadListedItems('cookie-1');
+    });
+    expect(listedItemsMock).toHaveBeenCalledWith('cookie-1', expect.anything());
+    expect(hook.result.current.listedItems).toEqual([listedItem]);
+    expect(hook.result.current.loading).toBe(false);
+    expect(adoptListedItemMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  test('勾选确认后提交恰好一次接入并原样保留结论', /* 当前回调验证三个能力标记与 notices 不被 Hook 过滤或合并。 */ async () => {
+    // hook 保存老商品接入 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品接入 Hook 测试实例。 */ () => useResaleListedItemAdoption());
+    await act(/* adoptAction 提交一次已勾选确认的接入并断言返回值与写入结论一致。 */ async () => {
+      // adoption 是本次接入的返回值；它必须与写入 result 的结论逐字段一致。
+      const adoption = await hook.result.current.adoptListedItem(listedItemAdoptionDraft);
+      expect(adoption).toEqual(listedItemAdoptionResult);
+    });
+    expect(adoptListedItemMock).toHaveBeenCalledTimes(1);
+    expect(adoptListedItemMock).toHaveBeenCalledWith(listedItemAdoptionDraft, expect.anything());
+    expect(hook.result.current.result).toEqual(listedItemAdoptionResult);
+    expect(hook.result.current.result?.notices).toEqual(listedItemAdoptionResult.notices);
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.submitting).toBe(false);
+    hook.unmount();
+  });
+
+  test('未勾选发货确认时拒绝发起任何请求', /* 当前回调验证硬门禁在 Hook 层就拦下，不依赖服务端 409 充当唯一提醒。 */ async () => {
+    // hook 保存老商品接入 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品接入 Hook 测试实例。 */ () => useResaleListedItemAdoption());
+    await act(/* adoptAction 以未勾选确认的草稿尝试接入。 */ async () => {
+      // rejected 是本次尝试的返回值；null 表示没有任何请求被发出。
+      const rejected = await hook.result.current.adoptListedItem({ ...listedItemAdoptionDraft, confirmPhysicalShipment: false });
+      expect(rejected).toBeNull();
+    });
+    expect(adoptListedItemMock).not.toHaveBeenCalled();
+    expect(hook.result.current.error).toBe(RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_HINT);
+    expect(hook.result.current.result).toBeNull();
+    expect(hook.result.current.submitting).toBe(false);
+    hook.unmount();
+  });
+
+  test('接入被 409 拒绝时只展示固定文案且不写入结论', /* 当前回调验证上游原始报错不会透给使用者。 */ async () => {
+    // conflictFailure 是服务端对已接入、多规格、疑似虚拟类目或本地不存在统一返回的 409；message 刻意带上仓储细节以证明它不会外泄。
+    const conflictFailure = new ApiError(409, { code: 'listed_item_adoption_conflict', message: 'SQLITE_CONSTRAINT: resale_purchase' });
+    adoptListedItemMock.mockRejectedValueOnce(conflictFailure);
+    // hook 保存老商品接入 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品接入 Hook 测试实例。 */ () => useResaleListedItemAdoption());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setError 写入结果。
+    await act(/* adoptAction 执行一次必然被拒的接入并断言错误继续向页面抛出。 */ async () => {
+      await expect(hook.result.current.adoptListedItem(listedItemAdoptionDraft)).rejects.toBe(conflictFailure);
+    });
+    expect(hook.result.current.error).toBe(RESALE_LISTED_ITEM_ADOPTION_CONFLICT);
+    expect(hook.result.current.error).not.toContain('SQLITE');
+    expect(hook.result.current.result).toBeNull();
+    expect(hook.result.current.submitting).toBe(false);
+    hook.unmount();
+  });
+
+  test('接入在飞期间重复提交被忽略', /* 当前回调验证接入会写入一张采购单，重复提交会多建一张单。 */ async () => {
+    // [pendingAdoption, resolveAdoption] 是挂起中的接入响应及其完成回调。
+    const [pendingAdoption, resolveAdoption] = pendingResponse<ResaleListedItemAdoptionResult>();
+    adoptListedItemMock.mockReturnValueOnce(pendingAdoption);
+    // hook 保存老商品接入 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品接入 Hook 测试实例。 */ () => useResaleListedItemAdoption());
+    // firstAdopt 是第一次接入，尚未完成。
+    const firstAdopt = hook.result.current.adoptListedItem(listedItemAdoptionDraft);
+    await act(/* secondAdoptAction 在第一次接入未完成时发起第二次接入。 */ async () => {
+      // ignored 是第二次接入的返回值；null 表示它被在飞守卫直接忽略。
+      const ignored = await hook.result.current.adoptListedItem(listedItemAdoptionDraft);
+      expect(ignored).toBeNull();
+    });
+    expect(adoptListedItemMock).toHaveBeenCalledTimes(1);
+    await act(/* settleAction 让第一次接入落地。 */ async () => {
+      resolveAdoption(listedItemAdoptionResult);
+      await firstAdopt;
+    });
+    expect(hook.result.current.result).toEqual(listedItemAdoptionResult);
+    hook.unmount();
+  });
+
+  test('过期的在售商品读取不会覆盖最新列表', /* 当前回调验证代次保护覆盖重新读取。 */ async () => {
+    // [staleItems, resolveStaleItems] 是第一次读取留下的挂起响应及其完成回调。
+    const [staleItems, resolveStaleItems] = pendingResponse<ResaleListedItem[]>();
+    listedItemsMock.mockReturnValueOnce(staleItems).mockResolvedValueOnce([listedItem]);
+    // hook 保存老商品接入 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品接入 Hook 测试实例。 */ () => useResaleListedItemAdoption());
+    // pendingLoad 是尚未完成的首次读取。
+    const pendingLoad = hook.result.current.loadListedItems();
+    await act(/* reloadAction 在首次读取未完成时重新读取。 */ async () => {
+      await hook.result.current.loadListedItems();
+    });
+    await act(/* settleAction 让过期的首次响应落地。 */ async () => {
+      resolveStaleItems([]);
+      await pendingLoad.catch(/* pendingError 是被取消的首次读取错误。 */ () => undefined);
+    });
+    expect(hook.result.current.listedItems).toEqual([listedItem]);
+    expect(hook.result.current.loading).toBe(false);
+    hook.unmount();
+  });
+
+  test('读取被取消时不写入错误提示', /* 当前回调验证取消造成的失败不会弹给使用者。 */ async () => {
+    listedItemsMock.mockRejectedValueOnce(new Error('请求已取消'));
+    // hook 保存老商品接入 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品接入 Hook 测试实例。 */ () => useResaleListedItemAdoption());
+    await act(/* loadAction 执行一次被取消的读取。 */ async () => {
+      await hook.result.current.loadListedItems();
+    });
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.listedItems).toEqual([]);
+    expect(hook.result.current.loading).toBe(false);
+    hook.unmount();
+  });
+
+  test('卸载后取消读取与在飞接入且迟到响应不再写入状态', /* 当前回调验证卸载清理会释放两个控制器并推进代次。 */ async () => {
+    // [pendingItems, resolveItems] 是挂起中的在售商品响应及其完成回调。
+    const [pendingItems, resolveItems] = pendingResponse<ResaleListedItem[]>();
+    // [pendingAdoption, resolveAdoption] 是挂起中的接入响应及其完成回调。
+    const [pendingAdoption, resolveAdoption] = pendingResponse<ResaleListedItemAdoptionResult>();
+    listedItemsMock.mockReturnValueOnce(pendingItems);
+    adoptListedItemMock.mockReturnValueOnce(pendingAdoption);
+    // hook 保存老商品接入 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品接入 Hook 测试实例。 */ () => useResaleListedItemAdoption());
+    // pendingLoad 是尚未落地的在售商品读取。
+    const pendingLoad = hook.result.current.loadListedItems();
+    // pendingAdopt 是尚未落地的接入请求。
+    const pendingAdopt = hook.result.current.adoptListedItem(listedItemAdoptionDraft);
+    hook.unmount();
+    expect(listedItemsMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(adoptListedItemMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(/* settleAction 让两份迟到响应在卸载后落地。 */ async () => {
+      resolveItems([listedItem]);
+      resolveAdoption(listedItemAdoptionResult);
+      await pendingLoad.catch(/* pendingLoadError 是卸载后被丢弃的读取错误。 */ () => undefined);
+      await pendingAdopt.catch(/* pendingAdoptError 是卸载后被丢弃的接入错误。 */ () => undefined);
+    });
+    expect(hook.result.current.listedItems).toEqual([]);
+    expect(hook.result.current.result).toBeNull();
+    expect(hook.result.current.error).toBe('');
+  });
+});
+
+describe('useResaleListedItemReprice', /* 当前测试组验证老商品改价的草稿占用核对、确认标记固定为真、429 与 409 可区分、并发保护与取消。 */ () => {
+  beforeEach(/* 当前回调彻底重置草稿核对与老商品改价 API 替身，避免 once 队列跨用例残留。 */ () => {
+    vi.resetAllMocks();
+    draftListMock.mockResolvedValue([]);
+    repriceListedItemMock.mockResolvedValue(listedItemRepriceResult);
+  });
+
+  test('核对草稿占用后发起恰好一次改价且确认标记固定为真', /* 当前回调验证 confirm 由 Hook 固定为 true，页面无法绕过二次确认。 */ async () => {
+    // hook 保存老商品改价 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品改价 Hook 测试实例。 */ () => useResaleListedItemReprice());
+    await act(/* verifyAction 执行一次草稿占用核对。 */ async () => {
+      await hook.result.current.loadDraftsForReprice();
+    });
+    expect(draftListMock).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.drafts).toEqual([]);
+    expect(hook.result.current.checkingDrafts).toBe(false);
+    await act(/* repriceAction 发起一次老商品改价并断言返回值与写入结论一致。 */ async () => {
+      // outcome 是本次改价的直接结论；金额由服务端给出，Hook 不重算。
+      const outcome = await hook.result.current.repriceListedItem(3, '152.10');
+      expect(outcome).toEqual(listedItemRepriceResult);
+    });
+    expect(repriceListedItemMock).toHaveBeenCalledTimes(1);
+    expect(repriceListedItemMock).toHaveBeenCalledWith(3, '152.10', true, expect.anything());
+    expect(hook.result.current.result).toEqual(listedItemRepriceResult);
+    expect(hook.result.current.repriceError).toBe('');
+    expect(hook.result.current.repricing).toBe(false);
+    hook.unmount();
+  });
+
+  test('频率受限与熔断给出可区分的中文提示', /* 当前回调验证 429 与 409 不会被合并成同一句文案。 */ async () => {
+    // rateLimitedFailure 是频率配额用尽时服务端返回的 429；等待后可能恢复。
+    const rateLimitedFailure = new ApiError(429, { code: 'reprice_rate_limited', message: '改价频率受限' });
+    repriceListedItemMock.mockRejectedValueOnce(rateLimitedFailure);
+    // hook 保存老商品改价 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品改价 Hook 测试实例。 */ () => useResaleListedItemReprice());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setRepriceError 写入结果。
+    await act(/* rateLimitedAction 执行一次被频率闸门拦下的改价。 */ async () => {
+      await expect(hook.result.current.repriceListedItem(3, '152.10')).rejects.toBe(rateLimitedFailure);
+    });
+    expect(hook.result.current.repriceError).toBe(RESALE_LISTED_ITEM_REPRICE_RATE_LIMITED);
+    // circuitOpenFailure 是熔断或结果不确定时服务端返回的 409；禁止自动重放。
+    const circuitOpenFailure = new ApiError(409, { code: 'reprice_circuit_open', message: '改价被熔断拦下' });
+    repriceListedItemMock.mockRejectedValueOnce(circuitOpenFailure);
+    await act(/* circuitAction 执行一次被熔断拦下的改价。 */ async () => {
+      await expect(hook.result.current.repriceListedItem(3, '152.10')).rejects.toBe(circuitOpenFailure);
+    });
+    expect(hook.result.current.repriceError).toBe(RESALE_LISTED_ITEM_REPRICE_CIRCUIT_OPEN);
+    expect(hook.result.current.repriceError).not.toBe(RESALE_LISTED_ITEM_REPRICE_RATE_LIMITED);
+    expect(hook.result.current.result).toBeNull();
+    expect(hook.result.current.repricing).toBe(false);
+    hook.unmount();
+  });
+
+  test('改价在飞期间重复调用被忽略', /* 当前回调验证一次点击最多对应一次平台改价请求。 */ async () => {
+    // [pendingOutcome, resolveOutcome] 是挂起中的改价响应及其完成回调。
+    const [pendingOutcome, resolveOutcome] = pendingResponse<ResaleListedItemRepriceResult>();
+    repriceListedItemMock.mockReturnValueOnce(pendingOutcome);
+    // hook 保存老商品改价 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品改价 Hook 测试实例。 */ () => useResaleListedItemReprice());
+    // firstReprice 是第一次改价，尚未完成。
+    const firstReprice = hook.result.current.repriceListedItem(3, '152.10');
+    await act(/* secondRepriceAction 在第一次改价未完成时发起第二次改价。 */ async () => {
+      // ignored 是第二次改价的返回值；null 表示它被在飞守卫直接忽略。
+      const ignored = await hook.result.current.repriceListedItem(3, '152.10');
+      expect(ignored).toBeNull();
+    });
+    expect(repriceListedItemMock).toHaveBeenCalledTimes(1);
+    await act(/* settleAction 让第一次改价落地。 */ async () => {
+      resolveOutcome(listedItemRepriceResult);
+      await firstReprice;
+    });
+    expect(hook.result.current.result).toEqual(listedItemRepriceResult);
+    hook.unmount();
+  });
+
+  test('草稿核对失败时写入错误并继续抛出', /* 当前回调验证核对失败不会让面板误判为可以改价。 */ async () => {
+    draftListMock.mockRejectedValueOnce(new Error('草稿列表读取失败'));
+    // hook 保存老商品改价 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品改价 Hook 测试实例。 */ () => useResaleListedItemReprice());
+    // 断言放在 act 回调内：act 的拒绝路径不会 flush 队列，只有成功路径才会把 setRepriceError 写入结果。
+    await act(/* verifyAction 执行一次失败的草稿占用核对。 */ async () => {
+      await expect(hook.result.current.loadDraftsForReprice()).rejects.toThrow('草稿列表读取失败');
+    });
+    expect(hook.result.current.repriceError).toBe('草稿列表读取失败');
+    expect(hook.result.current.drafts).toEqual([]);
+    expect(hook.result.current.checkingDrafts).toBe(false);
+    expect(repriceListedItemMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  test('过期的草稿核对不会覆盖最新结论', /* 当前回调验证代次保护覆盖重新核对。 */ async () => {
+    // [staleDrafts, resolveStaleDrafts] 是第一次核对留下的挂起响应及其完成回调。
+    const [staleDrafts, resolveStaleDrafts] = pendingResponse<ResaleDraft[]>();
+    draftListMock.mockReturnValueOnce(staleDrafts).mockResolvedValueOnce([listing]);
+    // hook 保存老商品改价 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品改价 Hook 测试实例。 */ () => useResaleListedItemReprice());
+    // pendingVerify 是尚未完成的首次核对。
+    const pendingVerify = hook.result.current.loadDraftsForReprice();
+    await act(/* reverifyAction 在首次核对未完成时重新核对。 */ async () => {
+      await hook.result.current.loadDraftsForReprice();
+    });
+    await act(/* settleAction 让过期的首次响应落地。 */ async () => {
+      resolveStaleDrafts([]);
+      await pendingVerify.catch(/* pendingError 是被取消的首次核对错误。 */ () => undefined);
+    });
+    expect(hook.result.current.drafts).toEqual([listing]);
+    expect(hook.result.current.checkingDrafts).toBe(false);
+    hook.unmount();
+  });
+
+  test('卸载后取消核对与在飞改价且迟到响应不再写入状态', /* 当前回调验证卸载清理会释放两个控制器并推进代次。 */ async () => {
+    // [pendingDrafts, resolveDrafts] 是挂起中的草稿响应及其完成回调。
+    const [pendingDrafts, resolveDrafts] = pendingResponse<ResaleDraft[]>();
+    // [pendingOutcome, resolveOutcome] 是挂起中的改价响应及其完成回调。
+    const [pendingOutcome, resolveOutcome] = pendingResponse<ResaleListedItemRepriceResult>();
+    draftListMock.mockReturnValueOnce(pendingDrafts);
+    repriceListedItemMock.mockReturnValueOnce(pendingOutcome);
+    // hook 保存老商品改价 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建老商品改价 Hook 测试实例。 */ () => useResaleListedItemReprice());
+    // pendingVerify 是尚未落地的草稿核对。
+    const pendingVerify = hook.result.current.loadDraftsForReprice();
+    // pendingReprice 是尚未落地的改价请求。
+    const pendingReprice = hook.result.current.repriceListedItem(3, '152.10');
+    hook.unmount();
+    expect(draftListMock.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    expect(repriceListedItemMock.mock.calls[0][3]?.signal?.aborted).toBe(true);
+    await act(/* settleAction 让两份迟到响应在卸载后落地。 */ async () => {
+      resolveDrafts([listing]);
+      resolveOutcome(listedItemRepriceResult);
+      await pendingVerify.catch(/* pendingVerifyError 是卸载后被丢弃的核对错误。 */ () => undefined);
+      await pendingReprice.catch(/* pendingRepriceError 是卸载后被丢弃的改价错误。 */ () => undefined);
+    });
+    expect(hook.result.current.drafts).toEqual([]);
+    expect(hook.result.current.result).toBeNull();
+    expect(hook.result.current.repriceError).toBe('');
   });
 });

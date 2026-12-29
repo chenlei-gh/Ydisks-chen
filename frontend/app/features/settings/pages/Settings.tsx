@@ -309,6 +309,18 @@ const Settings: React.FC = () => {
               </div>
 
               <div className="space-y-3">
+                <label className="block text-sm font-bold text-gray-800">轻量任务模型（可选）</label>
+                <input
+                  type="text"
+                  value={settings.ai_light_model || ''}
+                  onChange={/* 当前回调更新轻量任务模型配置，不影响上方主模型与下方视觉模型。 */ event => setSettings({ ...settings, ai_light_model: event.target.value })}
+                  className="w-full ios-input px-4 py-3 rounded-xl text-sm"
+                  placeholder="例如 qwen-turbo；留空则回退上方模型"
+                />
+                <p className="text-xs text-gray-500">意图提取、选品解析、上架写稿与话术草拟改用此模型以降低开销；留空则回退上方模型。已填写但调用失败时直接报错，不静默改用上方模型。与上方模型共用 API 地址和密钥。</p>
+              </div>
+
+              <div className="space-y-3">
                 <label className="block text-sm font-bold text-gray-800">买家图片理解模型（可选）</label>
                 <input
                   type="text"

@@ -19,6 +19,8 @@ import {
 } from '../format';
 import {
   emptyResalePurchaseDraft,
+  RESALE_LISTED_ITEM_ADOPTION_ENTRY,
+  RESALE_LISTED_ITEM_REPRICE_ENTRY,
   RESALE_STATUS_LABELS,
   RESALE_STATUS_OPTIONS,
   type ResaleCostSettingsDraft,
@@ -26,6 +28,8 @@ import {
   type ResalePurchaseDraft,
   type ResalePurchaseStatus,
 } from '../types';
+import ResaleListedItemAdoptionPanel from './ResaleListedItemAdoptionPanel';
+import ResaleListedItemRepricePanel from './ResaleListedItemRepricePanel';
 
 /** RESALE_STATUS_BADGES 保存状态到徽标配色的固定映射，让台账列表一眼区分待处理与已结案。 */
 const RESALE_STATUS_BADGES: Readonly<Record<ResalePurchaseStatus, string>> = {
@@ -72,6 +76,18 @@ const ResaleLedger: React.FC = () => {
   const [notice, setNotice] = useState<StatusNoticeState | null>(null);
   // pendingRemovalId 保存等待二次确认的采购单主键；null 表示当前没有待确认的删除。
   const [pendingRemovalId, setPendingRemovalId] = useState<number | null>(null);
+  // adoptionOpen 表示老商品接入面板是否由使用者明确打开；面板只在点击入口后挂载，关闭即卸载并丢弃未提交输入。
+  const [adoptionOpen, setAdoptionOpen] = useState(false);
+  // repricePurchaseId 保存当前打开老商品改价面板的那张采购单主键；null 表示没有任何改价面板被打开。
+  // 同一时刻最多一张：服务端刻意不提供批量改价，页面也不得用循环把多张单扇出成多次平台请求。
+  const [repricePurchaseId, setRepricePurchaseId] = useState<number | null>(null);
+
+  // handleAdopted 在接入成功后重新读取台账，让新建的已上架采购单出现在列表里。
+  // 面板必须保持打开：接入结论里的三个能力标记与全部 notices 只有被使用者读到才算送达，
+  // 关闭面板等于把唯一一条关于发货门禁变更与下架后状态不自动变更的提示藏起来。
+  const handleAdopted = (): void => {
+    void loadPurchases().catch(/* reloadError 是接入后刷新台账失败原因，Hook 已保存用户可见错误。 */ () => undefined);
+  };
 
   // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡台账列表。
   const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
@@ -226,9 +242,14 @@ const ResaleLedger: React.FC = () => {
       <PageHeader title="采购台账" description="记录每一笔买入成本，由系统冻结最低售价，避免议价跌破成本。">
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={/* callback 展开或收起成本参数面板。 */ () => setCostEditorOpen(/* open 是成本参数面板当前的展开状态。 */ open => !open)} className="inline-flex items-center gap-2 rounded-xl bg-slate-100 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-200"><Calculator className="h-4 w-4" />成本参数</button>
+          <button type="button" onClick={/* callback 打开老商品接入面板；打开本身不发起任何请求。 */ () => setAdoptionOpen(true)} className="inline-flex items-center gap-2 rounded-xl bg-slate-100 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-200">{RESALE_LISTED_ITEM_ADOPTION_ENTRY}</button>
           <button type="button" onClick={openNewPurchase} className="inline-flex items-center gap-2 rounded-xl bg-slate-950 px-4 py-3 text-sm font-bold text-white hover:bg-slate-800"><Plus className="h-4 w-4" />新建采购单</button>
         </div>
       </PageHeader>
+
+      {adoptionOpen && (
+        <ResaleListedItemAdoptionPanel onClose={/* closeAdoption 关闭接入面板并丢弃未提交的输入。 */ () => setAdoptionOpen(false)} onAdopted={handleAdopted} />
+      )}
 
       {costEditorOpen && (
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="resale-cost-settings-title">
@@ -325,7 +346,13 @@ const ResaleLedger: React.FC = () => {
             <div className="mt-5 flex gap-2">
               <button type="button" onClick={/* callback 打开当前采购单编辑器。 */ () => openPurchase(purchase)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700"><Edit3 className="h-3.5 w-3.5" />编辑</button>
               <button type="button" onClick={/* callback 请求删除当前采购单，由确认框二次确认。 */ () => requestPurchaseRemoval(purchase.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600"><Trash2 className="h-3.5 w-3.5" />删除</button>
+              {purchase.status === 'listed' && (
+                <button type="button" onClick={/* callback 打开当前采购单的老商品改价面板；打开本身不发起任何平台请求。 */ () => setRepricePurchaseId(purchase.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700">{RESALE_LISTED_ITEM_REPRICE_ENTRY}</button>
+              )}
             </div>
+            {repricePurchaseId === purchase.id && (
+              <ResaleListedItemRepricePanel purchaseId={purchase.id} onClose={/* closeReprice 关闭改价面板并丢弃未提交的目标价。 */ () => setRepricePurchaseId(null)} />
+            )}
           </article>
         ))}
         {!loading && purchases.length === 0 && <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500 md:col-span-2">还没有采购记录，先新建一条吧。</div>}

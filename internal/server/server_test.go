@@ -97,6 +97,11 @@ func newTestServer(t *testing.T) (*Server, *db.Store, func()) { // newTestServer
 	if transportApplicationsErr != nil {
 		t.Fatalf("NewTransportApplicationServices: %v", transportApplicationsErr)
 	}
+	// readinessDependencies 保存测试 Server 的开卖就绪自检专用装配能力；它复用上面已构造的设置与通知渠道应用服务。
+	readinessDependencies, readinessDependencyErr := adapter.NewReadinessDependencies(store, transportApplications.Settings, transportApplications.NotificationChannels)
+	if readinessDependencyErr != nil {
+		t.Fatalf("NewReadinessDependencies: %v", readinessDependencyErr)
+	}
 	// orderReconciliationRecovery 是按生产组合根路径创建的订单补偿扫描应用服务。
 	orderReconciliationRecovery := newTestOrderReconciliationRecovery(t, systemDependencies)
 	// platformDependencies 保存测试服务器显式注入的平台客户端集合。
@@ -107,7 +112,7 @@ func newTestServer(t *testing.T) (*Server, *db.Store, func()) { // newTestServer
 	// authentication 保存测试 HTTP 会话中间件需要的认证服务。
 	authentication := &auth.Service{Store: store}
 	// srv、err 保存测试 HTTP 服务构造结果及失败原因。
-	srv, err := newTestServerFromComposition(authentication, mgr, nil, nil, nil, orderDependencies, accountDependencies, itemDependencies, resaleDependencies, chatDependencies, automationDependencies, transportApplications, platformDependencies, databaseHealth, orderReconciliationRecovery)
+	srv, err := newTestServerFromComposition(authentication, mgr, nil, nil, nil, orderDependencies, accountDependencies, itemDependencies, resaleDependencies, chatDependencies, automationDependencies, transportApplications, platformDependencies, databaseHealth, orderReconciliationRecovery, readinessDependencies)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -210,6 +215,11 @@ func newUninitializedTestServer(t *testing.T) (*Server, *db.Store, func()) {
 	if transportApplicationsErr != nil {
 		t.Fatalf("NewTransportApplicationServices: %v", transportApplicationsErr)
 	}
+	// readinessDependencies 保存未初始化测试 Server 的开卖就绪自检专用装配能力。
+	readinessDependencies, readinessDependencyErr := adapter.NewReadinessDependencies(store, transportApplications.Settings, transportApplications.NotificationChannels)
+	if readinessDependencyErr != nil {
+		t.Fatalf("NewReadinessDependencies: %v", readinessDependencyErr)
+	}
 	// orderReconciliationRecovery 是按生产组合根路径创建的订单补偿扫描应用服务。
 	orderReconciliationRecovery := newTestOrderReconciliationRecovery(t, systemDependencies)
 	// platformDependencies 保存未初始化测试服务器显式注入的平台客户端集合。
@@ -220,7 +230,7 @@ func newUninitializedTestServer(t *testing.T) (*Server, *db.Store, func()) {
 	// authentication 保存未初始化数据库上的会话中间件依赖。
 	authentication := &auth.Service{Store: store}
 	// srv、err 保存未初始化测试服务构造结果及失败原因。
-	srv, err := newTestServerFromComposition(authentication, mgr, nil, nil, nil, orderDependencies, accountDependencies, itemDependencies, resaleDependencies, chatDependencies, automationDependencies, transportApplications, platformDependencies, databaseHealth, orderReconciliationRecovery)
+	srv, err := newTestServerFromComposition(authentication, mgr, nil, nil, nil, orderDependencies, accountDependencies, itemDependencies, resaleDependencies, chatDependencies, automationDependencies, transportApplications, platformDependencies, databaseHealth, orderReconciliationRecovery, readinessDependencies)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -231,7 +241,7 @@ func newUninitializedTestServer(t *testing.T) (*Server, *db.Store, func()) {
 }
 
 // newTestServerFromComposition 按生产组合根顺序构造测试 HTTP Server，禁止回退到已删除的 Server 内部装配器。
-func newTestServerFromComposition(authentication *auth.Service, manager *account.Manager, autoCenter *automation.Center, notifier *notify.Notifier, chatService *chat.Service, orderDependencies *adapter.OrderDependencies, accountDependencies *adapter.AccountDependencies, itemDependencies *adapter.ItemDependencies, resaleDependencies *adapter.ResaleDependencies, chatDependencies *adapter.ChatDependencies, automationDependencies *adapter.AutomationDependencies, transportApplications *adapter.TransportApplicationServices, platformDependencies *adapter.PlatformDependencies, databaseHealth DatabaseHealthPort, orderReconciliationRecovery *orderapp.ReconciliationRecoveryCoordinator) (*Server, error) {
+func newTestServerFromComposition(authentication *auth.Service, manager *account.Manager, autoCenter *automation.Center, notifier *notify.Notifier, chatService *chat.Service, orderDependencies *adapter.OrderDependencies, accountDependencies *adapter.AccountDependencies, itemDependencies *adapter.ItemDependencies, resaleDependencies *adapter.ResaleDependencies, chatDependencies *adapter.ChatDependencies, automationDependencies *adapter.AutomationDependencies, transportApplications *adapter.TransportApplicationServices, platformDependencies *adapter.PlatformDependencies, databaseHealth DatabaseHealthPort, orderReconciliationRecovery *orderapp.ReconciliationRecoveryCoordinator, readinessDependencies *adapter.ReadinessDependencies) (*Server, error) {
 	// testPlatform 将默认平台能力包装为每个 Server 独立可变的测试 Port。
 	testPlatform := newTestPlatformPort(platformDependencies)
 	// lifecycleCoordinator 保存测试应用 worker 的父 Context 所有者。
@@ -269,6 +279,7 @@ func newTestServerFromComposition(authentication *auth.Service, manager *account
 		UpdateRunningCookie:         updateRunningCookie,
 		SessionRecovery:             sessionRecovery,
 		LifecycleContext:            lifecycleCoordinator.Context,
+		ReadinessDependencies:       readinessDependencies,
 	})
 	if applicationsErr != nil {
 		return nil, applicationsErr
@@ -387,7 +398,7 @@ func testServerDependencies(authentication *auth.Service, databaseHealth Databas
 		DeliveryTemplates:      ports.DeliveryTemplates,
 		PublishAutomationRules: ports.PublishAutomationRules, DefaultReplies: ports.DefaultReplies, ItemGreetings: ports.ItemGreetings, Library: ports.Library, Keywords: ports.Keywords,
 		Settings: ports.Settings, Admin: ports.Admin, RuntimeLogs: ports.RuntimeLogs, Resale: ports.Resale,
-		ItemKnowledgeResync: ports.KnowledgeResync,
+		ItemKnowledgeResync: ports.KnowledgeResync, Readiness: ports.Readiness,
 	})}
 }
 

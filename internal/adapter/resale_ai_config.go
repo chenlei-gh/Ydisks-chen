@@ -20,6 +20,8 @@ const (
 	resaleAIAuditAction = "settings.use"
 	// resaleAIAuditResource 是读取密钥时写入审计的资源名，用于区分「选品解析」与其他 AI 用例。
 	resaleAIAuditResource = "resale_candidate_parse"
+	// resaleAILightModelSettingKey 是轻量层模型名称的系统设置键；选品解析属于只做结构化提取的轻量用例。
+	resaleAILightModelSettingKey = "ai_light_model"
 )
 
 // ResaleAIConfigReader 把系统设置适配为选品解析所需的 AI 连接配置端口。
@@ -42,7 +44,9 @@ func NewResaleAIConfigReader(settings *SettingsRepository) *ResaleAIConfigReader
 //
 // 返回值依次为端点地址、API 密钥、模型名与失败原因；密钥禁止写入日志、错误信息或任何对外输出。
 // userID 必须为正数：密钥读取要按该用户身份留审计，非法身份一律拒绝而不是回退到默认配置。
-// 键不存在时对应值返回空串，由解析器判断「未配置」并给出面向用户的提示。
+// 模型名按轻量层口径返回：已配置 ai_light_model 时返回它，未配置（读空）时回退 ai_model；
+// 两者都为空时返回空串，由解析器判断「未配置」并给出面向用户的提示。
+// 读取轻量层设置本身失败时直接返回错误，不得静默改用重型模型。
 func (r *ResaleAIConfigReader) AIConfig(ctx context.Context, userID int64) (string, string, string, error) {
 	// validateErr 保存装配校验的失败原因。
 	if validateErr := r.validate(); validateErr != nil {
@@ -56,10 +60,21 @@ func (r *ResaleAIConfigReader) AIConfig(ctx context.Context, userID int64) (stri
 	if urlErr != nil {
 		return "", "", "", fmt.Errorf("读取 AI API 地址失败: %w", urlErr)
 	}
-	// model、modelErr 保存模型名称与读取失败原因。
+	// model、modelErr 保存重型层模型名称与读取失败原因。
 	model, modelErr := r.settings.GetSystem(ctx, resaleAIModelSettingKey)
 	if modelErr != nil {
 		return "", "", "", fmt.Errorf("读取 AI 模型名称失败: %w", modelErr)
+	}
+	// lightModel、lightErr 保存轻量层模型名称与读取失败原因；缺键时仓储返回空串而不是错误。
+	lightModel, lightErr := r.settings.GetSystem(ctx, resaleAILightModelSettingKey)
+	if lightErr != nil {
+		return "", "", "", fmt.Errorf("读取 AI 轻量模型名称失败: %w", lightErr)
+	}
+	// effectiveModel 是本次解析实际生效的模型名；轻量层读空即回退重型层，不引入任何默认值。
+	effectiveModel := strings.TrimSpace(model)
+	// trimmedLight 是裁剪首尾空白后的轻量层模型名；非空才覆盖重型层，空串说明未配置轻量层。
+	if trimmedLight := strings.TrimSpace(lightModel); trimmedLight != "" {
+		effectiveModel = trimmedLight
 	}
 	// apiKey、keyErr 保存受控读取到的密钥与失败原因。
 	// 数据库的受控读取只返回审计、白名单与解密错误，这些错误不含密钥值，因此可以原样包装传播。
@@ -67,7 +82,7 @@ func (r *ResaleAIConfigReader) AIConfig(ctx context.Context, userID int64) (stri
 	if keyErr != nil {
 		return "", "", "", fmt.Errorf("读取 AI API 密钥失败: %w", keyErr)
 	}
-	return strings.TrimSpace(baseURL), apiKey, strings.TrimSpace(model), nil
+	return strings.TrimSpace(baseURL), apiKey, effectiveModel, nil
 }
 
 // validate 确认依赖已装配；未装配时所有方法都必须拒绝而不是触碰数据库。

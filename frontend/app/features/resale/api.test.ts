@@ -15,6 +15,7 @@ import {
   addResaleCandidate,
   addResaleInspection,
   addResaleReturn,
+  adoptResaleListedItem,
   createPurchaseFromCandidate,
   createResaleDraft,
   createResalePurchase,
@@ -33,6 +34,7 @@ import {
   listResaleCandidates,
   listResaleDrafts,
   listResaleInspections,
+  listResaleListedItems,
   listResaleMarketCategories,
   listResaleMarketSamples,
   listResalePressures,
@@ -46,6 +48,7 @@ import {
   recommendDraftCategory,
   registerResaleSale,
   repriceResaleDraft,
+  repriceResaleListedItem,
   saveResaleCostSettings,
   screenResaleCandidate,
   screenResaleCandidatesBatch,
@@ -58,6 +61,9 @@ import {
   toDraftCategory,
   toDraftLocation,
   toInspection,
+  toListedItem,
+  toListedItemAdoptionResult,
+  toListedItemRepriceResult,
   toMarketSample,
   toMarketSearchResult,
   toMarketStats,
@@ -83,7 +89,7 @@ import {
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
-import type { ResaleCostSettingsDraft, ResaleDraftDraft, ResaleInspectionDraft, ResalePurchaseDraft, ResaleReturnDraft, ResaleSaleDraft } from './types';
+import type { ResaleCostSettingsDraft, ResaleDraftDraft, ResaleInspectionDraft, ResaleListedItemAdoptionDraft, ResalePurchaseDraft, ResaleReturnDraft, ResaleSaleDraft } from './types';
 
 // purchaseTransport 是转换测试使用的完整采购单传输对象，金额为服务端元字符串；candidate_id 为 0 表示手工建立。
 const purchaseTransport = {
@@ -105,6 +111,32 @@ const draft: ResalePurchaseDraft = {
   sourceItemId: 'src-1', sourceUrl: '', title: 'iPad Pro', category: '平板电脑', conditionNote: '', accessories: '',
   buyPrice: '100.00', buyShipping: '10.00', sellShipping: '', targetProfit: '', expectedPrice: '',
   status: 'pending_inspect', listedCookieId: '', listedItemId: '', boughtAt: 0,
+};
+
+// listedItemTransport 是一行本地在售商品传输对象；金额为服务端元字符串，ai_override 只存在于传输层、UI 模型不携带。
+const listedItemTransport = {
+  id: 41, cookie_id: 'cookie-1', item_id: 'item-9001', item_title: '保温杯', item_description: '304 不锈钢',
+  item_category: '家居日用', item_price: '59.00', item_detail: '详情', item_image: 'https://example.invalid/a.png',
+  is_multi_spec: false, multi_quantity_delivery: false, is_multi_qty_ship: false, ai_override: 'inherit' as const,
+};
+
+// listedItemAdoptionDraft 是已勾选发货确认、底价留空的最小接入草稿；标题与类目留空由服务端用本地商品事实预填。
+const listedItemAdoptionDraft: ResaleListedItemAdoptionDraft = {
+  cookieId: 'cookie-1', itemId: 'item-9001', title: '', category: '', conditionNote: '', accessories: '',
+  buyPrice: '', buyShipping: '', sellShipping: '', targetProfit: '', floorPrice: '', boughtAt: 0,
+  confirmPhysicalShipment: true,
+};
+
+// listedItemAdoptionResponseTransport 是接入成功响应传输对象；知识同步恒不可用，notices 含下架后状态不自动变更的声明。
+const listedItemAdoptionResponseTransport = {
+  purchase: { ...purchaseTransport, status: 'listed' as const, listed_cookie_id: 'cookie-1', listed_item_id: 'item-9001' },
+  knowledge_sync_available: false, sale_registration_available: true, shipment_gate_changed: true,
+  notices: ['商品下架后采购单不会自动变更状态，请在台账手动置为已放弃。', '接入不发起任何平台请求。'],
+};
+
+// listedItemRepriceResponseTransport 是老商品改价成功响应传输对象；主键是采购单而不是草稿。
+const listedItemRepriceResponseTransport = {
+  purchase_id: 3, before_price: '169.00', applied_price: '152.10', floor_price: '110.00', skipped: false, reason: '改价已生效',
 };
 
 describe('转卖台账 API 适配器', /* 台账 API 测试覆盖 DTO 转换、筛选参数与请求映射。 */ () => {
@@ -1060,5 +1092,94 @@ describe('成交登记、退货对账与毛利核算 API 适配器', /* 第四�
     const invalidLimitFailure = new ApiError(400, { code: 'validation_error', message: '条数参数无效' });
     getMock.mockRejectedValue(invalidLimitFailure);
     await expect(listResaleRepriceEvents(0)).rejects.toBe(invalidLimitFailure);
+  });
+
+  test('在售商品行转换为 UI 模型且不携带凭证与 AI 覆盖标记', /* 当前回调验证接入选择只拿到展示与提交所需字段。 */ () => {
+    expect(toListedItem(listedItemTransport)).toEqual({
+      id: 41, cookieId: 'cookie-1', itemId: 'item-9001', title: '保温杯', category: '家居日用',
+      price: '59.00', image: 'https://example.invalid/a.png', isMultiSpec: false, multiQuantityDelivery: false,
+    });
+  });
+
+  test('在售商品读取按账号下推查询参数并在非数组响应时归一为空列表', /* 当前回调验证接口本身不提供状态筛选，页面不得自造筛选参数。 */ async () => {
+    getMock.mockResolvedValue({ data: [listedItemTransport] });
+    expect(await listResaleListedItems('cookie-1')).toEqual([toListedItem(listedItemTransport)]);
+    expect(getMock).toHaveBeenCalledWith('/api/v1/items', expect.objectContaining({ params: { query: { cookie_id: 'cookie-1' } } }));
+    await listResaleListedItems(undefined);
+    // omittedArgs 是省略账号时实际传给契约客户端的参数；cookie_id 键必须存在但值为 undefined，由服务端按全部账号处理。
+    const omittedArgs = getMock.mock.calls[1][1];
+    expect(Object.keys(omittedArgs.params)).toEqual(['query']);
+    expect(omittedArgs.params.query).toEqual({ cookie_id: undefined });
+    getMock.mockResolvedValue({ data: null });
+    expect(await listResaleListedItems('cookie-1')).toEqual([]);
+  });
+
+  test('接入请求逐字提交发货确认标记并在底价留空时省略该键', /* 当前回调验证适配层绝不代为置真确认标记，且留空不得被改写成 0.00。 */ async () => {
+    postMock.mockResolvedValue({ data: listedItemAdoptionResponseTransport });
+    await adoptResaleListedItem(listedItemAdoptionDraft);
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/listed-items/adoptions', expect.objectContaining({ body: expect.objectContaining({ confirm_physical_shipment: true }) }));
+    // adoptionBody 是本次调用实际提交的请求体；底价键必须完全不存在，而不是空串或 0.00。
+    const adoptionBody = postMock.mock.calls[0][1].body;
+    expect(adoptionBody).not.toHaveProperty('floor_price');
+    expect(adoptionBody).toMatchObject({ cookie_id: 'cookie-1', item_id: 'item-9001', title: '', category: '', bought_at: 0 });
+
+    await adoptResaleListedItem({ ...listedItemAdoptionDraft, floorPrice: '15.00', confirmPhysicalShipment: false });
+    // secondBody 是显式给出底价并关闭发货确认标记时实际提交的请求体；底价必须逐字提交，确认标记不得被适配层改回 true。
+    const secondBody = postMock.mock.calls[1][1].body;
+    expect(secondBody).toMatchObject({ floor_price: '15.00', confirm_physical_shipment: false });
+  });
+
+  test('接入响应逐条保留全部 notices 与三个能力标记', /* 当前回调验证适配层不得因为看起来都是成功而过滤或合并声明。 */ () => {
+    // model 是正常响应经适配层转换后的界面模型；notices 与三个能力标记必须逐条保留。
+    const model = toListedItemAdoptionResult(listedItemAdoptionResponseTransport);
+    expect(model.notices).toEqual(['商品下架后采购单不会自动变更状态，请在台账手动置为已放弃。', '接入不发起任何平台请求。']);
+    expect(model).toMatchObject({ knowledgeSyncAvailable: false, saleRegistrationAvailable: true, shipmentGateChanged: true });
+    expect(model.purchase).toEqual(toPurchase(listedItemAdoptionResponseTransport.purchase));
+    // degradedNotices 是 notices 不是数组时的归一结果；此时不得让页面遍历失败。
+    const degradedNotices = toListedItemAdoptionResult({ ...listedItemAdoptionResponseTransport, notices: undefined as unknown as string[] });
+    expect(degradedNotices.notices).toEqual([]);
+  });
+
+  test('老商品改价按采购单主键提交目标价与二次确认标记', /* 当前回调验证确认标记不会被适配层默认为 true，且路径参数不带任何 query。 */ async () => {
+    postMock.mockResolvedValue({ data: listedItemRepriceResponseTransport });
+    expect(await repriceResaleListedItem(3, '152.10', true)).toEqual(toListedItemRepriceResult(listedItemRepriceResponseTransport));
+    expect(postMock).toHaveBeenCalledWith('/api/v1/resale/purchases/{purchase_id}/reprice', expect.objectContaining({
+      params: { path: { purchase_id: 3 } },
+      body: { price: '152.10', confirm: true },
+    }));
+    // repriceArgs 是本次调用实际传给契约客户端的参数，用于证明没有 query 键。
+    const repriceArgs = postMock.mock.calls[0][1];
+    expect(Object.keys(repriceArgs.params)).toEqual(['path']);
+    await repriceResaleListedItem(3, '152.10', false);
+    expect(postMock.mock.calls[1][1].body).toEqual({ price: '152.10', confirm: false });
+  });
+
+  test('老商品改价响应保留服务端金额字符串与零请求标记', /* 当前回调验证金额不换算，且未生效与被拦下两种结论都不会被适配层抹平。 */ () => {
+    expect(toListedItemRepriceResult(listedItemRepriceResponseTransport)).toEqual({
+      purchaseId: 3, beforePrice: '169.00', appliedPrice: '152.10', floorPrice: '110.00', skipped: false, reason: '改价已生效',
+    });
+    expect(toListedItemRepriceResult({ ...listedItemRepriceResponseTransport, applied_price: '0.00', skipped: true, reason: '距上次改价不足 120 秒' })).toMatchObject({
+      appliedPrice: '0.00', skipped: true, reason: '距上次改价不足 120 秒',
+    });
+  });
+
+  test('接入与老商品改价的服务端拒绝原样传播', /* 当前回调验证未确认发货门禁、已接入、频率受限与熔断都不会被适配层吞成成功。 */ async () => {
+    // unconfirmedShipmentFailure 是未勾选发货确认时服务端返回的统一错误实例。
+    const unconfirmedShipmentFailure = new ApiError(409, { code: 'shipment_confirmation_required', message: '必须确认接入后的发货单号门禁' });
+    postMock.mockRejectedValue(unconfirmedShipmentFailure);
+    await expect(adoptResaleListedItem({ ...listedItemAdoptionDraft, confirmPhysicalShipment: false })).rejects.toBe(unconfirmedShipmentFailure);
+    await expect(adoptResaleListedItem(listedItemAdoptionDraft)).rejects.toMatchObject({ status: 409, code: 'shipment_confirmation_required' });
+    // rateLimitedFailure 是改价频率受限时服务端返回的统一错误实例。
+    const rateLimitedFailure = new ApiError(429, { code: 'reprice_rate_limited', message: '改价频率受限' });
+    postMock.mockRejectedValue(rateLimitedFailure);
+    await expect(repriceResaleListedItem(3, '152.10', true)).rejects.toMatchObject({ status: 429, code: 'reprice_rate_limited' });
+    // circuitOpenFailure 是改价被熔断或结果不确定时服务端返回的统一错误实例。
+    const circuitOpenFailure = new ApiError(409, { code: 'reprice_circuit_open', message: '改价被熔断拦下' });
+    postMock.mockRejectedValue(circuitOpenFailure);
+    await expect(repriceResaleListedItem(3, '152.10', true)).rejects.toBe(circuitOpenFailure);
+    // invalidFloorFailure 是人工底价非正时服务端返回的统一错误实例。
+    const invalidFloorFailure = new ApiError(400, { code: 'validation_error', message: '底价必须为正' });
+    postMock.mockRejectedValue(invalidFloorFailure);
+    await expect(adoptResaleListedItem({ ...listedItemAdoptionDraft, floorPrice: '0.00' })).rejects.toBe(invalidFloorFailure);
   });
 });

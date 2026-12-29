@@ -970,7 +970,10 @@ export interface ResaleRepriceEvent {
   id: number;
   /** purchaseId 是关联采购单主键；前置事实未确认时为 0。 */
   purchaseId: number;
-  /** draftId 是关联草稿主键。 */
+  /**
+   * draftId 是关联草稿主键；0 表示本次改价来自老商品（无草稿）路径。
+   * 两种来源共用同一套频率配额与熔断状态（按账号聚合），因此审计列表必须按该值区分来源展示，避免使用者误以为各有独立配额。
+   */
   draftId: number;
   /** cookieId 是执行改价的账号标识；前置事实未确认时为空串。 */
   cookieId: string;
@@ -1006,6 +1009,312 @@ export const RESALE_REPRICE_STATUS_LABELS: Readonly<Record<ResaleRepriceStatus, 
 
 /** RESALE_REPRICE_EVENTS_DEFAULT_LIMIT 是读取改价审计列表的默认条数；服务端会把更大的值压到 1000。 */
 export const RESALE_REPRICE_EVENTS_DEFAULT_LIMIT = 50;
+
+/**
+ * ResaleListedItem 是老商品接入可选的一行本地在售商品。
+ * 该模型只承载展示与提交所需字段：商品标识、归属账号、标题、类目、平台售价与多规格提示标记。
+ * 不含任何凭证、Cookie 或平台原始错误文本；接口本身只读本地 item_info 事实，零平台请求。
+ */
+export interface ResaleListedItem {
+  /** id 是本地商品记录主键，仅用于列表渲染的稳定键，不参与接入请求。 */
+  id: number;
+  /** cookieId 是商品归属的账号标识；接入请求按它定位本地在售商品，必须属于当前登录用户。 */
+  cookieId: string;
+  /** itemId 是平台商品标识；本地不存在或已软删时服务端返回 409。 */
+  itemId: string;
+  /** title 是本地同步下来的商品标题；接入请求留空时服务端用它预填采购单标题。 */
+  title: string;
+  /** category 是本地同步下来的类目文本；接入请求留空时服务端用它预填采购单类目。 */
+  category: string;
+  /** price 是本地同步下来的平台售价，单位为元字符串；只供使用者核对，不参与任何定价计算。 */
+  price: string;
+  /** image 是商品主图地址；为空串时页面不渲染图片而不是渲染破图。 */
+  image: string;
+  /** isMultiSpec 表示该商品是否为多规格；多规格一律由服务端 409 拒绝，页面只做提示性禁用而不隐藏条目。 */
+  isMultiSpec: boolean;
+  /** multiQuantityDelivery 表示该商品是否走多数量发货；与多规格同属服务端判定事实，页面不据此猜测可否接入。 */
+  multiQuantityDelivery: boolean;
+}
+
+/**
+ * ResaleListedItemAdoptionDraft 是老商品接入表单提交的草稿。
+ * 确认标记必须由使用者显式勾选，页面绝不默认勾选：缺失或为假时服务端一律 409 且不写入任何数据。
+ */
+export interface ResaleListedItemAdoptionDraft {
+  /** cookieId 是商品归属的账号标识，必填。 */
+  cookieId: string;
+  /** itemId 是平台商品标识，必填。 */
+  itemId: string;
+  /** title 是采购单标题；留空时服务端用本地商品标题预填。 */
+  title: string;
+  /** category 是类目文本；留空时服务端用本地商品类目预填。 */
+  category: string;
+  /** conditionNote 是成色备注；老商品通常未知，留空即可。 */
+  conditionNote: string;
+  /** accessories 是配件清单；老商品通常未知，留空即可。 */
+  accessories: string;
+  /** buyPrice 是买入价，单位为元字符串；空串按 0 处理。 */
+  buyPrice: string;
+  /** buyShipping 是买入运费，单位为元字符串；空串按 0 处理。 */
+  buyShipping: string;
+  /** sellShipping 是卖出运费，单位为元字符串；空串或 0.00 表示沿用成本参数默认值。 */
+  sellShipping: string;
+  /** targetProfit 是目标毛利，单位为元字符串；空串或 0.00 表示沿用成本参数默认值。 */
+  targetProfit: string;
+  /**
+   * floorPrice 是人工显式指定的冻结底价，单位为元字符串。
+   * 留空表示按成本公式推导；一旦填写则必须为正，零或负一律由服务端返回 400，页面必须在提交前拦下非正值。
+   */
+  floorPrice: string;
+  /** boughtAt 是买入时间（Unix 秒）；老商品买入时间通常未知，0 表示未知。 */
+  boughtAt: number;
+  /**
+   * confirmPhysicalShipment 表示使用者已确认「接入后该商品的所有订单都需要登记快递单号才能自动确认发货」。
+   * 该字段是接入的硬门禁：必须由使用者显式勾选，页面不得默认勾选、不得折叠、不得跳过。
+   */
+  confirmPhysicalShipment: boolean;
+}
+
+/**
+ * ResaleListedItemAdoptionResult 是一次老商品接入的直接结论。
+ * 三个能力标记与 notices 必须原样展示：不得因为「看起来都是成功」而隐藏知识同步不可用与下架后状态不自动变更这两个事实。
+ */
+export interface ResaleListedItemAdoptionResult {
+  /** purchase 是本次接入新建的采购单，状态为已上架，底价由服务端冻结。 */
+  purchase: ResalePurchase;
+  /** knowledgeSyncAvailable 表示知识同步是否可用；老商品没有上架草稿，服务端恒为 false，页面必须明确说明不可用而不是假装支持。 */
+  knowledgeSyncAvailable: boolean;
+  /** saleRegistrationAvailable 表示销售登记是否可用；只要求采购单处于已上架状态，因此服务端给出 true。 */
+  saleRegistrationAvailable: boolean;
+  /** shipmentGateChanged 表示发货单号门禁行为是否已因本次接入而变更；接入后该商品所有订单都需登记快递单号才能自动确认发货。 */
+  shipmentGateChanged: boolean;
+  /** notices 是必须展示给使用者的全部中文声明，含「商品下架后采购单不会自动变更状态，请在台账手动置为已放弃」；页面必须逐条完整展示。 */
+  notices: string[];
+}
+
+/**
+ * ResaleListedItemRepriceResult 是一次老商品受控改价的直接结论；金额单位都是元字符串，页面不重算。
+ * 与草稿改价结论的差别只有主键语义：老商品没有上架草稿，因此这里给的是采购单主键而不是草稿主键。
+ */
+export interface ResaleListedItemRepriceResult {
+  /** purchaseId 是被改价的采购单主键。 */
+  purchaseId: number;
+  /** beforePrice 是改价前平台实际售价，单位为元；"0.00" 表示未取得可信平台快照，不等于零元。 */
+  beforePrice: string;
+  /** appliedPrice 是改价后平台实际生效售价，单位为元；"0.00" 表示价格未生效，不得渲染成零元。 */
+  appliedPrice: string;
+  /** floorPrice 是当时生效的冻结底价，单位为元；底价未确认时为 "0.00"。 */
+  floorPrice: string;
+  /** skipped 表示本次是否被本地闸门拦下；为 true 时平台零请求，两个价格都不是新平台事实。 */
+  skipped: boolean;
+  /** reason 是可直接展示的中文原因摘要；不含任何凭证与平台原始错误文本。 */
+  reason: string;
+}
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_CONFIRM 是接入前不可跳过的确认文案。
+ * 该文案必须常驻展示、不得折叠、不得默认勾选：接入会改变该商品全部订单的发货门禁行为，
+ * 使用者必须在勾选前完整读到后果，否则等于让服务端 409 充当唯一的提醒。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_CONFIRM = '我已确认：接入后该商品的所有订单都需要登记快递单号才能自动确认发货。';
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_HINT 说明为什么必须勾选确认。
+ * 缺失或为假的确认一律被服务端以 409 拒绝且不写入任何数据，因此页面必须解释清楚而不是只给一个复选框。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_HINT = '接入会让该商品的全部订单被发货单号门禁判定为实物订单；未勾选上述确认时服务端一律拒绝，不写入任何数据。';
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_FLOOR_HINT 说明底价留空的语义。
+ * 人工指定的底价必须为正：零或负一律被服务端以 400 拒绝，因此页面必须同时说明「留空自动推导」与「填写必须为正」。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_FLOOR_HINT = '底价留空则按成本公式自动推导；人工填写时必须为正，零或负会被服务端拒绝。';
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_KNOWLEDGE_UNAVAILABLE 说明知识同步对老商品不可用。
+ * 服务端该标记恒为 false，页面必须明说不可用，不得提供任何知识同步入口，也不得让使用者以为稍后可用。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_KNOWLEDGE_UNAVAILABLE = '知识同步不可用：老商品没有上架草稿，本工作台不支持为它同步知识库内容。';
+
+/** RESALE_LISTED_ITEM_ADOPTION_SALE_REGISTRATION 说明销售登记可用；该能力只要求采购单处于已上架状态。 */
+export const RESALE_LISTED_ITEM_ADOPTION_SALE_REGISTRATION = '销售登记可用：接入后可在成交登记页为该商品登记成交。';
+
+/** RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_GATE_CHANGED 说明发货门禁行为已变更；该事实必须在接入成功后显式复述一次。 */
+export const RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_GATE_CHANGED = '发货单号门禁已变更：该商品的所有订单现在都需要登记快递单号才能自动确认发货。';
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_CONFLICT 是接入被拒时的固定中文文案。
+ * 已接入过、多规格、疑似虚拟类目、商品不存在或已软删一律落到 409，服务端只给固定文案、不透出仓储与 SQL 细节，
+ * 因此页面一律展示本条固定文案，绝不把上游原始报错直接弹给使用者。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_CONFLICT = '接入被拒绝：该商品已接入过、是多规格、疑似虚拟类目，或本地已不存在。商品状态未发生任何变化。';
+
+/**
+ * RESALE_LISTED_ITEM_REPRICE_CONFIRM 是老商品改价前的二次确认文案。
+ * 改价会真实改变线上在售价格且无法由系统回滚，因此必须由使用者在确认框里显式确认，不得隐式触发。
+ */
+export const RESALE_LISTED_ITEM_REPRICE_CONFIRM = '确定把这件已接入的老商品改价到目标价吗？本次会向平台发起恰好一次真实改价请求；结果不确定时不会自动重放，必须人工核对。';
+
+/**
+ * RESALE_LISTED_ITEM_REPRICE_RATE_LIMITED 是频率受限（429）的固定中文提示。
+ * 与熔断（409）必须可区分：频率受限表示配额暂时用尽、稍后可能恢复，熔断表示已被闸门拦下或结果不确定、必须人工核对。
+ */
+export const RESALE_LISTED_ITEM_REPRICE_RATE_LIMITED = '改价频率受限：本次尝试没有生效，老商品改价与草稿改价共用同一套频率配额，请等待配额恢复后再试。';
+
+/**
+ * RESALE_LISTED_ITEM_REPRICE_CIRCUIT_OPEN 是熔断（409）的固定中文提示。
+ * 熔断不可自动恢复，页面必须明确禁止重放并引导人工核对，而不是让使用者反复点击。
+ */
+export const RESALE_LISTED_ITEM_REPRICE_CIRCUIT_OPEN = '改价被熔断拦下或结果不确定：禁止自动重放，请先查看改价审计并人工核对平台当前售价。';
+
+/**
+ * RESALE_LISTED_ITEM_REPRICE_SKIPPED 是本次被本地闸门拦下时的固定中文提示。
+ * 闸门拦下意味着平台零请求，因此页面必须明确说出「平台零请求」，避免使用者误以为价格已经变动。
+ */
+export const RESALE_LISTED_ITEM_REPRICE_SKIPPED = '本次改价被本地闸门拦下，平台零请求，价格未变动。';
+
+/**
+ * RESALE_LISTED_ITEM_REPRICE_NOT_APPLIED 是生效价为 "0.00" 时的固定中文提示。
+ * "0.00" 表示价格未生效，绝不等于零元：渲染成零元会让使用者误以为商品已免费或已被改成零元。
+ */
+export const RESALE_LISTED_ITEM_REPRICE_NOT_APPLIED = '价格未生效：平台没有确认新的生效价，请人工核对平台当前售价。';
+
+/**
+ * RESALE_REPRICE_SHARED_QUOTA_NOTE 说明两种改价来源共用配额。
+ * 老商品改价与草稿改价共用同一套频率配额与熔断状态（按账号聚合），页面必须写明这一点，
+ * 否则使用者会误以为两处各有独立配额而反复尝试，反而更快耗尽同一份配额。
+ */
+export const RESALE_REPRICE_SHARED_QUOTA_NOTE = '老商品改价与草稿改价共用同一套频率配额与熔断状态（按账号聚合），任意一侧的尝试都会消耗同一份配额。';
+
+/** RESALE_REPRICE_SOURCE_LISTED_ITEM 是审计行来自老商品（无草稿）路径时的来源标签；draft_id 为 0 即代表该来源。 */
+export const RESALE_REPRICE_SOURCE_LISTED_ITEM = '老商品改价（无草稿）';
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_ENTRY 是台账页打开老商品接入面板的入口按钮文案。
+ * 刻意不与「新建采购单」「编辑」「删除」同名：既有测试按可访问名称索引按钮，新增入口必须用全新名称。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_ENTRY = '接入老商品';
+
+/**
+ * RESALE_LISTED_ITEM_REPRICE_ENTRY 是已上架采购单卡片上打开老商品改价面板的入口按钮文案。
+ * 与草稿页的「改价」刻意不同名：两处改价走不同端点，名称相同会让使用者与测试无法区分。
+ */
+export const RESALE_LISTED_ITEM_REPRICE_ENTRY = '老商品改价';
+
+/** RESALE_LISTED_ITEM_PANEL_CLOSE 是关闭两个老商品面板的按钮文案；面板内未提交的输入随卸载一起作废。 */
+export const RESALE_LISTED_ITEM_PANEL_CLOSE = '关闭老商品面板';
+
+/** RESALE_LISTED_ITEM_ADOPTION_PANEL_TITLE 是接入面板标题，同时用作面板容器的可访问名称。 */
+export const RESALE_LISTED_ITEM_ADOPTION_PANEL_TITLE = '接入老商品到转卖工作台';
+
+/** RESALE_LISTED_ITEM_ADOPTION_SELECT_LABEL 是商品选择下拉的标签文本。 */
+export const RESALE_LISTED_ITEM_ADOPTION_SELECT_LABEL = '选择一件已在售的商品';
+
+/** RESALE_LISTED_ITEM_ADOPTION_SELECT_PLACEHOLDER 是商品选择下拉的占位选项；提交时未选择会被本地拦下。 */
+export const RESALE_LISTED_ITEM_ADOPTION_SELECT_PLACEHOLDER = '请选择已在售商品';
+
+/** RESALE_LISTED_ITEM_ADOPTION_SELECT_REQUIRED 是未选择商品时的本地校验提示；此时不得发起任何请求。 */
+export const RESALE_LISTED_ITEM_ADOPTION_SELECT_REQUIRED = '请先选择一件已在售的商品。';
+
+/** RESALE_LISTED_ITEM_ADOPTION_LOADING 是在售商品读取进行中的提示；该读取零平台请求。 */
+export const RESALE_LISTED_ITEM_ADOPTION_LOADING = '正在读取本地在售商品…';
+
+/** RESALE_LISTED_ITEM_ADOPTION_EMPTY 是本地没有任何在售商品时的空态文案。 */
+export const RESALE_LISTED_ITEM_ADOPTION_EMPTY = '没有可选的已在售商品，先同步商品列表再接入。';
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_MULTI_SPEC_HINT 说明多规格条目为什么在下拉里被禁用。
+ * 多规格一律由服务端 409 拒绝，页面只做提示性禁用而不得隐藏条目，否则使用者无从判断商品为何不可选。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_MULTI_SPEC_HINT = '多规格商品无法接入：服务端一律拒绝，条目保留但不可选。';
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_MULTI_SPEC_OPTION_SUFFIX 是下拉里多规格条目的行内后缀。
+ * 行内后缀必须短到不淹没商品标题：完整原因由下方独立段落承担，行内只标出「不可接入」以免使用者误选。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_MULTI_SPEC_OPTION_SUFFIX = '（多规格，不可接入）';
+
+/** RESALE_LISTED_ITEM_ADOPTION_FLOOR_LABEL 是冻结底价输入框的标签文本。 */
+export const RESALE_LISTED_ITEM_ADOPTION_FLOOR_LABEL = '冻结底价（元，留空自动推导）';
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_FLOOR_INVALID 是人工底价非正或格式非法时的本地校验提示。
+ * 服务端对零与负一律返回 400，因此页面必须在提交前拦下，避免发出必然被拒的请求。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_FLOOR_INVALID = '底价必须为正且最多两位小数；留空则按成本公式自动推导。';
+
+/** RESALE_LISTED_ITEM_ADOPTION_SUBMIT 是接入提交按钮文案；提交前必须已勾选发货确认。 */
+export const RESALE_LISTED_ITEM_ADOPTION_SUBMIT = '确认接入';
+
+/** RESALE_LISTED_ITEM_ADOPTION_SUBMITTING 是接入请求进行中的按钮文案。 */
+export const RESALE_LISTED_ITEM_ADOPTION_SUBMITTING = '正在接入…';
+
+/** RESALE_LISTED_ITEM_ADOPTION_DONE 是接入成功后结论区的标题；能力标记与 notices 必须紧随其后逐条展示。 */
+export const RESALE_LISTED_ITEM_ADOPTION_DONE = '接入已完成，采购单已建立：';
+
+/** RESALE_LISTED_ITEM_ADOPTION_SALE_REGISTRATION_UNAVAILABLE 是销售登记不可用时的说明；该分支由响应标记驱动，页面不得预设它恒为真。 */
+export const RESALE_LISTED_ITEM_ADOPTION_SALE_REGISTRATION_UNAVAILABLE = '销售登记不可用：该采购单未处于已上架状态，暂不能登记成交。';
+
+/** RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_GATE_UNCHANGED 是发货门禁未变更时的说明；该分支由响应标记驱动，页面不得预设它恒为真。 */
+export const RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_GATE_UNCHANGED = '发货单号门禁未变更：该商品订单的自动确认发货行为与接入前一致。';
+
+/** RESALE_LISTED_ITEM_REPRICE_PANEL_TITLE 是老商品改价面板标题，同时用作面板容器的可访问名称。 */
+export const RESALE_LISTED_ITEM_REPRICE_PANEL_TITLE = '老商品受控改价';
+
+/** RESALE_LISTED_ITEM_REPRICE_CHECKING 是草稿占用核对进行中的提示；该读取零平台请求，只读本地草稿表。 */
+export const RESALE_LISTED_ITEM_REPRICE_CHECKING = '正在核对该采购单是否已有上架草稿…';
+
+/**
+ * RESALE_LISTED_ITEM_REPRICE_HAS_DRAFT 是该采购单已有上架草稿时的阻断文案。
+ * 已有草稿的改价必须走草稿页；本页刻意不提供任何绕过入口，避免对同一商品走两条语义不同的改价路径。
+ */
+export const RESALE_LISTED_ITEM_REPRICE_HAS_DRAFT = '该采购单已有上架草稿，请到「上架草稿」页改价；老商品改价只用于没有草稿的已接入商品。';
+
+/** RESALE_LISTED_ITEM_REPRICE_PRICE_LABEL 是目标价输入框的标签文本；与草稿页的「目标价（元）」刻意不同名。 */
+export const RESALE_LISTED_ITEM_REPRICE_PRICE_LABEL = '老商品目标价（元）';
+
+/** RESALE_LISTED_ITEM_REPRICE_PRICE_INVALID 是目标价为空、非正或格式非法时的本地校验提示；此时不得发起任何平台请求。 */
+export const RESALE_LISTED_ITEM_REPRICE_PRICE_INVALID = '目标价必须大于零且最多两位小数。';
+
+/** RESALE_LISTED_ITEM_REPRICE_SUBMIT 是打开改价二次确认框的按钮文案；它本身不发起任何请求。 */
+export const RESALE_LISTED_ITEM_REPRICE_SUBMIT = '提交老商品改价';
+
+/** RESALE_LISTED_ITEM_REPRICE_SUBMITTING 是改价请求进行中的按钮文案。 */
+export const RESALE_LISTED_ITEM_REPRICE_SUBMITTING = '正在改价…';
+
+/** RESALE_LISTED_ITEM_REPRICE_CONFIRM_TITLE 是改价二次确认框的标题。 */
+export const RESALE_LISTED_ITEM_REPRICE_CONFIRM_TITLE = '确认老商品改价';
+
+/** RESALE_LISTED_ITEM_REPRICE_CONFIRM_LABEL 是改价二次确认框的确认按钮文案；与页面上的提交按钮刻意不同名。 */
+export const RESALE_LISTED_ITEM_REPRICE_CONFIRM_LABEL = '确认并发起一次改价';
+
+/** RESALE_LISTED_ITEM_REPRICE_CONFIRM_CANCEL 是改价二次确认框的取消按钮文案；取消后平台零请求。 */
+export const RESALE_LISTED_ITEM_REPRICE_CONFIRM_CANCEL = '放弃本次改价';
+
+/** RESALE_LISTED_ITEM_REPRICE_APPLIED 是改价已生效时的结论标题。 */
+export const RESALE_LISTED_ITEM_REPRICE_APPLIED = '改价已生效：';
+
+/** RESALE_LISTED_ITEM_REPRICE_BEFORE 是改价前平台实际售价的标签；金额为 "0.00" 时该行不渲染，避免被读成零元。 */
+export const RESALE_LISTED_ITEM_REPRICE_BEFORE = '改前平台售价';
+
+/** RESALE_LISTED_ITEM_REPRICE_APPLIED_PRICE 是改价后平台实际生效售价的标签；金额为 "0.00" 时改渲染价格未生效说明。 */
+export const RESALE_LISTED_ITEM_REPRICE_APPLIED_PRICE = '生效平台售价';
+
+/** RESALE_LISTED_ITEM_REPRICE_FLOOR 是当时生效的冻结底价的标签；金额为 "0.00" 时该行不渲染，避免被读成零元。 */
+export const RESALE_LISTED_ITEM_REPRICE_FLOOR = '冻结底价';
+
+/**
+ * RESALE_LISTED_ITEM_ADOPTION_KNOWLEDGE_AVAILABLE 是响应标记知识同步可用时的说明。
+ * 老商品路径该标记恒为 false，本分支只为原样展示响应标记而存在；文案必须写明本页不提供任何知识同步入口，
+ * 否则使用者会以为在这里可以同步知识库内容，等于用一句「可用」假装支持了服务端没有实现的能力。
+ */
+export const RESALE_LISTED_ITEM_ADOPTION_KNOWLEDGE_AVAILABLE = '服务端标记知识同步可用；本页不提供任何知识同步入口。';
+
+/**
+ * RESALE_LISTED_ITEM_REPRICE_TARGET_PREFIX 是改价面板标识目标采购单的前缀。
+ * 面板只渲染主键而不渲染商品标题：同一张采购单的标题已在台账卡片上出现过，重复渲染会让按标题定位的断言命中两个节点。
+ */
+export const RESALE_LISTED_ITEM_REPRICE_TARGET_PREFIX = '采购单 #';
 
 /** emptyResaleSaleDraft 返回一份空白销售单登记草稿；订单标识必填，成交时间 0 表示交给服务端按当前时间写入。 */
 export const emptyResaleSaleDraft = (): ResaleSaleDraft => ({

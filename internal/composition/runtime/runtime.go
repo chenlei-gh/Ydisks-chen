@@ -169,6 +169,12 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 	if transportErr != nil {
 		return Runtime{}, fmt.Errorf("构造 transport 应用服务失败: %w", transportErr)
 	}
+	// readinessDependencies、readinessErr 分别是开卖就绪自检适配器工厂及其构造错误。
+	// 它复用上面已构造的设置与通知渠道应用服务：AI 连通性深度检测不新建任何 AI 客户端，通知渠道只读非敏感摘要。
+	readinessDependencies, readinessErr := adapter.NewReadinessDependencies(infrastructure.Store, transportApplications.Settings, transportApplications.NotificationChannels)
+	if readinessErr != nil {
+		return Runtime{}, fmt.Errorf("构造开卖就绪基础设施依赖失败: %w", readinessErr)
+	}
 	// updateRunningCookie 将平台返回的新 Cookie 同步到运行时；值不记录到日志。
 	updateRunningCookie := func(ctx context.Context, accountID, value string) {
 		if services == nil {
@@ -191,6 +197,7 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 		Notifier: runtimeBundle.Notifier, Chat: runtimeBundle.Chat, ChatApplication: runtimeBundle.ChatApplication, Logger: infrastructure.Logger,
 		MTopClient: platformDependencies.MTOPClient, LongLoginClient: platformDependencies.LongLoginClient, QRLogin: platformDependencies.QRLoginService(),
 		UpdateRunningCookie: updateRunningCookie, SessionRecovery: sessionRecovery, LifecycleContext: lifecycleCoordinator.Context,
+		ReadinessDependencies: readinessDependencies,
 	})
 	if buildErr != nil {
 		return Runtime{}, fmt.Errorf("构造应用服务集合失败: %w", buildErr)

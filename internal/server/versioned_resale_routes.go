@@ -75,5 +75,13 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Post("/api/v1/resale/drafts/{draft_id}/reprice", s.repriceResaleDraft)
 		// 改价审计：追加式事实记录，因此只有列表入口，没有更新与删除。
 		r.Get("/api/v1/resale/reprice-events", s.listResaleRepriceEvents)
+
+		// 老商品接入：把一件已在售的存量商品纳管进转卖工作台，全程零平台请求。
+		// 接入会立刻改变发货门禁对该商品全部订单的判定，因此必须由使用者显式确认发货行为变更。
+		r.Post("/api/v1/resale/listed-items/adoptions", s.adoptResaleListedItem)
+		// 老商品改价：单件改价必须由使用者显式触发并二次确认；一次调用在平台层最多对应
+		// 「读快照 → 写编辑 → 回读确认」三次请求，与草稿改价共用同一套频率配额与熔断状态。
+		// 本路由组刻意不提供批量或按列表改价的入口。
+		r.Post("/api/v1/resale/purchases/{purchase_id}/reprice", s.repriceResaleListedItem)
 	})
 }

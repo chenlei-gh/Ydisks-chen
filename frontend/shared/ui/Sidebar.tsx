@@ -50,6 +50,8 @@ const Sidebar: React.FC<SidebarProps> = ({
     { id: 'rules', icon: Zap, label: '自动化规则' },
     { id: 'notifications', icon: Bell, label: '通知设置' },
     ...(isAdmin ? [{ id: 'settings', icon: Settings, label: '系统与AI' }, { id: 'logs', icon: ScrollText, label: '运行日志' }] : []),
+    // 开卖就绪入口只在管理员会话下出现：自检会暴露账号与配置事实，服务端三个 readiness 端点同样只挂管理员组。
+    ...(isAdmin ? [{ id: 'readiness', icon: ClipboardCheck, label: '开卖就绪' }] : []),
   ];
   // displayVersion 显示版本号。
   const displayVersion = /^\d+\.\d+\.\d+$/.test(buildInfo.version)

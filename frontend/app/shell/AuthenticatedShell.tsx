@@ -108,6 +108,8 @@ const Notifications = lazy(/* Notifications 页面按路由激活时加载。 */
 const Chat = lazy(/* Chat 页面按路由激活时加载。 */ () => import('../features/chat/pages/Chat'));
 // RuntimeLogs 是按需加载的运行日志页面，仅在管理员访问时加载，避免普通用户下载诊断代码。
 const RuntimeLogs = lazy(/* RuntimeLogs 页面按路由激活时加载。 */ () => import('../features/logs/pages/RuntimeLogs'));
+// ReadinessPanel 是按需加载的开卖就绪自检页面，仅在管理员访问时加载，避免普通用户下载自检与草拟代码。
+const ReadinessPanel = lazy(/* ReadinessPanel 页面按路由激活时加载。 */ () => import('../features/readiness/pages/ReadinessPanel'));
 
 // PageLoading 展示路由页面代码加载期间的统一占位状态。
 const PageLoading: React.FC = () => (
@@ -187,6 +189,8 @@ export const AppContent: React.FC<AppContentProps> = ({
       case 'notifications': return <Notifications isAdmin={isAdmin} />;
       case 'logs': return isAdmin ? <RuntimeLogs /> : <Dashboard />;
       case 'settings': return isAdmin ? <Settings /> : <Dashboard />;
+      // 开卖就绪页面组件零 props 且自身不做权限判断，管理员身份只由本分支与路由层导航守卫共同把关。
+      case 'readiness': return isAdmin ? <ReadinessPanel /> : <Dashboard />;
       default: return <Dashboard />;
     }
   };

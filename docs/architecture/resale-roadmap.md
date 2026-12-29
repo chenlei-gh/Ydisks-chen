@@ -2625,7 +2625,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
      - 提供 AI 按主营品类一键草拟店铺规则、高频关键词兜底与默认回复（使用者审阅勾选写入，不自动覆盖已有规则）。
 - **护栏与验收要点**：零新增平台请求；禁止将任何 API Key/凭证写入自检响应或草拟日志；完整覆盖三层路由回退、预算熔断、老商品底价查询与自检的后端与前端行为测试。
 
-> **⚠️ 本节已被 §9.3.2.1 设计定稿收敛（2026-12-28）**：本节第 2 条的「异常分诊自动接入轻量模型路由」与「纳入 `ai_usage_records` 与 `ai_budget_counters`」两处与代码事实冲突（分诊不调用任何模型；账号级两表带 `cookie_id` FK，转卖用户级写入会 FK 失败）；第 1 条「统一享受第十批的议价底价护栏、毛利核算」未说明知识同步仍不适用。实现与评审**以 §9.3.2.1 为准**，偏离理由见 §9.7 偏离 14–18。本节保留为原始范围描述，不删除。
+> **⚠️ 本节已被 §9.3.2.1 设计定稿收敛（2026-12-28）**：本节第 2 条的「异常分诊自动接入轻量模型路由」与「纳入 `ai_usage_records` 与 `ai_budget_counters`」两处与代码事实冲突（分诊不调用任何模型；账号级两表带 `cookie_id` FK，转卖用户级写入会 FK 失败）；第 1 条「统一享受第十批的议价底价护栏、毛利核算」未说明知识同步仍不适用。实现与评审**以 §9.3.2.1 为准**，偏离理由见 §9.7 偏离 14–21。本节保留为原始范围描述，不删除。
 
 ##### 9.3.2.1 第十一批设计定稿（2026-12-28 读代码核实后定稿，编码前不可变更的接口与护栏）
 
@@ -2666,7 +2666,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 视觉已走独立模型配置，视觉模型为空 → 降级文本模型 + 明确文案 | `internal/engine/ai_image.go:49-86` | 三层路由只补轻量层，视觉层沿用既有配置 |
 | `SettingsPort.TestAIConnection(ctx, userID, baseURL, apiKey, model)` 的 **model 是显式入参** | `internal/server/application_ports.go:417` | 自检可直接传轻量模型名或视觉模型名做 ping，**无需新客户端** |
 | `POST /api/v1/settings/ai-test` 挂在**管理员组** | `internal/server/settings_handlers.go:96`、`versioned_settings_card_notification_routes.go:23`、`api/openapi.yaml:9737` | 复用该端点即继承管理员权限，见 §9.9 裁决 6 |
-| `application_ports.go` 现 **796 行**（上限 800，余 4）；`validate()` 在 605-640 行（36 行），40 个 accessor 在 645-788 行（144 行） | `internal/server/application_ports.go` | 新增任何 Port 都必然突破门禁，必须先做小提取，见 §9.9 裁决 7 |
+| `application_ports.go` 现 **796 行**（上限 800，余 4）；`validate()` 在 605-640 行（36 行），accessor 方法块在 642-796 行 | `internal/server/application_ports.go` | 新增任何 Port 都必然突破门禁，必须先做小提取，见 §9.9 裁决 7。**⚠️ 实现期数字更正（已验证）**：本行原写「40 个 accessor 在 645-788 行（144 行）」，实际为 **30 个** `*Server` 方法 + 1 个 `emptyApplicationPorts` 变量、范围 **642-796 行**（含尾随空行共 155 行）；提取后 `application_ports.go` 640 行，本批新增 `Readiness` Port 后 **647 行**（余 153） |
 | `application_ports_resale.go` 163 行，有余量 | `internal/server/application_ports_resale.go` | 可承载新用例签名 |
 | 三方言迁移**均 75 个文件**，尾部为 `00072` / `00073` / `00074` / `00075` | `internal/db/migrations/*` | 本批从 `00076` 起分配 |
 | `internal/adapter/` **不在** `upperRoots` | `tools/architecturecheck/phase_policy.go:442` | adapter 不受 `database/sql` / `.DB` / `.Begin` 门禁约束 |
@@ -2715,6 +2715,10 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
    - 平台层直接复用 `item_edit.go`（无 draft 归属校验，授权全在应用层），四道平台本地闸门（虚拟类目 / 多规格 / 非在售 / 只降不涨）沿用，**不新增判据**。
    - 审计写入复用 `resale_reprice_events`，但必须能区分来源（草稿改价 vs 老商品改价），避免两种来源的频率统计混在一起。
    - **老商品没有草稿，因此 `knowledge_sync`（要求 published 草稿）与 `RegisterSale`（要求采购单 `listed`）仍不适用**：销售登记可用（采购单 `listed` 满足），知识同步**不可用**，必须在 UI 上明确说明而不是假装支持。
+   - **✅ 实现结果（已验证）**：`internal/application/resale/reprice_listed.go`（326 行 / 23244 字节）新增导出哨兵 `ErrListedPurchaseNotListed` / `ErrListedItemIDMissing` / `ErrListedRepriceInvalidFloor`（`:14-24`，刻意导出以便传输层 `errors.Is`），闸门在 `checkListedGates`（`:92-`，底价闸门在频率闸门之前、频率在熔断之前），平台阶段只调一次改价端口**绝不重试**（`:57-58` 注释），审计事件以草稿主键 `0` 标识老商品来源、与草稿改价**共用同一套频率配额与熔断状态**（`:52-55`）。
+     - 平台结果核对在 `finishListedPlatformResult`（`:250-302`）：写前售价 > 0 → 目标价低于写前价 → 生效价等于目标价，三项全成立才记 `RepriceStatusApplied`；任一不成立一律记 `RepriceStatusUncertain` 并返回 `ErrRepriceUncertain`（永久禁止自动重放）。
+     - **🔴 已知限制（已验证，见 §9.7 偏离 20）**：平台层回读失败时仍按目标值回报成功（`internal/xianyu/mtop/item_edit.go:687-690`），因此上述三项核对在此情形下全部通过并记 `applied`，**应用层无法感知回读失败**。
+   - **✅ HTTP 层交付（已验证）**：`internal/server/resale_adopt_handlers.go`（255 行 / 15081 字节）+ `resale_adopt_dto.go`（151 行 / 9937 字节）+ `resale_adopt_handlers_test.go`（49231 字节、20 个顶层用例，含 `TestResaleListedItemHandlersContract`）；路由挂载在 `internal/server/versioned_resale_routes.go:81`、`:85`，**刻意不提供批量或按列表改价入口**。
 
 9. **不变量（必须保持）**：`ExistsByListedItem` SQL 与语义、`physical_shipment_gate.go` 全部行为、`FloorByListedItem` 状态集合、`Service.normalize` 重算逻辑、`RepriceDraft` 全部行为、平台层 `item_edit.go` 四道闸门与载荷构造。
 
@@ -2723,18 +2727,31 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 1. **配置：新增 `ai_light_model` 系统设置键，零迁移、零 OpenAPI 变更**。
    - 前端 `models.ts:44-46` 有索引签名 `[key: string]: string|number|boolean|undefined`，`constants.ts:13-32` 的 `SETTINGS_SAVE_OMIT_KEYS` **不含**它 → 前端保存链路无需改动。
    - **模型名不是敏感键**（敏感白名单恰好 4 个，见 A 节）→ 轻量模型共用同一把 `ai_api_key`，**不新增敏感键、不新增审计资源**。
+   - **⚠️ 实现期校正（2026-12-29，已验证）：「前端无需改动」只覆盖保存链路，不覆盖输入链路**。原判断遗漏了一个致命缺口：保存链路能写入该键，但前端**没有任何输入框**，因此该键永远读空 → 轻量层回退重型层 → 三层路由是**死代码**。已在本批补上输入框（`frontend/app/features/settings/pages/Settings.tsx:311-321`，位于「买家图片理解模型」视觉区块 `:323-333` **之前**），字段声明在 `frontend/app/features/settings/models.ts:6-7`。
+     - **补法要点**：输入框与主模型、视觉模型共用同一 `settings` 草稿（`value={settings.ai_light_model || ''}` + `setSettings({ ...settings, ai_light_model: event.target.value })`），**不新增 state、不新增请求**；提示文案必须写明「留空则回退上方模型」与「已填写但调用失败时直接报错，不静默改用上方模型」两条口径。
+     - **保存链路无需改动的三条依据（已验证）**：① `frontend/app/features/settings/state.ts:6-13` 的 `buildPersistableSettings` 只过滤 `SETTINGS_SAVE_OMIT_KEYS`（`constants.ts:13-32`，**不含** `ai_light_model`）与 `undefined`/`null`；② 后端 `internal/application/settings/service.go:516-532` 的 `validateValues` 只拦敏感键（`IsSensitiveSettingKey`）与键名长度，不做白名单；③ 读取侧 `SystemSettingsResponse` 在生成 schema 中是索引签名 `[key: string]: string | number | boolean`（`frontend/shared/api-contract/generated/schema.ts`），不做白名单过滤。
+     - **文件路径注意**：设置页真实路径是 `frontend/app/features/settings/pages/Settings.tsx`，**不是** `features/settings/Settings.tsx`。
 
 2. **层选择下沉到 reader 内部，`AIConfigReader` 签名零改动**。该接口只有 3 个返回值 `(baseURL, apiKey, model)`（`resale_ai_parser.go:87-92`）；改签名会波及 parser + writer + 2 个 reader + 全部测试。
    - reader 内部按用途决定返回哪个模型名：`parse` / `draft_write` 等轻量用途返回 `ai_light_model`（读空则回退 `ai_model`）；重型用途返回 `ai_model`。
    - **回退口径统一在配置读取层「读空即回退」**，且回退后**仍记账、仍受预算约束**。
    - **轻量模型已配置但不可用时不自动回退**：模型名错误是配置问题，静默回退会让使用者以为轻量层在生效，实际一直用贵模型烧钱。失败必须报错并让自检暴露。
+   - **✅ 实现结果（已验证）**：两个 adapter reader 的 `AIConfig` 仍是 `(baseURL, apiKey, model, err)` 四返回、**接口定义逐字未改**（`resale_ai_parser.go:86-92`）；层选择以 `effectiveModel := strings.TrimSpace(model)` + 轻量层非空则覆盖实现（`resale_ai_config.go:73-77`、`resale_ai_draft_config.go:67-71`），**未引入任何默认值**。
+   - **🔴 轻量层读取失败一律确定性报错（已验证）**：`lightErr != nil` 时直接 `return "", "", "", fmt.Errorf("读取 AI 轻量模型名称失败: %w", lightErr)`（`resale_ai_config.go:70-72`、`resale_ai_draft_config.go:64-66`），**不静默回退重型层**。该行为由 `internal/adapter/resale_ai_light_model_test.go` 守护，且经变异测试实证（见 §9.4 第十一批证据）。
 
 3. **adapter reader 保持「无默认值回退」的既有语义**（`resale_ai_config.go:46-71`、`resale_ai_draft_config.go:39-64` 模型名空直接失败），**不得**因为引入轻量层而给它们加 `defaultAIModel`。engine 的 `globalAIConfig`（`ai.go:397-439`）保留既有 `defaultAIBaseURL` / `defaultAIModel` 回退。三条读取链路的回退差异是既有事实，本批只统一「轻量层回退」这一件事。
+   - **✅ 实现结果（已验证）**：两个 reader 均未获得 `defaultAIModel`；`ReadinessAIConfigReader`（店铺话术草拟，第三个同类读取器）**刻意不接轻量层**，仍只读 `ai_model`（`internal/adapter/readiness_ai_drafter.go:146-150`），因为草拟是「写稿」类重型生成而非高频结构化提取。
+   - **`ReadinessAIConfigReader.validate()` 只校验自身的 `settings` 字段**（`readiness_ai_drafter.go:160-165`，与另两个同类读取器逐字一致）；**仓储未装配由 `SettingsRepository.validate()` 拒绝**（`internal/adapter/settings_repository.go:290-293`），并被读取器包装为 `"读取 AI API 地址失败: 设置数据库适配器未初始化"`（`readiness_ai_drafter.go:142-145`）。未装配形态由 `TestReadinessAIConfigReaderRejectsUninitialized`（`readiness_ai_drafter_test.go:906`）逐条断言。
 
 4. **意图提取接入轻量模型，路由落新文件 `internal/engine/ai_model_route.go`**。
    - `ai.go` 现 **774 行（上限 800，余 26）**，路由逻辑**不得**写进 `ai.go`。
    - **不得改 `requestAICompletion` 的 10 参数签名**（2 处调用点）。正确做法：在 `ai_intent.go`（264 行）侧改调用点 + 新文件提供带模型覆盖的新方法。
    - 视觉层沿用既有 `ai_vision_model`（`ai_image.go:49-86`），本批**不新增视觉路由逻辑**。
+   - **✅ 实现结果（已验证）**：新文件 `internal/engine/ai_model_route.go`（78 行 / 4908 字节）只提供**五个符号**：`lightModelSettingKey`（`const`，= `"ai_light_model"`，`:27`）、`aiModelRoute`（`type`，`textModel` + `visionModel`，`:30`）、`lightModelOverride`（读设置、失败返回错误，`:41`）、`resolveLightModelRoute`（读空即回退重型层，`:53`）、`requestAICompletionRouted`（构造覆盖模型名的**配置副本**后转调 `requestAICompletion`，`:69`）。
+     - `ai.go` **保持 774 行未动**（架构门禁上限 800，余 26 未消耗）；`requestAICompletion` 的 **10 参数签名零改动**（`ai.go:275`）；`AIConfigReader` 的 3 返回值签名零改动。
+     - **不产生旁路记账**：预算钩子、用量记账、禁止重试标记与全部错误语义仍由 `requestAICompletion` 原样负责（`ai_model_route.go:69-78`）。
+     - `ai_intent.go` 由 **264 → 277 行**：意图提取调用点改走 `requestAICompletionRouted`（`ai_intent.go:246`），任务类型仍为 `aiTaskTypeIntent`，`noRetry=true` 保持「一次调用 = 一次 HTTP 尝试」。
+     - **🔴 读取失败与调用失败均确定性报错、不静默回退重型层（已验证）**：`lightErr != nil` 时直接 `return fallbackBuyerIntent(m.Text)`（`ai_intent.go:236-240`）；`requestErr != nil` 时同样走确定性回退（`:247-252`）。两者都**不会**改用重型模型重试。
 
 5. **🔴 分诊不接轻量模型，保持纯正则**。`adapter_chat_triage.go:1-13` 文件头已写明「不调用任何模型」；分诊高频、需确定性、价值低，用正则更快更省更可控。**这是对 §9.3.2 正文「异常分诊自动接入轻量模型路由」的偏离，见 §9.7 偏离 15。**
 
@@ -2745,8 +2762,18 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
    - 记账前必须先给 `resaleAIChatResponse` **补 `Usage` 字段**（现只有 `Choices`，`resale_ai_parser.go:127-131`），否则拿不到 token 用量。
    - `resaleAIChatRequest` 用 `max_tokens` 而 engine 用 `MaxCompletionTokens` 的口径分裂**本批不动**，只登记（见 §9.7 偏离 18）。
    - 记账覆盖范围：`resale_ai_parser` 与 `resale_ai_draft_writer` 的**全部**模型调用。**这是对「未接入 `ai_usage_records` 用量与预算记账」断点的收口。**
+   - **✅ 实现结果（已验证）**：迁移 `00076_resale_ai_usage.sql` 三方言已落盘（`internal/db/migrations/{sqlite,mysql,postgres}/`），两表均以 `user_id` 为归属、`FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE`，**均不含 `cookie_id`**；`task_type` 只登记 `resale_parse` / `resale_draft`，**不复用**账号级 `text`/`vision`/`intent` 白名单。
+     - `resaleAIChatResponse` **已补 `Usage *resaleAIChatUsage`**（`resale_ai_parser.go:135`），并新增 `extractResaleAIChatContentWithUsage` 在单次解码里同时取回正文与 token 用量（`resale_ai_parser.go:385-413`）；旧 `extractResaleAIChatContent` 保留为丢弃用量的薄封装（`:376-380`），既有调用方行为不变。
+     - 记账入口为 `internal/adapter/resale_ai_ledger.go` 的 `recordResaleAIUsageFor` / `recordResaleAIParseUsage` / `recordResaleAIDraftUsage`；接线调用点共 **15 处**（`resale_ai_parser.go` 7 处：`:243`/`:254`/`:259`/`:274`/`:281`/`:288`/`:292` + `resale_ai_draft_writer.go` 8 处：`:148`/`:159`/`:164`/`:177`/`:184`/`:191`/`:198`/`:202`），覆盖配置失败（3 类零请求）、请求失败、提取失败、解码失败、落地校验失败与成功六类出口（写稿侧落地校验失败单独一个调用点，故两侧合计 15 处）。**⚠️ 原实装清单写「11 处调用点」，与代码不符（已验证 15 处）。**
+     - 组合根已 `WithRecorder`：`internal/composition/application_services_resale.go:207`（解析）与 `:239`（写稿）；账本为 nil 时回落旧构造函数（`:200`、`:232`），降级口径两者一致。
+     - **记账是纯旁路**：失败只丢弃错误、**不写日志**（避免新增凭证泄露面），记账上下文用 `context.WithoutCancel` 脱钩调用方取消信号并带 2 秒独立超时（`resale_ai_ledger.go:192-197`，常量 `resaleAIUsageRecordTimeout` 在 `:45`）。
+     - **只落受控分类**：`error_kind` 固定 9 个标签（`config` / `cancelled` / `timeout` / `http_status` / `request_error` / `decode` / `empty_content` / `invalid_content` / `unknown`，`resale_ai_ledger.go:25-41`），**绝不落**原始错误文本、提示词、响应正文、凭证与完整地址；`provider` 只存主机名（`resaleAIProviderHost`，`:93`）。
+     - **🔴 config 类零请求失败接受不落库（已验证，见 §9.7 偏离 19）**：`internal/db/resale_ai_usage.go:86-88` 拒绝 `Model == ""` 的记录，而零请求的 config 失败恰好没有模型名 → 记账被账本拒收（错误被旁路丢弃，主流程不受影响）。零请求等于零 token 零费用，**不放宽 db 校验**。
 
 7. **预算熔断语义对齐既有账号级实现**：四项上限全 ≤0 → 返回 nil 钩子（该用户不受限）；耗尽时**静默降级**（返回 `nil, nil`，不记账、不算错），**不得**把预算耗尽当成系统错误上抛。新增用户级预算配置须明确默认值（建议默认不受限，与账号级一致，避免开箱即被熔断）。
+   - **🟡 实现结果（已验证）：仓储层与迁移已完整交付，但调用链尚未接线**。`internal/db/resale_ai_budget.go` 已实现 `Reserve` / `Settle` / `Counters` / `PruneIdleCounters` 与 `ResaleAIBudgetLimits.Unrestricted()`（四项全 ≤0 判不受限，与账号级口径一致），`db.Store` 已装配（`internal/db/store.go:78-80`、`:170`），`internal/db/resale_ai_budget_test.go`（26571 字节）覆盖三方言。
+   - **🔴 生产零调用方（已验证）**：全仓 `grep ResaleAIBudget` 仅命中 `internal/db/resale_ai_budget.go`、`store.go` 与其测试；`internal/adapter` / `internal/application` / `internal/composition` / `internal/server` **零命中**。因此**转卖解析与写稿目前只记账、不受预算熔断约束**。
+   - **🔴 不得声称「已纳入预算熔断」**：本批已交付的是「账本 + 预算仓储 + 迁移 + 接线记账号本」，**预算闸门注入仍为未接线缺口**，与第十批 F 反向改价同类（代码完整但无生产调用方）。补接线时必须先定义上限来源（当前无用户级预算配置入口）并保持「四项全 ≤0 → 不受限」的默认不受限语义。
 
 8. **🔴 自检 ping 不记账**。沿用 `TestAIConnection` 现状（`settings/service.go:430-472` → `adapter/ai_model_client.go:207-295`）。**这是对 §9.3.2 第 2 条「全转卖统一记账」的偏离，见 §9.7 偏离 16。**
 
@@ -2757,9 +2784,13 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 1. **自检范围：17 项，全部零新增平台请求，0 项「无法查」**。
    - 账号在线 / Cookie 健康：**只能**用 `AccountSummary`（`summary_service.go:34-39`）+ `cookie_refresh_schedules`（`internal/db/renewal.go:12-22`）。**🔴 禁止** `Cookies.GetValue` / `GetDetails`。
    - AI 文本连通性：复用 `SettingsPort.TestAIConnection(ctx, userID, baseURL, apiKey, model)`（`application_ports.go:417`）；**model 是显式入参**，可直接传轻量模型名做 ping，**无需新客户端**。
+     - **✅ 实现结果（已验证）**：`internal/adapter/readiness_dependencies.go` 新增 `readinessAILightModelSettingKey = "ai_light_model"`（`:23-24`）；`PingText` 显式把轻量模型名传给既有连接测试（`:265-271`），并新增 `r.settings == nil` 守卫（`:261-263`，原先只校 `settingsService`）。
+     - **🔴 `PingText` 传三空串时由 `TestAIConnection` 回退读管理员配置，这不是覆写**：`TestAIConnection`（`internal/application/settings/service.go:430-472`）对空 `baseURL` / 空 `apiKey` / 空 `model` 分别回退读已保存的 `ai_api_url`、`ai_api_key`（带 `ai_connection_test` 审计）与 `ai_model`。因此 `PingText` 传 `("", "", 轻量模型名)` 时地址与密钥走回退、**模型名用轻量层**；未配置轻量层时传三空串则全回退，**不会改写任何已保存的连接参数**。
    - AI 视觉连通性：**无独立入口**（`ai_image.go` 全为买家图片路径）。**默认只检查 `ai_vision_model` 是否已配置（零 token）**，真 ping 必须由显式「深度检测」按钮触发。
    - 预算护栏、擦亮/评价与发货门禁开关、通知渠道配置：只读本地事实。
    - 通知渠道测试**有真实外部副作用**（真发 SMTP / HTTP，`notifications/channels.go:317-339`）→ **必须显式动作触发，不得自动巡检**。
+   - **✅ 交付范围（已验证）**：`internal/application/readiness` 共 **16 个文件**（12 生产 + 4 测试），整包**零 `xianyu-go/internal` import**（`errors.go:4` 文件头已声明并已核实）；`internal/adapter` 共 **5 个 readiness 文件**（生产 `readiness_ai_drafter.go`、`readiness_dependencies.go`；测试 `readiness_ai_drafter_test.go`、`readiness_dependencies_test.go`、本批新增 `readiness_light_model_ping_test.go`）；`internal/server` 共 **6 个 readiness 文件**（生产 `readiness_handlers.go`、`readiness_dto.go`、`versioned_readiness_routes.go`、`application_ports_readiness.go`；测试 `readiness_handlers_test.go`、`readiness_dto_test.go`）；组合根新增 `internal/composition/application_services_readiness.go`。前端 `frontend/app/features/readiness` 共 **12 个文件**（含 `api.ts`，未违反 feature adapter 命名门禁）。
+   - **检查项实装（已验证）**：17 项稳定标识在 `internal/application/readiness/model.go:33-66`（`CheckAccountPresent` ~ `CheckDeliveryTemplateConfigured`）；仅 3 个动作键可由显式端点触发（`ActionAITextPing` / `ActionAIVisionPing` / `ActionNotificationChannelSendTest`，`model.go:72-77`），其余检查项标识传入 `keys` 一律按未知动作键整体拒绝且不执行任何检查。三个端点均挂管理员组（`internal/server/versioned_readiness_routes.go:14-26`，`auth.RequireAdmin`）。
 
 2. **交互形态：快照 + 显式动作按钮，不做全量自动巡检**。自检面板**只读当前快照**，用户点击才重跑；避免打开页面就消耗 token 或真发通知。
 
@@ -2800,7 +2831,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 **F. MTOP 频率声明（本批强制）**
 
 - **零新增 MTOP 端点、零新增平台请求**：老商品改价复用既有 `idleitem.edit`；自检与草拟只读本地数据库事实、既有系统设置与既有 AI 端点。
-- **单次请求上限**：一次老商品改价 = 1 次平台写请求（沿用既有 120s 写间隔与日上限 10 次，与手动改价**共用配额**）。
+- **单次请求上限**：一次老商品改价 = 1 次平台写请求（沿用既有 120s 写间隔与日上限 10 次，与手动改价**共用配额**）。**⚠️ 实现期数字更正（已验证，见 §9.7 偏离 21）**：「1 次平台写请求」只描述令牌未过期时的正常路径；平台层在签名令牌过期时**最多 4 轮**（`internal/xianyu/mtop/downshelf.go:30` 的 `itemDownShelfMaxAttempts = 4`，`item_edit.go:235` 共用），而一次改价链路含「读快照 → 写编辑 → 回读确认」三段，因此**最坏 12 次平台请求 / 一次老商品改价**。只有 `IsMTopTokenExpiredErr` 为真才重试，风控 / 会话失效 / 平台拒绝一律立即返回（`item_edit.go:250-254`）。
 - **后台节流**：老商品改价由用户显式操作触发，沿用既有改价路径的节流标记，**不新增、不放宽**。
 - **遇风控如何中止**：沿用 `item_edit.go` 既有风控/会话过期上抛行为，**不重试、不自动恢复**。
 - **不改动** `internal/xianyu/mtop/pacer.go`；生产仍只能 `mtop.NewClient()`，禁止构造 `ClientImpl{}` 字面量或注入 `HTTPClient`（`TestProductionNeverInjectsHTTPClient` 守护）。
@@ -2863,12 +2894,60 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 ```
 
 - **必须跑完整 `make check`**，不得用逐条门禁代替：逐条跑会漏掉 `api-check` 之外的 `TestOpenAPISuccessContractCoverage`（在 `make test` 里）和 `lint` 的 ST1012。
+- **⚠️ `make api-check` 实际是 6 项，不是 4 项（已验证，`Makefile:76-82`）**：① `npm run api:check --prefix frontend`；② `go run ./tools/apicheck`；③ `go test ./internal/server -run '^TestOpenAPIRoutesMatchRouter$'`；④ `go test ./internal/server -run '^TestOpenAPIOperationsHaveContractScenarios$'`；⑤ `go test ./internal/server -run '^TestOpenAPISuccessContractCoverage$'`；⑥ `go test ./internal/server -run '^(TestOpenAPIPasswordLoginDisabledOperations|TestDownloadItemPublishBatchResultExportsRows|TestChatEventDTOUsesFrontendContract|TestChatWebSocketStreamsOnlyAuthenticatedAccountEvents)$'`。本节原文只提「`api-check` 之外的 `TestOpenAPISuccessContractCoverage`」，**与代码不符**——它就在 `api-check` 里。
+- **🔴 `TestOpenAPIOperationsHaveContractScenarios` 对未挂载路由会空过，不是真覆盖（已验证）**：该测试逐 operation 生成最小请求并交真实 Router 执行（`internal/server/openapi_operation_coverage_test.go:22-48`），最终调 `assertOpenAPIResponse`（`openapi_response_contract_test.go:113-145`）。`assertOpenAPIResponse` 用 `legacy.NewRouter(document)` + `router.FindRoute(request)` 匹配 **OpenAPI 文档里的 operation**，而不是校验 chi Router 是否真的挂了该路由；再经 `openapi3filter.ValidateResponse`，而 kin-openapi v0.147.0 在 `responses.Status(status)` 与 `Default()` 都取不到时**直接 `return nil`**（`openapi3filter/validate_response.go:48-57`）。因此 **OpenAPI 声明了、但 Router 未挂载 / 返回未声明状态码**的 operation 会静默通过。真正的双向约束由 `TestOpenAPIRoutesMatchRouter`（方法+完整路径双向精确匹配）提供，**不得把本测试当作「每个 operation 都有真实响应契约校验」的证据**。
 - **注释门禁**：`.commentlint/go-baseline.json` **不存在** → 无历史豁免基线，所有改动文件接受全量严格中文注释检查。新增/修改的每个函数、参数、返回值、变量、常量、字段、React state/setter/ref 都必须有准确中文语义注释，**禁止「err 表示错误」式占位注释**。
 - **迁移**：三方言 `00076` 编号与最终 schema 必须对齐；MySQL `TEXT` 列不能设 DEFAULT；`tools/migrationcheck` 校验三方言文件集合对齐、段标记完整、MySQL `DROP INDEX` 形态与表内索引回滚。
 - **覆盖率**：每个新增/修改的确定性函数、分支与错误路径必须有聚焦测试；覆盖率报告不得提交（`cover*.out`、`frontend/coverage/`）。
 - **测试纪律**：不得弱化、跳过或删除既有测试来让改动通过。
 - **架构门禁余量**：生产 Go 文件 ≤800 行、函数跨度 ≤180 行、分支数 ≤40（含 `IfStmt`/`ForStmt`/`RangeStmt`/`CaseClause`/`CommClause`）；`internal/adapter/` 与 `internal/composition/` **不在** `upperRoots`，不受 `database/sql` / `.DB` / `.Begin` 门禁约束。
 - **暂存必须排除探针**：`git add -A -- . ':(exclude)internal/xianyu/mtop/downshelf_live_probe_test.go'`。
+
+**K.1 本批门禁实测结果（2026-12-29，已验证；仅列本会话实跑项）**
+
+| 门禁 | 结果 | 备注 |
+| --- | --- | --- |
+| `gofmt -l internal/ cmd/ tools/` | **通过**（空输出） | — |
+| `go build ./...` | **通过** | — |
+| `go vet ./internal/...`（含测试编译） | **通过** | — |
+| `go test ./... -count=1`（全量，60 个包） | **全 ok，无 FAIL** | — |
+| `make check`（`fmt` + `architecture` + `api-check` + `vet` + `lint` + `test` + `comments` 全链） | **通过**（`MAKE_EXIT=0`） | 首次实跑时 `comments` 阶段报 2 处 `trimmedLight` 缺少中文注释（`resale_ai_config.go:75`、`resale_ai_draft_config.go:69`），已补注释后重跑通过 |
+| `make cover`（普通 Go 基线，未启 `RUN_BROWSER_INTEGRATION`） | **total 90.5% of statements** | 本批新增/修改函数全部 ≥82%：`ai_model_route.go` 三个函数均 100%，`adopt.go` 六个函数 96–100%，`reprice_listed.go` 七个函数均 100%，`resale_ai_config.go` / `resale_ai_draft_config.go` 均 100%；`resale_ai_ledger.go` 最低为 `wrapResaleAIStageError` / `nonNegativeResaleAIInt` / `nonNegativeResaleAIInt64` 66.7%，`ai_intent.go:extractBuyerIntent` 82.4% |
+| `make cover-frontend`（React/Vite V8） | **All files 94.04% Stmts / 80.58% Branch / 94.36% Funcs / 96.36% Lines**；156 文件 / 1493 用例全 PASS | 含 `bundleBoundary.test.ts` 分片预算断言 |
+| `make frontend` | **构建成功** | `Settings-*.js` = **32734 字节**（预算 32768，**仅余 34 字节**）；`ReadinessPanel-*.js` = 31042、`ResaleDrafts-*.js` = 28540、`Rules-*.js` = 71440（预算 82944）、`AccountList-*.js` = 72225（预算 72704） |
+| `make smoke` | **通过**（「冒烟通过」，`SMOKE_EXIT=0`） | 此前因本机 Chromium 崩溃失败；本会话已用 `go run ./cmd/browser-install` 修复后实跑通过 |
+| `make test-server-race` | **通过**（`ok internal/server 6.792s`，`RACE_EXIT=0`） | — |
+| `git diff --check` | **通过**（`DIFFCHECK_EXIT=0`） | — |
+| `make cover-browser`（`RUN_BROWSER_INTEGRATION=1`） | ❌ **失败**（`BROWSER_EXIT=2`） | **与本批无关的既有缺陷**，见 K.3 |
+
+**🔴 `Settings` 分片预算已耗尽（已验证）**：加入轻量模型输入框后 `Settings-CcK4vw9I.js` 达 **32734 字节**，距 `PAGE_CHUNK_BUDGETS.Settings = 32 * 1024 = 32768` **仅余 34 字节**。当前未超预算（`bundleBoundary.test.ts` 实跑通过），但**任何后续向设置页追加运行时逻辑都会立即超预算**。下一批若要再加设置项，必须先按 `ResaleDrafts` 的既有做法做零风险瘦身（提取重复类名常量）或在 `vite.config.ts` 的 `manualChunks` 中拆块，**不得直接放宽预算**。
+
+**K.3 `make cover-browser` 失败根因（已验证，与本批无关；🔴 冻结文件，本批不得修改）**
+
+- **失败点**：`TestReferencePlaywrightSliderBrowserIntegration`（`internal/browser/token_captcha_fallback_integration_test.go:125`），报错「真实轨迹应包含连续多点、提速后的墙钟范围、半轨道高度纵向范围和受控超调」，**只有 `duration_ms` 一项超限**（断言上限 `durationMS > 1300`）。
+- **本批无关的证据**：`git status --porcelain internal/browser/` 与 `git diff --stat -- internal/browser/` **均为空**（本批对 `internal/browser/` 零改动）。
+- **稳定复现（3/3 FAIL，仅 `duration_ms` 超限）**：
+
+| 次 | moves（下限 60） | duration_ms（上限 1300） | vertical_span（20–24） | overshoot（4–20） |
+| --- | --- | --- | --- | --- |
+| 1 | 93 ✅ | **1428** ❌ | 22 ✅ | 15 ✅ |
+| 2 | 106 ✅ | **1684** ❌ | 22 ✅ | 6 ✅ |
+| 3 | 97 ✅ | **1596** ❌ | 22 ✅ | 10 ✅ |
+
+- **根因（已验证）**：历史提交 `a058a0e2`「主引擎滑块高层轨迹点数提升到 60 至 90 个」（2026-10-20，经用户明确授权）把 `moveCount` 断言下限从 `8` 提到 `60`，**但墙钟上限 `durationMS > 1300` 未同步调整**（该提交 diff 中 `1300` 前后完全一致）。`internal/browser/slider.go:36-37` 的目标窗口是 `sliderMovementMinDuration = 550ms` / `sliderMovementMaxDuration = 1050ms`，而 `slider.go:154` 的 `eventCount` 按 `segmentDuration / 15ms * 1.34` 展开，60–90 个锚点使实际 CDP 事件总数显著增加，**实际墙钟（1428–2094ms）超出 1050ms 目标窗口并击穿 1300ms 断言上限**。
+- **其余维度全部精确命中**：`vertical_span=22` 三次完全一致（冻结规格第 3.3 节要求的「滑轨高度 1/2」），`moves` 与 `overshoot` 均在范围内 → **轨迹逻辑本身正确，失败仅源于墙钟耗时与断言上限不匹配**。
+- **🔴 处理约束**：`internal/browser/slider.go`、`slider_test.go`、`token_captcha*.go` 及其测试是**冻结 CAPTCHA 文件**（见 `docs/slider-captcha-frozen-spec.md`）。本批**不得**修改实现、断言或轨迹参数。修需用户**在当前任务中明确授权**，且必须同步更新实现、测试与冻结规格三处。
+- **历史文档已记录此失败**：本文件 §6.1 起的多处批次记录均已登记「冻结滑块集成测试 `duration_ms` 超过上限 1300」为既有失败，本轮实跑结果与历史记录一致，**不是本批引入的回归**。
+
+**🟡 仍未验证、不得声称通过的项目**：三方言回归（`00076_resale_ai_usage.sql` 仅 SQLite 实测，MySQL/Postgres 未验证）；真实账号 / 真实平台路径（老商品接入与改价、自检 ping 真实耗 token）属外部平台例外。
+
+**K.2 变异测试实证（3/3 全部被断言抓住，证明测试有区分力；已验证，变异已全部恢复、临时备份已删除、grep 确认零残留）**
+
+| # | 变异 | 结果 |
+| --- | --- | --- |
+| 1 | `resolveLightModelRoute` 忽略轻量层（等价于 T2b 未实现） | **5 个用例 FAIL** |
+| 2 | `ai_intent.go` 轻量失败后静默回退重型层 | **FAIL**，精确报「模型服务应恰好收到一次请求，实际 2 次」 |
+| 3 | 两个 adapter reader 忽略 `lightErr` 静默回退 | **FAIL**，精确报「轻量层读取失败必须明确返回: err=\<nil\>」 |
 
 #### 9.3.3 第十二批（v2.0-3）：多模态选品验货、面单 OCR 与 AI 行情去噪校准
 
@@ -2937,7 +3016,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 批次 | 状态 | 最终提交 | 证据 |
 | --- | --- | --- | --- |
 | 第十批 卖货端核心 AI 客服与议价闭环 | 已完成 | 完成 v2.0 第十批：卖货端 AI 客服与议价闭环 | 见 §6.15（全门禁实测通过）；偏离登记见 §9.7；**三处未接线缺口的收口结果见 §6.16**；F 挂载仍挂起（§9.8.2） |
-| 第十一批 老商品接入、AI 底座分层记账与开卖就绪自检 | **设计定稿已完成，实现未开始** | — | 设计契约见 §9.3.2.1；7 项裁决已批准（见 §9.9）；偏离登记见 §9.7 偏离 14–18；**尚无任何代码改动** |
+| 第十一批 老商品接入、AI 底座分层记账与开卖就绪自检 | **实现已全部落盘（工作区未提交）；门禁仅部分实跑通过，尚未收口，不得标为「已完成」** | 尚无最终提交；已提交的前置为 `8717e9e4`（H 节 accessor 拆分）与 `b559d4be`（OpenAPI 契约与生成类型） | 实现结果见 §9.9.3；设计契约见 §9.3.2.1；7 项裁决已批准（见 §9.9）；门禁实测见 §9.3.2.1 K.1、变异测试见 K.2；偏离登记见 §9.7 偏离 14–21 |
 | 第十二批 多模态选品验货、面单 OCR 与 AI 行情去噪校准 | 未开始 | — | 待设计定稿与实现 |
 | 第十三批 工作台拆包收口、自动成交/退货对账与无偏流动性 | 未开始 | — | 待设计定稿与实现 |
 | 第十四批 滞销 AI 调价/换题参谋与白名单受护栏托管降价 | 未开始 | — | 待设计定稿与实现（换题写回另须独立实测） |
@@ -2950,6 +3029,16 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 - ✅ 「知识库系统区**已对全场景客服生效**」——`buildSystemPrompt` 已注入 `<item_synced_facts>`；
 - ❌ **不得**声称「议价已读取上架事实」——议价主路径按裁决 A 不注入系统区；
 - ❌ **不得**声称「反向改价已生效」——F 仍无生产调用方。
+
+**第十一批「实现已落盘」的准确口径（2026-12-29）**：「实现已落盘」只表示**代码、迁移、契约与文档改动已在工作区存在**，**不等于** §9.4 纪律里的「已完成」——后者要求完成全部 §5 验收命令并以单条最终中文提交收口。当前准确表述为：
+
+- ✅ **后端已交付**（已验证）：老商品接入（`internal/application/resale/adopt.go` 17267 字节 + `adopt_test.go` 47710 字节）、老商品改价（`reprice_listed.go` 23244 字节 + `reprice_listed_test.go` 49005 字节）、HTTP 层（`internal/server/resale_adopt_handlers.go` 15081 字节 + `resale_adopt_handlers_test.go` 49231 字节 / 20 个顶层用例 + `resale_adopt_dto.go` 9937 字节）、轻量层路由（`internal/engine/ai_model_route.go` 4908 字节 + `ai_model_route_test.go` 25764 字节）、用户级记账（`internal/adapter/resale_ai_ledger.go` + `internal/db/resale_ai_usage.go` 7642 字节 + `resale_ai_budget.go` 13660 字节 + 三方言 `00076_resale_ai_usage.sql`）、就绪自检（`internal/application/readiness` 16 文件（12 生产 + 4 测试，整包零 `xianyu-go/internal` import）+ `internal/adapter` 5 个 readiness 文件（2 生产 + 3 测试）+ `internal/server` 6 个 readiness 文件（4 生产 + 2 测试）+ 组合根 `internal/composition/application_services_readiness.go`）；
+- ✅ **前端已交付**（已验证）：`frontend/app/features/readiness` 12 文件、设置页轻量模型输入框（`frontend/app/features/settings/pages/Settings.tsx:311-321`）、老商品接入与改价面板及各自测试、路由三处同步、分片预算已登记 `Settings: 32 * 1024` 与 `ReadinessPanel: 32 * 1024`；
+- ✅ **门禁已全部实跑**（已验证，明细见 §9.3.2.1 K.1）：`gofmt` / `go build ./...` / `go vet ./internal/...` / `go test ./... -count=1`（60 包全 ok）/ **`make check` 全链通过（EXIT=0）** / **`make cover` total 90.5% statements**（未启 `RUN_BROWSER_INTEGRATION`）/ **`make cover-frontend` All files 94.04% Stmts**（156 文件 1493 用例全 PASS）/ **`make frontend` 构建成功** / **`make smoke` 通过** / **`make test-server-race` 通过** / `git diff --check` 通过；**变异测试 3/3 全部被断言抓住**，见 K.2；
+- ❌ **`make cover-browser` 失败（`RUN_BROWSER_INTEGRATION=1`）**——**与本批无关的既有缺陷**：`internal/browser/` 本批零改动，失败在冻结滑块集成测试的 `duration_ms` 超上限 1300，根因与 3/3 稳定复现数据见 §9.3.2.1 K.3；**本批不得修改冻结文件**；
+- 🔴 **`Settings` 分片预算已耗尽**：`Settings-*.js` = 32734 字节，距预算 32768 **仅余 34 字节**，见 §9.3.2.1 K.1；
+- ❌ **不得**声称「转卖 AI 已纳入预算熔断」——`ResaleAIBudget` 生产零调用方，解析与写稿目前**只记账、不受熔断**；
+- ❌ **不得**声称「改价回读失败可被应用层感知」——平台层回读失败仍按目标值回报成功，见 §9.7 偏离 20。
 
 ### 9.5 已有能力复用清单与明确不重复建设项（2026-12-27 核实）
 
@@ -3025,8 +3114,21 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 - 偏离 3、4、7、8、9、10、13、14、17 是对正文的**精确化与执行顺序调整**，不改变能力面（偏离 17 改变了表名但不改变「统一记账与熔断」的能力）。
 - 偏离 18 是**显式不做**的登记，不缩小也不扩大能力面，作用是防止后续批次误以为它已被处理。
 - 偏离 12 的误伤率数据来自临时探针实测（已删除）；探针复现方式：把候选话术逐条传入 `matchChatTriageRules`，统计命中数。
-- 偏离 15、16、17、18 属**第十一批**（§9.3.2.1），其余属第十批（§9.3.1.1）。
+- 偏离 15、16、17、18、19、20、21 属**第十一批**（§9.3.2.1），其余属第十批（§9.3.1.1）。
 - 本节只登记设计层面的偏离，不替代 §9.4 批次状态表；批次状态仍只能由「未开始」变为「已完成」。
+
+**第十一批实现期追加登记（2026-12-29，已验证）**：
+
+| # | 偏离项 | §9.3.2.1 定稿原意 | 实现实际 | 偏离理由（已核实代码事实） | 补偿措施 |
+| --- | --- | --- | --- | --- | --- |
+| 19 | config 类零请求失败是否落库 | C.6 要求「解析与写稿的**全部**模型调用出口都记账」，含配置失败 | 零请求的 config 失败**被账本拒收、实际不落库**（记账调用点仍存在） | `internal/db/resale_ai_usage.go:86-88` 拒绝 `Model == ""` 的记录（`record.UserID <= 0 \|\| record.Model == ""` → 「转卖 AI 用量记录缺少使用者或模型」）；而零请求的 config 失败恰好没有模型名：读取配置失败时 `resale_ai_parser.go:243` / `resale_ai_draft_writer.go:148` 传 `model=""`，地址或密钥缺失时 `resale_ai_parser.go:254`/`:259` 与 `resale_ai_draft_writer.go:159`/`:164` 传的 `normalizedModel` 也可能为空。零请求等于零 token 零费用，把它记进账本会让「模型调用次数」虚高 | **不放宽 db 校验**（放宽会让「模型名缺失」的真实脏数据也能落库）。旁路记账失败只丢弃错误、不写日志（`resale_ai_ledger.go:194-196`），主流程不受影响；需要区分「配置不可用」与「模型调用失败」时以返回给使用者的错误文本为准，不靠账本行数 |
+| 20 | 平台写请求回读失败时的结果口径 | F 节写「一次老商品改价 = 1 次平台写请求」，B.8 写「应用层核对三项事实后才记 applied」 | 平台层**回读失败时仍按目标值回报成功**，应用层三项核对全部通过并记 `applied`，**无法感知回读失败** | `internal/xianyu/mtop/item_edit.go:687-690`：写请求已返回成功 `ret` 后回读失败时只记 `itemEditWarnUnconfirmed`（`:479-486`，日志不含凭证）并 `return &ItemEditPriceResult{... AppliedPriceCents: newPriceCents}, nil`。应用层 `internal/application/resale/reprice_listed.go:250-302` 的三项核对（写前售价 > 0 / 目标价低于写前价 / 生效价等于目标价）在此情形下均成立 → 走 `:294-302` 记 `RepriceStatusApplied`。这是平台层的刻意选择（写结果不被推翻），但应用层拿不到任何区分信号 | 登记为已知限制；**不得**因此修改平台层 `item_edit.go`（§9.3.2.1 G 节禁碰且被草稿改价共用）。只能靠人工在平台页面核对；审计事件本身无法区分「回读确认过」与「回读失败按目标值回报」，后续批次若要收口必须先给端口加显式回读确认标志（属外部契约变更） |
+| 21 | 平台写请求的令牌过期重试轮次 | F 节只写「一次老商品改价 = 1 次平台写请求」「遇风控如何中止」，未声明令牌过期轮次 | 平台写请求在签名令牌过期时**最多 4 轮**（含首次） | `internal/xianyu/mtop/downshelf.go:30` 的 `itemDownShelfMaxAttempts = 4`（`downshelf.go:115` 与 `item_edit.go:235` 共用同一常量，注释写明「耗尽后立即返回错误，绝不定时重放」）。因此「读快照 → 写编辑 → 回读确认」三段各自最多 4 轮，最坏 **12 次平台请求 / 一次老商品改价**；但只有 `IsMTopTokenExpiredErr` 为真才重试，风控 / 会话失效 / 平台拒绝一律立即返回（`item_edit.go:250-254`） | 按修正后的数字理解 F 节的 MTOP 频率声明：单次业务操作实际上限是 **12 次**（三段 × 4 轮），而不是字面的「1 次写请求」。全部请求仍经 `mtop.NewClient()` 的账号级节流器；不新增、不放宽、不定时重放（与 §9.8.1 的 4×5=20 相比，本路径无暂忙重试层，因此上限低于草稿改价） |
+
+**说明（偏离 19–21）**：
+
+- 三条都是**实现期发现的事实与定稿字面不一致**，不是能力面扩大：偏离 19 是记账覆盖面**缩小**（安全方向），偏离 20 是「应用层可核对」这一承诺**不成立**（能力面缩小，必须在文档中如实声明），偏离 21 是频率声明**数字精确化**（不改变能力面）。
+- 偏离 19 已在 §9.3.2.1 C.6 的实现结果中预引用；偏离 21 与 §9.8.1 的更正同类型（都是「设计正文写 1 次、代码实际多轮」），两者不得互相替代。
 
 ### 9.8 第十批实现期实测校正与待裁决项（2026-12-27）
 
@@ -3132,7 +3234,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 
 **另注**：`bundleBoundary.test.ts:80` 的用例名仍写「十一个业务页面都生成独立页面 chunk」，但该断言只统计 11 个主路由页面（`Dashboard` / `AccountList` / `OrderList` / `CardList` / `ItemList` / `Settings` / `Rules` / `Notifications` / `Chat` / `DeliveryTemplates` / `RuntimeLogs`），与预算表的 **21 条** **不是同一口径**，两者均正确，勿混淆。
 
-### 9.9 第十一批设计裁决记录与实现前状态（2026-12-28）
+### 9.9 第十一批设计裁决记录与实现状态（2026-12-28 定稿 / 2026-12-29 实现落盘）
 
 #### 9.9.1 裁决记录（项目所有者已全部批准）
 
@@ -3146,7 +3248,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 4 | 自检 ping 是否记账 | **不记账**（登记为 §9.7 偏离 16） | 沿用 `TestAIConnection` 现状；17 项自检中仅 2 项耗 token，记账会污染预算统计 |
 | 5 | `(listed_cookie_id, listed_item_id)` 是否加唯一约束 | **不加**，接入前用 `FindByListedItem` 查重，命中即 409 | MySQL 不支持部分索引，加约束会导致三方言分叉；`FindByListedItem`（`db/resale.go:313-348`）是唯一带 user 过滤的读取点 |
 | 6 | 自检端点权限 | **复用现有管理员端点** `/api/v1/settings/ai-test`，不新增非管理员端点 | 该端点挂在管理员组（`settings_handlers.go:96`、`versioned_settings_card_notification_routes.go:23`、`api/openapi.yaml:9737`）；新增非管理员端点须多写 OpenAPI path + 契约场景 + 权限校验，收益低 |
-| 7 | `application_ports.go` 800 行悬崖 | **批准一次小提取**：把 40 个 accessor 方法块（645-788 行，144 行）拆到新文件 `application_ports_accessors.go` | 现 **796 行（余 4）**，新增任何 Port 都必然突破门禁（加 1 个 Port ≈ 6–8 行）；提取后约 652 行、余量约 148 行，足够承载本批 2 个新 Port |
+| 7 | `application_ports.go` 800 行悬崖 | **批准一次小提取**（已执行，提交 `8717e9e4`）：把 accessor 方法块拆到新文件 `application_ports_accessors.go` | **⚠️ 实现期数字更正（已验证）**：本行原写「40 个 accessor 方法块（645-788 行，144 行）」，与代码不符——实际是 **30 个** `*Server` 方法 + 1 个 `emptyApplicationPorts` 变量，范围 **642-796 行**（含尾随空行共 155 行）；拆出的 `application_ports_accessors.go` 为 **157 行**，提取后 `application_ports.go` 为 **640 行**（余 160）。本批新增 `Readiness` Port 后现为 **647 行**（`internal/server/application_ports.go:532` 字段、`:588` input、`:608` 映射，余 153）；`ReadinessPort` 定义在 `internal/server/application_ports_readiness.go`（34 行），`application_ports_resale.go` 仍为 163 行 |
 
 #### 9.9.2 实现前已核实成立的前提（避免实现期返工）
 
@@ -3156,29 +3258,110 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 平台层虚拟类目闸门是否仍要求 `itemResellDO` | **不要求**（2026-12-27 保温杯实测后已改） | `item_edit.go:435-453`，`:445-449` 注释明写「为什么不再要求 itemResellDO 存在」；提交 `92cf5c55`「修复自发实物改价误拒与改价审计文案矛盾」 |
 | 接入后知识同步是否可用 | **不可用**（无草稿） | `knowledge_sync.go:112-115` 要求 `FindPublishedByItem` 返回 published 草稿 |
 | 接入后销售登记是否可用 | **可用** | `sales.go:181-183` 只要求采购单 `listed` |
-| `ai_light_model` 是否需要迁移 / OpenAPI / 前端 omit 改动 | **都不需要** | 前端 `models.ts:44-46` 有索引签名；`constants.ts:13-32` 的 `SETTINGS_SAVE_OMIT_KEYS` 不含它；模型名不是敏感键（`db/secrets.go:181-188` 白名单恰好 4 个） |
-| `AIConfigReader` 加轻量模型是否需改签名 | **不需要**（层选择下沉到 reader 内部） | `resale_ai_parser.go:87-92` 只有 3 个返回值；改签名会波及 parser + writer + 2 reader + 全部测试 |
-| 记账前能否拿到 token 用量 | **不能**，必须先补 `Usage` 字段 | `resaleAIChatResponse`（`resale_ai_parser.go:127-131`）只有 `Choices` |
+| `ai_light_model` 是否需要迁移 / OpenAPI / 前端 omit 改动 | **都不需要**（保存链路）；**但输入链路原本缺失，已在本批补上** | 前端 `models.ts:46-48` 有索引签名 `[key: string]: string \| number \| boolean \| undefined`；`constants.ts:13-32` 的 `SETTINGS_SAVE_OMIT_KEYS` 不含它；模型名不是敏感键（`db/secrets.go:181-188` 白名单恰好 4 个）。**🔴 实现期发现的缺口（已验证）**：定稿只核实了保存链路，遗漏了「前端没有任何输入框」——该键原本永远读空 → 轻量层回退重型层 → 三层路由是死代码。已补输入框（`frontend/app/features/settings/pages/Settings.tsx:311-321`，位于视觉区块 `:323-333` 之前）并声明显式字段（`models.ts:6-7`），详见 §9.3.2.1 C.1 |
+| `AIConfigReader` 加轻量模型是否需改签名 | **不需要**（层选择下沉到 reader 内部；**已验证零改动**） | `resale_ai_parser.go:87-92` 只有 3 个返回值；改签名会波及 parser + writer + 2 reader + 全部测试。实现后两个 adapter reader 的 `AIConfig` 仍为 `(baseURL, apiKey, model, err)` 四返回，接口定义逐字未改 |
+| 记账前能否拿到 token 用量 | **不能**，必须先补 `Usage` 字段（**已补，已验证**） | `resaleAIChatResponse`（`resale_ai_parser.go:131-136`）原本只有 `Choices`；已补 `Usage *resaleAIChatUsage`（`:135`）并新增 `extractResaleAIChatContentWithUsage`（`:385-413`），旧 `extractResaleAIChatContent` 保留为丢弃用量的薄封装（`:376-380`） |
 | 17 项自检是否都能做到零新增平台请求 | **能**，0 项「无法查」 | 耗 token 仅 2 项（AI 文本/视觉连通性）；有外部副作用仅 1 项（通知渠道测试，`notifications/channels.go:317-339`）；视觉**无独立入口**（`ai_image.go` 全为买家图片路径） |
-| 新包 `internal/application/readiness` 能否零 internal import | **能** | `internal/application/resale/*.go` 完全零 `xianyu-go/internal` import，沿用消费者定义 port 的纪律 |
+| 新包 `internal/application/readiness` 能否零 internal import | **能**（**已验证**：`grep -rn "xianyu-go/internal" internal/application/readiness/` 只命中 `errors.go:4` 的声明注释，零真实 import） | `internal/application/resale/*.go` 完全零 `xianyu-go/internal` import，沿用消费者定义 port 的纪律 |
 
-#### 9.9.3 本批实现尚未开始（重要）
+#### 9.9.3 本批实现已全部落盘（2026-12-29）；门禁仅部分实跑，尚未收口
 
-**截至 2026-12-28，本批仅有本文件的设计定稿（§9.3.2.1）、偏离登记（§9.7 偏离 14–18）与本节裁决记录，仓库无任何第十一批代码改动。** 不得在任何文档或回复中声称第十一批功能已生效。
+**结论先行**：第十一批的**后端、前端、迁移、契约与文档改动已全部落盘在工作区**（未提交）。§9.4 纪律里的「已完成」要求「完成全部 §5 验收命令 + 单条最终中文提交」，后者**尚未满足**，因此**本批状态是「实现已落盘、门禁已实跑、尚未收口」，不得标为「已完成」**。门禁实测见 §9.3.2.1 K.1，变异测试见 K.2，`make cover-browser` 失败根因见 K.3。
 
-已知的「看起来像已做」但**实际未做**的点（防止误判）：
+**一、后端交付（已验证，均为文件实测）**
 
-- `ai_light_model` 系统设置键**尚不存在**；轻/重/视觉三层路由**尚未实现**；
-- `resale_ai_usage_records` / `resale_ai_budget_counters` **尚不存在**；`resale_ai_parser` 与 `resale_ai_draft_writer` **仍然完全不记账、不受预算熔断**；
-- 老商品接入端点、`RepriceListedItem` 用例、就绪自检面板与 AI 草拟**均尚不存在**；
-- `application_ports.go` 仍为 **796 行**，小提取**尚未执行**。
+| 范围 | 交付物 | 实测 |
+| --- | --- | --- |
+| 老商品接入 | `internal/application/resale/adopt.go` | 302 行 / 17267 字节 |
+| 老商品接入测试 | `internal/application/resale/adopt_test.go` | 47710 字节 |
+| 老商品改价 | `internal/application/resale/reprice_listed.go` | 326 行 / 23244 字节 |
+| 老商品改价测试 | `internal/application/resale/reprice_listed_test.go` | 49005 字节 |
+| HTTP 接入与改价 | `internal/server/resale_adopt_handlers.go`、`resale_adopt_dto.go` | 255 行（15081 字节）、151 行（9937 字节） |
+| HTTP 测试 | `internal/server/resale_adopt_handlers_test.go` | 49231 字节、**20 个顶层用例** |
+| 路由挂载 | `internal/server/versioned_resale_routes.go:81`、`:85` | 新增 2 条 POST 路由（无批量/列表入口） |
+| 轻量层路由 | `internal/engine/ai_model_route.go` | **新建**，78 行 / 4908 字节，**五个符号**（`lightModelSettingKey` / `aiModelRoute` / `lightModelOverride` / `resolveLightModelRoute` / `requestAICompletionRouted`） |
+| 轻量层路由测试 | `internal/engine/ai_model_route_test.go` | **新建**，25764 字节 |
+| 意图提取接入轻量层 | `internal/engine/ai_intent.go` | 264 → **277 行**；调用点改走 `requestAICompletionRouted`（`:246`） |
+| adapter 轻量层 | `internal/adapter/resale_ai_config.go`（96 行）、`resale_ai_draft_config.go`（89 行） | 新增 `resaleAILightModelSettingKey` / `resaleAIDraftLightModelSettingKey`，层选择以 `effectiveModel` 实现，**读取失败确定性报错不静默回退** |
+| adapter 轻量层测试 | `internal/adapter/resale_ai_light_model_test.go` | **新建**，32726 字节 |
+| 统一记账 | `internal/adapter/resale_ai_ledger.go` + 测试 | 227 行；接线调用点共 **15 处**（`resale_ai_parser.go` 7 + `resale_ai_draft_writer.go` 8） |
+| 用户级记账仓储 | `internal/db/resale_ai_usage.go`、`resale_ai_budget.go` + 测试 | 7642 字节、13660 字节；`store.go:78-80`/`:170` 已装配 |
+| 三方言迁移 | `internal/db/migrations/{sqlite,mysql,postgres}/00076_resale_ai_usage.sql` | 三方言文件集合已对齐 |
+| 就绪自检 | `internal/application/readiness`（16 文件，整包零 internal import）、`internal/adapter`（5）、`internal/server`（6）、`internal/composition/application_services_readiness.go` | 17 项稳定标识 + 3 个显式动作键；三个端点均挂管理员组 |
+| 自检 ping 走轻量层 | `internal/adapter/readiness_dependencies.go` | 新增 `readinessAILightModelSettingKey`（`:23-24`）；`PingText` 显式传轻量模型名（`:265-271`）并新增 `r.settings == nil` 守卫（`:261-263`） |
+| 自检 ping 测试 | `internal/adapter/readiness_light_model_ping_test.go` | **新建**，25859 字节 |
+| 组合根 | `internal/composition/application_services_resale.go:207`、`:239` | 两处已 `WithRecorder`（解析与写稿） |
+| 组合根端口 | `internal/server/application_ports.go` | 647 行（新增 `Readiness` Port 三处，`:532`/`:588`/`:608`），`application_ports_readiness.go` 34 行 |
 
-#### 9.9.4 实施顺序建议
+**不变量已验证**：`ai.go` **保持 774 行未动**（架构门禁上限 800，余 26 未消耗）；`requestAICompletion` 的 **10 参数签名零改动**（`ai.go:275`）；`AIConfigReader` 的 **3 返回值签名零改动**（`resale_ai_parser.go:87-92`）；`RepriceDraft`（518 行）、`drafts.go`、`physical_shipment_gate.go`、`ExistsByListedItem` SQL 与语义均未改动。
 
-1. **先做 H 节小提取**（`application_ports_accessors.go`），否则后续任何 Port 都会触门禁；
-2. 主代理定稿 `api/openapi.yaml` 新 operation → 重新生成 `schema.ts` → 补 `resale.ts` / `readiness.ts` 类型别名；
-3. 并行启动 T1–T5（写入范围见 §9.3.2.1 J 节，互不重叠）；
-4. 主代理串行收口 I 节全部共享文件，并跑完整门禁（§9.3.2.1 K 节）；
-5. 门禁全绿后以**单条最终中文提交**收口。
+**二、前端交付（已验证）**
+
+| 范围 | 交付物 | 实测 |
+| --- | --- | --- |
+| 轻量模型字段 | `frontend/app/features/settings/models.ts:6-7` | 新增 `ai_light_model?: string`（带中文语义注释） |
+| 轻量模型输入框 | `frontend/app/features/settings/pages/Settings.tsx:311-321` | **本会话补上**（位于视觉模型区块 `:323-333` 之前）；提示文案含「留空则回退上方模型」与「已填写但调用失败时直接报错」两条口径 |
+| 就绪自检 feature | `frontend/app/features/readiness` | **12 个文件**（含 `api.ts`；`components` 3 个 + `pages` 2 个） |
+| 契约类型别名 | `frontend/shared/api-contract/readiness.ts` | 已新建（19 行类型别名） |
+| 老商品接入/改价前端 | `frontend/app/features/resale/pages/ResaleListedItemAdoptionPanel.tsx`、`ResaleListedItemRepricePanel.tsx` + 各自测试 + `ResaleDraftsListedItemAudit.test.tsx` | 均已新增 |
+| 路由三处同步 | `frontend/app/router/routes.ts:2`/`:26-27`、`frontend/app/shell/AuthenticatedShell.tsx:111-112`/`:193`、`frontend/shared/ui/Sidebar.tsx:53-54` | 三处已同步（侧边栏仅管理员可见） |
+| 分片预算 | `frontend/bundleBoundary.test.ts:37`、`:93` | `Settings: 32 * 1024`（注释已记实际约 31.3 KiB）、`ReadinessPanel: 32 * 1024` |
+| 架构门禁 | `frontend/featureArchitecture.test.ts:74-75` | 已登记 readiness 页面入口 |
+
+**三、OpenAPI 契约（已验证）**
+
+新增 5 个 operation，路径与状态码：
+
+- `POST /api/v1/resale/listed-items/adoptions`（`api/openapi.yaml:6605`，`operationId: postApiV1ResaleListedItemsAdoptions`，成功 **201**）；
+- `POST /api/v1/resale/purchases/{purchase_id}/reprice`（`:6664`，成功 200，声明 400/401/403/404/409/429/502）；
+- `GET /api/v1/readiness/snapshot`（`:6736`，成功 200）；
+- `POST /api/v1/readiness/checks`（`:6777`，成功 200）；
+- `POST /api/v1/readiness/drafts`（`:6824`，成功 200）。
+
+契约场景已登记：`resale-listed-item` → `TestResaleListedItemHandlersContract`、`readiness` → `TestReadinessHandlersContract`（`internal/server/openapi_response_contract_test.go:78-79`）。**⚠️ 不得把 `TestOpenAPIOperationsHaveContractScenarios` 当作真实覆盖证据**（对未挂载路由会空过，见 §9.3.2.1 K 节）。
+
+**四、门禁实测（已验证，仅列本会话实跑项；明细见 §9.3.2.1 K.1）**
+
+`gofmt -l internal/ cmd/ tools/` 空输出、`go build ./...` 通过、`go vet ./internal/...`（含测试编译）通过、`go test ./internal/adapter/ -run 'LightModel'` 全 PASS、`go test ./internal/engine/ -run 'LightModel|HeavyReplyPath|ResolveLightModelRoute|RequestAICompletionRouted|RoutedIntentCall'` 全 PASS、`go test ./internal/engine/` 全量 ok、`go test ./internal/adapter/` 全量 ok、前端 `npm run typecheck` 通过、`npm run comments:check` 通过、`make smoke` 通过（此前因本机 Chromium 崩溃失败，本会话已用 `go run ./cmd/browser-install` 修复后实跑通过）。
+
+**五、变异测试实证（已验证，3/3 全部被断言抓住；变异已恢复、临时备份已删除、grep 确认零残留）**
+
+1. `resolveLightModelRoute` 忽略轻量层（等价于 T2b 未实现）→ **5 个用例 FAIL**；
+2. `ai_intent.go` 轻量失败后静默回退重型层 → **FAIL**，精确报「模型服务应恰好收到一次请求，实际 2 次」；
+3. 两个 adapter reader 忽略 `lightErr` 静默回退 → **FAIL**，精确报「轻量层读取失败必须明确返回: err=\<nil\>」。
+
+**六、仍存在的缺口（必须如实声明，不得夸大）**
+
+- 🟡 **转卖预算熔断未接线**：`ResaleAIBudget` **生产零调用方**（全仓 `grep` 只命中 `internal/db/resale_ai_budget.go`、`store.go:78-80`/`:170` 与测试）。解析与写稿目前**只记账、不受熔断**；§9.3.2.1 C.7 描述的预算语义尚未进入调用链。
+- 🟡 **改价回读失败不可感知**：见 §9.7 偏离 20。
+- 🟡 **config 类零请求失败不落库**：见 §9.7 偏离 19。
+- 🟡 **平台写请求最坏 12 次/次改价**（三段 × 4 轮令牌恢复），而非字面的「1 次写请求」：见 §9.7 偏离 21。
+- ❌ **`make cover-browser` 失败（`RUN_BROWSER_INTEGRATION=1`）**——与本批无关的既有缺陷（`internal/browser/` 本批零改动），失败在冻结滑块集成测试的 `duration_ms` 超上限 1300，3/3 稳定复现，根因见 §9.3.2.1 K.3。**本批不得修改冻结 CAPTCHA 文件**，修需用户明确授权并同步实现、测试与冻结规格三处。
+- 🔴 **`Settings` 分片预算已耗尽**：`Settings-*.js` = 32734 字节，距预算 32768 **仅余 34 字节**（见 §9.3.2.1 K.1）；下一批向设置页追加任何运行时逻辑前必须先瘦身或拆块，**不得直接放宽预算**。
+- 🟡 **三方言回归未验证**：`00076_resale_ai_usage.sql` 仅 SQLite 实测，MySQL/Postgres 未验证。
+- 🟡 **未提交**：本批改动全部在工作区，尚无最终中文提交。
+
+#### 9.9.4 已知过期注释（未修，仅登记）
+
+以下两处注释与本批交付后的代码事实不符，**本批不修改**（不在本批变更范围内，且修改它们需单独评估回归面），只登记供后续批次处理：
+
+| 位置 | 过期内容 | 与实际的差异 |
+| --- | --- | --- |
+| `internal/application/settings/service.go:131` | 注释写「`TaskType` 是 text 或 vision」 | 实际白名单已含 `intent`（`internal/db/ai_usage.go:45`、`:58` 三值白名单），且本批新增用户级两表另有自有任务类型（`parse` / `draft`） |
+| `frontend/app/features/settings/models.ts:90` | 注释写「任务类型：text 或 vision」 | 同上，前端用量面板的 `task_type` 实际可能出现 `intent` |
+
+**另记**：本文件 §9.2 现状盘点表中 `:2486` 与 `:2488` 引用的行号已过期（`ai.go` 的预算钩子与记账点现位于 `ai.go:304-311`（`newAIBudgetHook`）与 `:345-359`（`recordAIUsage`）；`db/ai_usage.go:56-58` 现为 `:58` 的三值白名单）。**本批不修正这两行**，下一批修订 §9.2 时一并更新。
+
+#### 9.9.5 实施顺序建议（已完成部分与剩余部分）
+
+| 步骤 | 原计划 | 现状 |
+| --- | --- | --- |
+| 1 | 先做 H 节小提取（`application_ports_accessors.go`），否则后续任何 Port 都会触门禁 | ✅ 已执行（提交 `8717e9e4`，`application_ports.go` 796 → 640，本批新增 Port 后 647） |
+| 2 | 主代理定稿 `api/openapi.yaml` 新 operation → 重新生成 `schema.ts` → 补 `resale.ts` / `readiness.ts` 类型别名 | ✅ 已完成（提交 `b559d4be` + 工作区；`frontend/shared/api-contract/readiness.ts` 已新建） |
+| 3 | 并行启动 T1–T5（写入范围见 §9.3.2.1 J 节，互不重叠） | ✅ 已全部落盘（交付清单见 §9.9.3 一、二） |
+| 4 | 主代理串行收口 I 节全部共享文件，并跑完整门禁（§9.3.2.1 K 节） | ✅ **已完成**：共享文件已收口；**除 `make cover-browser` 外全部门禁已实跑通过**（`make check` 全链 EXIT=0、`make cover` 90.5%、`make cover-frontend` 94.04%、`make frontend`、`make smoke`、`make test-server-race`、`go test ./... -count=1` 60 包全 ok），明细见 §9.3.2.1 K.1 |
+| 5 | 门禁全绿后以**单条最终中文提交**收口 | ❌ **未执行**（改动仍在工作区） |
+
+**剩余工作**：① **`make cover-browser` 仍失败**（既有缺陷，非本批引入，见 §9.3.2.1 K.3）——修需用户明确授权修改冻结 CAPTCHA 文件，本批不得自行处理；② 补三方言回归证据（`00076` 仅 SQLite 实测，MySQL/Postgres 未验证）；③ 在提交信息中如实声明 §9.9.3 第六节列出的已知缺口（预算熔断未接线、回读失败不可感知、config 类零请求不落库、平台写请求最坏 12 次、`Settings` 分片预算耗尽）；④ 以**单条最终中文提交**收口（暂存必须排除 `internal/xianyu/mtop/downshelf_live_probe_test.go`）。
 
 **边卖边迭代提醒（§9.1）**：本批多项设计（买家真实口语、行情噪声形态、未付款改价真实表现）仍需真实交易样本校准；建议在推进本批的同时先用现有能力真实上架跑店，用踩坑数据反哺后续批次。

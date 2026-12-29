@@ -102,6 +102,9 @@ type ResaleAIParser struct {
 	maxTokens int
 	// maxInputRunes 限制送入模型的原文长度，防止超长输入放大费用。
 	maxInputRunes int
+	// recorder 追加转卖 AI 用量摘要；nil 表示不记账，解析行为与未接入记账时逐字一致。
+	// 记账是纯旁路：写入失败只丢弃该错误，绝不把一次成功的解析翻成错误返回。
+	recorder ResaleAIUsageRecorder
 }
 
 // resaleAIChatRequest 是发往 OpenAI 兼容 chat completion 端点的请求载荷；不含任何凭证。
@@ -128,6 +131,19 @@ type resaleAIChatMessage struct {
 type resaleAIChatResponse struct {
 	// Choices 保存服务端给出的候选完成结果。
 	Choices []resaleAIChatChoice `json:"choices"`
+	// Usage 保存上游返回的 token 用量；上游未返回时为 nil，此时各 token 计数按 0 记账。
+	Usage *resaleAIChatUsage `json:"usage"`
+}
+
+// resaleAIChatUsage 是上游 chat completion 响应里的 token 用量块；字段名保持上游原样，不改名。
+// 上游未返回 usage 字段时整个指针为 nil，记账侧据此把三项 token 都按 0 处理，不把缺失当成异常。
+type resaleAIChatUsage struct {
+	// PromptTokens 是本次请求消耗的输入 token 数（单位：token）；上游字段缺失时按 0 记账。
+	PromptTokens int `json:"prompt_tokens"`
+	// CompletionTokens 是本次请求生成的输出 token 数（单位：token）；上游字段缺失时按 0 记账。
+	CompletionTokens int `json:"completion_tokens"`
+	// TotalTokens 是输入与输出 token 的合计（单位：token）；上游字段缺失时按 0 记账。
+	TotalTokens int `json:"total_tokens"`
 }
 
 // resaleAIChatChoice 是候选完成结果，兼容 chat message 与旧式 text 响应。
@@ -188,22 +204,43 @@ func NewResaleAIParser(config AIConfigReader) (*ResaleAIParser, error) {
 	}, nil
 }
 
+// NewResaleAIParserWithRecorder 构造带用量记账的选品解析适配器。
+// config 与 recorder 任一为 nil 时立即返回错误，避免半构造对象被使用。
+// 内部先走 NewResaleAIParser 再装 recorder，保证两条构造路径的默认值完全一致。
+func NewResaleAIParserWithRecorder(config AIConfigReader, recorder ResaleAIUsageRecorder) (*ResaleAIParser, error) {
+	if recorder == nil {
+		return nil, errors.New("选品解析依赖 AI 用量记账端口不能为空")
+	}
+	// parser、constructErr 保存基础解析器的构造结果与失败原因；失败时原样上抛，不在这里改写错误文本。
+	parser, constructErr := NewResaleAIParser(config)
+	if constructErr != nil {
+		return nil, constructErr
+	}
+	parser.recorder = recorder
+	return parser, nil
+}
+
 // Parse 把整段粘贴文本解析为结构化候选；rawText 去除首尾空白后为空时返回应用层 ValidationError。
 // userID 是发起解析的用户，只用于按该用户身份受控读取敏感 AI 配置，不参与任何业务判断。
 // 未配置地址、密钥或模型时直接失败且不发请求；模型返回无法解析的内容时返回错误，由应用层降级为人工填写。
 // 任何错误信息都不包含 API 密钥。
 func (p *ResaleAIParser) Parse(ctx context.Context, userID int64, rawText string) (resaleapp.ParsedCandidate, error) {
 	if p == nil || p.config == nil || p.newHTTPClient == nil {
+		// 未装配不记账：此时既没有使用者归属也没有模型名，记账只会产生一条无法统计的废行。
 		return resaleapp.ParsedCandidate{}, errors.New("选品解析适配器未初始化")
 	}
 	// trimmed 是去除首尾空白后的原文；空白文本不消耗模型额度。
 	trimmed := strings.TrimSpace(rawText)
 	if trimmed == "" {
+		// 空白原文不记账：调用方连配置都没走到，没有模型名也没有任何模型消耗，属于输入校验而不是模型调用。
 		return resaleapp.ParsedCandidate{}, &resaleapp.ValidationError{Message: "候选文本不能为空"}
 	}
 	// baseURL、apiKey、model 保存该用户当前生效的连接配置；apiKey 只用于请求头，不进入任何日志与错误。
 	baseURL, apiKey, model, configErr := p.config.AIConfig(ctx, userID)
 	if configErr != nil {
+		// 零请求的配置失败同样记账：账本必须能区分「配置不可用」与「模型调用失败」；
+		// 此时没有任何请求发出，耗时按 0 记账，且没有模型名与地址可记。
+		recordResaleAIParseUsage(ctx, p.recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.ParsedCandidate{}, fmt.Errorf("读取 AI 配置失败: %w", configErr)
 	}
 	// normalizedURL 是去掉末尾斜杠的端点地址。
@@ -213,28 +250,46 @@ func (p *ResaleAIParser) Parse(ctx context.Context, userID int64, rawText string
 	// normalizedModel 是去除首尾空白后的模型名称。
 	normalizedModel := strings.TrimSpace(model)
 	if normalizedKey == "" || normalizedModel == "" {
+		// 配置不全同样是零请求失败：按 config 分类记账，耗时为 0，绝不为此发出任何请求。
+		recordResaleAIParseUsage(ctx, p.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.ParsedCandidate{}, errors.New("未配置 AI API Key 或模型")
 	}
 	if normalizedURL == "" {
+		// 地址缺失同样是零请求失败：按 config 分类记账，耗时为 0。
+		recordResaleAIParseUsage(ctx, p.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.ParsedCandidate{}, errors.New("未配置 AI API 地址")
 	}
 	// maxTokens、maxInputRunes 是本次解析生效的生成上限与输入上限。
 	maxTokens, maxInputRunes := p.effectiveLimits()
+	// start 是本次出站请求的计时起点。计时只包住 requestCompletion 这一段：
+	// 账本字段 DurationMS 的语义是「本次请求从发出到收到响应的耗时」，不含本地配置读取与本地解码；
+	// 这样零请求的配置失败天然得到 0，也不需要改 requestCompletion 的签名去影响共用同一形状的其它适配器。
+	start := time.Now()
 	// raw 是受大小上限约束的模型响应正文。
 	raw, requestErr := p.requestCompletion(ctx, normalizedURL, normalizedKey, normalizedModel, trimmed, maxTokens, maxInputRunes)
+	// durationMS 是本次请求的实测耗时（毫秒）；失败与成功都记同一个实测值，失败时 token 一律按 0 记账。
+	durationMS := time.Since(start).Milliseconds()
 	if requestErr != nil {
+		// 阶段标签由 requestCompletion 内部的失败点附加，这里只做归类，不改写对外错误文本。
+		recordResaleAIParseUsage(ctx, p.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, durationMS, resaleAIFailureKind(ctx, requestErr, ""))
 		return resaleapp.ParsedCandidate{}, requestErr
 	}
-	// content、extractErr 保存从响应中提取出的模型正文及提取失败原因。
-	content, extractErr := extractResaleAIChatContent(raw)
+	// content、usage、extractErr 保存从响应中提取出的模型正文、上游 token 用量及提取失败原因。
+	content, usage, extractErr := extractResaleAIChatContentWithUsage(raw)
 	if extractErr != nil {
+		// 提取失败说明正文不可用，token 一律按 0 记账，避免把无法归属的用量挂到使用者头上。
+		recordResaleAIParseUsage(ctx, p.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, durationMS, resaleAIFailureKind(ctx, extractErr, ""))
 		return resaleapp.ParsedCandidate{}, extractErr
 	}
 	// payload、decodeErr 保存解析后的模型 JSON 载荷及解析失败原因。
 	payload, decodeErr := decodeResaleAICandidate(content)
 	if decodeErr != nil {
+		// 模型正文不是结构化字段属于解码失败；上游已返回的 token 用量已消耗，仍按 0 记账以保持失败口径一致。
+		recordResaleAIParseUsage(ctx, p.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, durationMS, resaleAIErrorKindDecode)
 		return resaleapp.ParsedCandidate{}, decodeErr
 	}
+	// 成功记账：errorKind 传空串即表示成功，token 取自上游用量（上游未返回 usage 时三项均为 0）。
+	recordResaleAIParseUsage(ctx, p.recorder, userID, normalizedURL, normalizedModel, usage, durationMS, "")
 	return normalizeResaleCandidate(payload, trimmed, maxInputRunes), nil
 }
 
@@ -252,11 +307,12 @@ func (p *ResaleAIParser) effectiveLimits() (int, int) {
 }
 
 // requestCompletion 发送一次 chat completion 请求并返回受限读取后的响应正文；密钥只出现在请求头。
+// 返回的错误都带受控阶段标签，供用量记账归类；Error() 文本与引入标签之前逐字一致。
 func (p *ResaleAIParser) requestCompletion(ctx context.Context, baseURL, apiKey, model, rawText string, maxTokens, maxInputRunes int) ([]byte, error) {
 	// client 是经过地址校验的出站客户端。
 	client, clientErr := p.newHTTPClient(baseURL)
 	if clientErr != nil {
-		return nil, fmt.Errorf("AI API 地址无效: %w", clientErr)
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, fmt.Errorf("AI API 地址无效: %w", clientErr))
 	}
 	// input、truncated 保存裁剪到长度上限后的原文与是否发生截断。
 	input, truncated := clipResaleRunes(rawText, maxInputRunes)
@@ -273,12 +329,12 @@ func (p *ResaleAIParser) requestCompletion(ctx context.Context, baseURL, apiKey,
 		Temperature: 0,
 	})
 	if marshalErr != nil {
-		return nil, fmt.Errorf("构造解析请求失败: %w", marshalErr)
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, fmt.Errorf("构造解析请求失败: %w", marshalErr))
 	}
 	// request、requestErr 保存绑定调用方取消信号的 HTTP 请求及其创建错误。
 	request, requestErr := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(body))
 	if requestErr != nil {
-		return nil, requestErr
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, requestErr)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
@@ -287,17 +343,17 @@ func (p *ResaleAIParser) requestCompletion(ctx context.Context, baseURL, apiKey,
 	// response、doErr 保存远端响应及连接、取消或超时错误。
 	response, doErr := client.Do(request)
 	if doErr != nil {
-		return nil, fmt.Errorf("调用 AI 解析失败: %w", doErr)
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, fmt.Errorf("调用 AI 解析失败: %w", doErr))
 	}
 	defer response.Body.Close()
 	// raw 是限制大小后读取的响应正文。
 	raw, readErr := readResaleAIResponseBody(response.Body)
 	if readErr != nil {
-		return nil, readErr
+		return nil, wrapResaleAIStageError(resaleAIErrorKindRequestError, readErr)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		// 远端正文不回显给调用方，避免把上游返回的敏感内容带进候选提示。
-		return nil, fmt.Errorf("AI 解析请求失败: HTTP %d", response.StatusCode)
+		return nil, newResaleAIStageError(resaleAIErrorKindHTTPStatus, fmt.Sprintf("AI 解析请求失败: HTTP %d", response.StatusCode))
 	}
 	return raw, nil
 }
@@ -316,28 +372,43 @@ func readResaleAIResponseBody(reader io.Reader) ([]byte, error) {
 }
 
 // extractResaleAIChatContent 从 OpenAI 兼容响应中提取模型回复文本，兼容字符串、内容块数组与旧式 text。
+// 签名与行为保持不变：用量记账走 extractResaleAIChatContentWithUsage，本函数只做薄封装并丢弃用量。
 func extractResaleAIChatContent(raw []byte) (string, error) {
+	// content、_、extractErr 分别是模型正文、被丢弃的上游用量与提取失败原因。
+	content, _, extractErr := extractResaleAIChatContentWithUsage(raw)
+	return content, extractErr
+}
+
+// extractResaleAIChatContentWithUsage 在单次解码里同时取回模型正文与上游 token 用量。
+// raw 是受大小上限约束的响应正文；返回的正文与 extractResaleAIChatContent 逐字一致，
+// 用量在提取失败时返回零值（上游可能根本没给 usage），失败原因带受控阶段标签供记账归类。
+func extractResaleAIChatContentWithUsage(raw []byte) (string, resaleAIChatUsage, error) {
 	// payload 保存解析后的兼容响应。
 	var payload resaleAIChatResponse
 	// decodeErr 表示响应正文不是合法 JSON；此时无法判断远端是否真的返回了候选内容。
 	decodeErr := json.Unmarshal(raw, &payload)
 	if decodeErr != nil {
-		return "", errors.New("AI 解析响应不是合法的 JSON")
+		return "", resaleAIChatUsage{}, newResaleAIStageError(resaleAIErrorKindDecode, "AI 解析响应不是合法的 JSON")
+	}
+	// usage 是上游返回的 token 用量；上游未返回 usage 字段时为 nil，按零值记账而不是当成异常。
+	var usage resaleAIChatUsage
+	if payload.Usage != nil {
+		usage = *payload.Usage
 	}
 	if len(payload.Choices) == 0 {
-		return "", errors.New("AI 解析响应没有返回任何候选内容")
+		return "", resaleAIChatUsage{}, newResaleAIStageError(resaleAIErrorKindEmptyContent, "AI 解析响应没有返回任何候选内容")
 	}
 	// choice 是首个候选结果；结构化提取只需要一个答案。
 	choice := payload.Choices[0]
 	// content 是首个候选中可用的正文。
 	content := extractResaleAIMessageText(choice.Message.Content)
 	if content != "" {
-		return content, nil
+		return content, usage, nil
 	}
 	if strings.TrimSpace(choice.Text) != "" {
-		return strings.TrimSpace(choice.Text), nil
+		return strings.TrimSpace(choice.Text), usage, nil
 	}
-	return "", errors.New("AI 解析响应没有可解析的正文")
+	return "", resaleAIChatUsage{}, newResaleAIStageError(resaleAIErrorKindEmptyContent, "AI 解析响应没有可解析的正文")
 }
 
 // extractResaleAIMessageText 从字符串或内容块数组中提取文本；未知形状按空文本处理。

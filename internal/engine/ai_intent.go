@@ -6,6 +6,7 @@
 //
 // 本文件每次调用最多产生一次模型请求（intentCallsPerAggregation 硬上限），
 // 且必须复用 requestAICompletion 的预算钩子与用量记账，不得绕过。
+// 本文件属于轻量层用例：模型名由 ai_model_route.go 的层路由决定（ai_light_model 优先，回退 ai_model）。
 package engine
 
 import (
@@ -210,8 +211,9 @@ func consumeIntentBudget(ctx context.Context) bool {
 
 // extractBuyerIntent 执行一次意图提取模型调用；任何失败都确定性回退到正则判定。
 // 该方法每次调用最多发出 intentCallsPerAggregation 次模型请求：先由调用方传入的 alreadyUsed 计数守卫，
-// 再由 context 上的聚合计数器强制拦截同一聚合内的重复调用，并经 requestAICompletion 复用预算钩子与用量记账
+// 再由 context 上的聚合计数器强制拦截同一聚合内的重复调用，并经 requestAICompletionRouted 复用预算钩子与用量记账
 // （任务类型为 intent）。预算耗尽返回 nil 响应时同样走回退。
+// 本方法属于轻量层用例：优先使用 ai_light_model，未配置时回退 ai_model；已配置但调用失败时不得静默改用重型模型。
 // ctx 是本次议价的取消边界；m 是聚合后的买家消息；aiCfg 是模型连接配置；
 // cfg 提供预算上限配置；alreadyUsed 是本次聚合回复已消耗的意图提取调用次数，
 // 调用方必须传入本次聚合内的实际已用次数，防止同一聚合被重复调用。
@@ -228,12 +230,23 @@ func (a *AIReplierImpl) extractBuyerIntent(ctx context.Context, m ChatMessage, a
 		return fallbackBuyerIntent(m.Text)
 	}
 	history = boundAIConversationHistory(history, m.Text)
+	// lightModel、lightErr 分别是本次应覆盖的轻量层模型名与读取设置失败的原因。
+	// 读取失败属于配置链路问题：不得静默改用重型模型（否则使用者以为轻量层在生效、实际一直按贵模型计费），
+	// 因此直接走确定性回退。
+	lightModel, lightErr := a.lightModelOverride(ctx)
+	if lightErr != nil {
+		a.logger.Warn("读取轻量层模型配置失败，回退正则判定", "reason", lightErr)
+		return fallbackBuyerIntent(m.Text)
+	}
+	// route 是本次意图提取生效的层选择；轻量层未配置时文本层逐字等于重型层模型名。
+	route := resolveLightModelRoute(aiCfg, lightModel)
 	// resp 是意图提取的模型响应；requestErr 是调用失败原因。
 	// 任务类型固定为 intent，且禁止传输层重试：一次调用严格对应一次 HTTP 尝试。
-	resp, requestErr := a.requestAICompletion(ctx, m, aiCfg, history, intentExtractionPrompt, cfg.MaxCompletionTokens, cfg, aiTaskTypeIntent, true)
+	// 轻量模型已配置但调用失败时同样不得静默改用重型模型，直接走确定性回退并由自检暴露。
+	resp, requestErr := a.requestAICompletionRouted(ctx, m, aiCfg, route, history, intentExtractionPrompt, cfg.MaxCompletionTokens, cfg, aiTaskTypeIntent, true)
 	if requestErr != nil || resp == nil || len(resp.Choices) == 0 {
 		if requestErr != nil {
-			a.logger.Warn("意图提取调用失败，回退正则判定", "reason", requestErr)
+			a.logger.Warn("意图提取调用失败，回退正则判定", "reason", requestErr, "model", route.textModel)
 		}
 		return fallbackBuyerIntent(m.Text)
 	}

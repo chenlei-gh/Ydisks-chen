@@ -3,6 +3,7 @@ import {
   addResaleCandidate,
   addResaleInspection,
   addResaleReturn,
+  adoptResaleListedItem,
   createPurchaseFromCandidate,
   createResaleDraft,
   createResalePurchase,
@@ -16,6 +17,7 @@ import {
   listResaleCandidates,
   listResaleDrafts,
   listResaleInspections,
+  listResaleListedItems,
   listResalePressures,
   listResalePurchases,
   listResaleRepriceEvents,
@@ -27,6 +29,7 @@ import {
   recommendDraftCategory,
   registerResaleSale,
   repriceResaleDraft,
+  repriceResaleListedItem,
   saveResaleCostSettings,
   screenResaleCandidate,
   screenResaleCandidatesBatch,
@@ -37,7 +40,13 @@ import {
   updateResaleDraft,
   updateResalePurchase,
 } from './api';
-import { RESALE_REPRICE_EVENTS_DEFAULT_LIMIT } from './types';
+import {
+  RESALE_LISTED_ITEM_ADOPTION_CONFLICT,
+  RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_HINT,
+  RESALE_LISTED_ITEM_REPRICE_CIRCUIT_OPEN,
+  RESALE_LISTED_ITEM_REPRICE_RATE_LIMITED,
+  RESALE_REPRICE_EVENTS_DEFAULT_LIMIT,
+} from './types';
 import type {
   ResaleAccountOption,
   ResaleCandidate,
@@ -49,6 +58,10 @@ import type {
   ResaleDraftDraft,
   ResaleInspection,
   ResaleInspectionDraft,
+  ResaleListedItem,
+  ResaleListedItemAdoptionDraft,
+  ResaleListedItemAdoptionResult,
+  ResaleListedItemRepriceResult,
   ResaleMarketSearchResult,
   ResalePressure,
   ResaleProfitSummary,
@@ -1706,4 +1719,246 @@ export const useResaleProfits = (): ResaleProfitsHookResult => {
   }, []);
 
   return { summary, pressures, loading, error, loadProfits, loadPressures };
+};
+
+// ResaleListedItemAdoptionHookResult 描述老商品接入面板需要的在售商品读取、提交与结论状态。
+export type ResaleListedItemAdoptionHookResult = {
+  /** listedItems 是当前唯一有效读取返回的本地在售商品；该读取零平台请求。 */
+  listedItems: ResaleListedItem[];
+  /** loading 表示在售商品读取是否正在等待。 */
+  loading: boolean;
+  /** submitting 表示接入请求是否正在等待。 */
+  submitting: boolean;
+  /** error 是最近一次真实请求的用户可见错误；409 一律改写为固定中文文案，不透出上游原始报错。 */
+  error: string;
+  /** result 是最近一次成功接入的结论；三个能力标记与 notices 必须由页面原样完整展示。 */
+  result: ResaleListedItemAdoptionResult | null;
+  /** loadListedItems 取消旧读取并加载当前用户的本地在售商品；cookieId 省略时读取全部账号。 */
+  loadListedItems: (cookieId?: string) => Promise<void>;
+  /** adoptListedItem 提交一次接入；未勾选发货确认时拒绝发起任何请求并返回 null。 */
+  adoptListedItem: (draft: ResaleListedItemAdoptionDraft) => Promise<ResaleListedItemAdoptionResult | null>;
+};
+
+// ResaleListedItemRepriceHookResult 描述老商品改价面板需要的草稿占用核对、改价与结论状态。
+export type ResaleListedItemRepriceHookResult = {
+  /** drafts 是当前用户的全部上架草稿，仅用于判断某张采购单是否已被草稿占用；该读取零平台请求。 */
+  drafts: ResaleDraft[];
+  /** checkingDrafts 表示草稿占用核对是否正在等待。 */
+  checkingDrafts: boolean;
+  /** repricing 表示改价请求是否正在等待。 */
+  repricing: boolean;
+  /** repriceError 是最近一次改价失败的中文提示；429 与 409 必须可区分。 */
+  repriceError: string;
+  /** result 是最近一次成功改价的直接结论；skipped 与 appliedPrice 为 "0.00" 时页面不得渲染成零元。 */
+  result: ResaleListedItemRepriceResult | null;
+  /** loadDraftsForReprice 取消旧读取并核对哪些采购单已有上架草稿。 */
+  loadDraftsForReprice: () => Promise<void>;
+  /** repriceListedItem 在页面已二次确认的前提下发起恰好一次改价；confirm 由本函数固定为 true。 */
+  repriceListedItem: (purchaseId: number, price: string) => Promise<ResaleListedItemRepriceResult | null>;
+};
+
+// readErrorStatus 读取错误对象上的 HTTP 状态码；网络中断、超时与取消等非契约错误没有该字段，一律回落为 0。
+const readErrorStatus = (error: /* error 是本次请求抛出的原始失败原因，可能是契约错误也可能是网络错误。 */ unknown): number => {
+  // statusCandidate 是错误对象上可能存在的状态码字段；共享 HTTP 客户端的契约错误把它暴露为只读数字。
+  const statusCandidate = (error as { /* status 是共享 HTTP 客户端契约错误暴露的只读状态码；非契约错误可能完全没有该字段。 */ status?: unknown } | null)?.status;
+  return typeof statusCandidate === 'number' ? statusCandidate : 0;
+};
+
+// describeListedItemAdoptionFailure 把一次接入失败翻译成使用者可执行的中文提示。
+// 409 一律改写为固定文案：服务端只给固定文案、不透出仓储与 SQL 细节，页面与 Hook 都不得把上游原始报错直接展示给使用者。
+const describeListedItemAdoptionFailure = (error: /* error 是本次接入抛出的原始失败原因。 */ unknown): string => {
+  if (readErrorStatus(error) === 409) return RESALE_LISTED_ITEM_ADOPTION_CONFLICT;
+  return error instanceof Error ? error.message : '未知错误';
+};
+
+// describeListedItemRepriceFailure 把一次老商品改价失败翻译成可区分的中文提示。
+// 429 表示频率受限、等待后可能恢复；409 表示熔断或结果不确定、禁止自动重放；两者必须一眼可区分。
+const describeListedItemRepriceFailure = (error: /* error 是本次改价抛出的原始失败原因。 */ unknown): string => {
+  // status 是本次失败的 HTTP 状态码；非契约错误回落为 0，按最保守的原始文案处理。
+  const status = readErrorStatus(error);
+  if (status === 429) return RESALE_LISTED_ITEM_REPRICE_RATE_LIMITED;
+  if (status === 409) return RESALE_LISTED_ITEM_REPRICE_CIRCUIT_OPEN;
+  return error instanceof Error ? error.message : '未知错误';
+};
+
+// useResaleListedItemAdoption 集中管理老商品接入的读取、提交与取消；接入请求零平台请求，只读本地 item_info 事实。
+// 发货确认是硬门禁：本 Hook 在未勾选时直接拒绝发起请求，页面不得依赖服务端 409 充当唯一提醒。
+export const useResaleListedItemAdoption = (): ResaleListedItemAdoptionHookResult => {
+  // listedItems 保存当前唯一有效读取返回的本地在售商品。
+  const [listedItems, setListedItems] = useState<ResaleListedItem[]>([]);
+  // loading 表示在售商品读取正在进行。
+  const [loading, setLoading] = useState(false);
+  // submitting 表示接入请求正在进行。
+  const [submitting, setSubmitting] = useState(false);
+  // error 保存最近一次真实请求失败的用户可见错误。
+  const [error, setError] = useState('');
+  // result 保存最近一次成功接入的结论；尚未接入时为 null。
+  const [result, setResult] = useState<ResaleListedItemAdoptionResult | null>(null);
+  // listControllerRef 保存当前在售商品读取控制器，重新读取时先取消旧请求。
+  const listControllerRef = useRef<AbortController | null>(null);
+  // listGenerationRef 标记在售商品读取的最新代次，旧响应不能覆盖最新列表。
+  const listGenerationRef = useRef(0);
+  // submitControllerRef 保存当前接入请求控制器，卸载时必须取消。
+  const submitControllerRef = useRef<AbortController | null>(null);
+  // submitInFlightRef 保证同一时刻最多一个接入请求；接入会写入采购单，重复提交会多建一张单。
+  const submitInFlightRef = useRef(false);
+  // mountedRef 防止卸载后的异步回调修改 React 状态。
+  const mountedRef = useRef(true);
+
+  // loadListedItems 取消旧读取并只允许最新代次写入在售商品列表。
+  const loadListedItems = useCallback(/* loadListedItemsCallback 只允许最新在售商品读取写入面板状态。 */ async (cookieId?: string): Promise<void> => {
+    // generation 保存本次在售商品读取的最新代次。
+    const generation = ++listGenerationRef.current;
+    listControllerRef.current?.abort();
+    // controller 控制本次在售商品读取请求的取消生命周期。
+    const controller = new AbortController();
+    listControllerRef.current = controller;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError('');
+    }
+    try {
+      // items 保存本次读取返回的本地在售商品；该读取零平台请求。
+      const items = await listResaleListedItems(cookieId, { signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === listGenerationRef.current) setListedItems(items);
+    } catch (/* itemsError 是本次在售商品读取失败原因。 */ itemsError) {
+      if (!isAbortError(itemsError) && mountedRef.current && generation === listGenerationRef.current) {
+        setError((itemsError as Error).message);
+        throw itemsError;
+      }
+    } finally {
+      if (mountedRef.current && generation === listGenerationRef.current) setLoading(false);
+    }
+  }, []);
+
+  // adoptListedItem 在使用者已勾选发货确认的前提下提交恰好一次接入；未勾选时既不发请求也不写入任何错误以外的结论。
+  const adoptListedItem = useCallback(/* adoptListedItemCallback 提交一次老商品接入并把结论交给页面原样展示。 */ async (draft: ResaleListedItemAdoptionDraft): Promise<ResaleListedItemAdoptionResult | null> => {
+    if (!draft.confirmPhysicalShipment) {
+      if (mountedRef.current) setError(RESALE_LISTED_ITEM_ADOPTION_SHIPMENT_HINT);
+      return null;
+    }
+    if (submitInFlightRef.current) return null;
+    submitInFlightRef.current = true;
+    setSubmitting(true);
+    setError('');
+    // controller 控制本次接入请求的取消生命周期；取消后服务端可能已写入采购单，因此页面不得因取消而自动重放。
+    const controller = new AbortController();
+    submitControllerRef.current = controller;
+    try {
+      // adoption 保存本次接入的直接结论；三个能力标记与 notices 必须原样展示。
+      const adoption = await adoptResaleListedItem(draft, { signal: controller.signal });
+      if (controller.signal.aborted || !mountedRef.current) return null;
+      setResult(adoption);
+      return adoption;
+    } catch (/* adoptionError 是本次接入失败原因；409 一律改写为固定中文文案。 */ adoptionError) {
+      if (isAbortError(adoptionError)) return null;
+      if (mountedRef.current) setError(describeListedItemAdoptionFailure(adoptionError));
+      throw adoptionError;
+    } finally {
+      submitInFlightRef.current = false;
+      if (mountedRef.current) setSubmitting(false);
+    }
+  }, []);
+
+  useEffect(/* 当前副作用管理组件挂载状态，并在卸载时取消请求和推进代次。 */ () => {
+    // mountedRef 在 effect 重新建立时恢复为可写状态，兼容 React StrictMode 的开发期模拟重挂载。
+    mountedRef.current = true;
+    return /* 当前清理函数释放所有请求控制器并推进代次。 */ () => {
+      mountedRef.current = false;
+      ++listGenerationRef.current;
+      listControllerRef.current?.abort();
+      submitControllerRef.current?.abort();
+    };
+  }, []);
+
+  return { listedItems, loading, submitting, error, result, loadListedItems, adoptListedItem };
+};
+
+// useResaleListedItemReprice 集中管理老商品改价的草稿占用核对、提交与取消；本 Hook 不提供任何批量或列表改价入口。
+// 改价会真实改变线上在售价格，因此 confirm 固定为 true，页面必须在确认框里完成二次确认后才能调用。
+export const useResaleListedItemReprice = (): ResaleListedItemRepriceHookResult => {
+  // drafts 保存当前用户的全部上架草稿；页面据此判断某张采购单是否应改走草稿改价。
+  const [drafts, setDrafts] = useState<ResaleDraft[]>([]);
+  // checkingDrafts 表示草稿占用核对正在进行。
+  const [checkingDrafts, setCheckingDrafts] = useState(false);
+  // repricing 表示改价请求正在进行。
+  const [repricing, setRepricing] = useState(false);
+  // repriceError 保存最近一次改价失败的中文提示。
+  const [repriceError, setRepriceError] = useState('');
+  // result 保存最近一次成功改价的直接结论；尚未改价时为 null。
+  const [result, setResult] = useState<ResaleListedItemRepriceResult | null>(null);
+  // draftsControllerRef 保存当前草稿占用核对控制器，重新核对时先取消旧请求。
+  const draftsControllerRef = useRef<AbortController | null>(null);
+  // draftsGenerationRef 标记草稿占用核对的最新代次，旧响应不能覆盖最新结论。
+  const draftsGenerationRef = useRef(0);
+  // repriceControllerRef 保存当前改价请求控制器，卸载时必须取消。
+  const repriceControllerRef = useRef<AbortController | null>(null);
+  // repriceInFlightRef 保证同一时刻最多一次平台改价请求；平台频率约束要求从源头限流，不能靠取消已发出的请求。
+  const repriceInFlightRef = useRef(false);
+  // mountedRef 防止卸载后的异步回调修改 React 状态。
+  const mountedRef = useRef(true);
+
+  // loadDraftsForReprice 取消旧读取并只允许最新代次写入草稿占用事实；该读取零平台请求。
+  const loadDraftsForReprice = useCallback(/* loadDraftsForRepriceCallback 只允许最新草稿占用核对写入面板状态。 */ async (): Promise<void> => {
+    // generation 保存本次草稿占用核对的最新代次。
+    const generation = ++draftsGenerationRef.current;
+    draftsControllerRef.current?.abort();
+    // controller 控制本次草稿占用核对请求的取消生命周期。
+    const controller = new AbortController();
+    draftsControllerRef.current = controller;
+    if (mountedRef.current) {
+      setCheckingDrafts(true);
+      setRepriceError('');
+    }
+    try {
+      // loaded 保存本次核对返回的上架草稿；只用于判断采购单是否已被草稿占用。
+      const loaded = await listResaleDrafts({ signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current && generation === draftsGenerationRef.current) setDrafts(loaded);
+    } catch (/* draftsError 是本次草稿占用核对失败原因。 */ draftsError) {
+      if (!isAbortError(draftsError) && mountedRef.current && generation === draftsGenerationRef.current) {
+        setRepriceError((draftsError as Error).message);
+        throw draftsError;
+      }
+    } finally {
+      if (mountedRef.current && generation === draftsGenerationRef.current) setCheckingDrafts(false);
+    }
+  }, []);
+
+  // repriceListedItem 在页面已二次确认的前提下发起恰好一次老商品改价；一次调用对应一件商品，调用方不得用循环扇出。
+  const repriceListedItem = useCallback(/* repriceListedItemCallback 发起一次老商品改价并把结论交给页面。 */ async (purchaseId: number, price: string): Promise<ResaleListedItemRepriceResult | null> => {
+    if (repriceInFlightRef.current) return null;
+    repriceInFlightRef.current = true;
+    setRepricing(true);
+    setRepriceError('');
+    // controller 控制本次改价请求的取消生命周期；取消后平台可能已收到请求，因此页面不得因取消而自动重放。
+    const controller = new AbortController();
+    repriceControllerRef.current = controller;
+    try {
+      // outcome 保存本次改价的直接结论；金额是服务端给出的元字符串，页面不重算。
+      const outcome = await repriceResaleListedItem(purchaseId, price, true, { signal: controller.signal });
+      if (controller.signal.aborted || !mountedRef.current) return null;
+      setResult(outcome);
+      return outcome;
+    } catch (/* outcomeError 是本次改价失败原因；429 与 409 必须给出可区分的中文提示。 */ outcomeError) {
+      if (isAbortError(outcomeError)) return null;
+      if (mountedRef.current) setRepriceError(describeListedItemRepriceFailure(outcomeError));
+      throw outcomeError;
+    } finally {
+      repriceInFlightRef.current = false;
+      if (mountedRef.current) setRepricing(false);
+    }
+  }, []);
+
+  useEffect(/* 当前副作用管理组件挂载状态，并在卸载时取消请求和推进代次。 */ () => {
+    // mountedRef 在 effect 重新建立时恢复为可写状态，兼容 React StrictMode 的开发期模拟重挂载。
+    mountedRef.current = true;
+    return /* 当前清理函数释放所有请求控制器并推进代次。 */ () => {
+      mountedRef.current = false;
+      ++draftsGenerationRef.current;
+      draftsControllerRef.current?.abort();
+      repriceControllerRef.current?.abort();
+    };
+  }, []);
+
+  return { drafts, checkingDrafts, repricing, repriceError, result, loadDraftsForReprice, repriceListedItem };
 };
