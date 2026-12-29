@@ -2918,11 +2918,13 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | `make smoke` | **通过**（「冒烟通过」，`SMOKE_EXIT=0`） | 此前因本机 Chromium 崩溃失败；本会话已用 `go run ./cmd/browser-install` 修复后实跑通过 |
 | `make test-server-race` | **通过**（`ok internal/server 6.792s`，`RACE_EXIT=0`） | — |
 | `git diff --check` | **通过**（`DIFFCHECK_EXIT=0`） | — |
-| `make cover-browser`（`RUN_BROWSER_INTEGRATION=1`） | ❌ **失败**（`BROWSER_EXIT=2`） | **与本批无关的既有缺陷**，见 K.3 |
+| `make cover-browser`（`RUN_BROWSER_INTEGRATION=1`） | ✅ **已转绿**（`COVER_BROWSER_EXIT=0`，`ok internal/browser 32.926s coverage: 64.2%`） | 本批提交后经**用户明确授权**的方案 A 收口（实现零改动，仅修正集成断言墙钟上限与冻结规格口径），见 K.3 |
 
 **🔴 `Settings` 分片预算已耗尽（已验证）**：加入轻量模型输入框后 `Settings-CcK4vw9I.js` 达 **32734 字节**，距 `PAGE_CHUNK_BUDGETS.Settings = 32 * 1024 = 32768` **仅余 34 字节**。当前未超预算（`bundleBoundary.test.ts` 实跑通过），但**任何后续向设置页追加运行时逻辑都会立即超预算**。下一批若要再加设置项，必须先按 `ResaleDrafts` 的既有做法做零风险瘦身（提取重复类名常量）或在 `vite.config.ts` 的 `manualChunks` 中拆块，**不得直接放宽预算**。
 
-**K.3 `make cover-browser` 失败根因（已验证，与本批无关；🔴 冻结文件，本批不得修改）**
+**K.3 `make cover-browser` 失败根因与方案 A 收口（已验证；🔴 冻结文件，仅限用户明确授权范围内修改）**
+
+**一、失败根因（已验证，本批提交前状态）**
 
 - **失败点**：`TestReferencePlaywrightSliderBrowserIntegration`（`internal/browser/token_captcha_fallback_integration_test.go:125`），报错「真实轨迹应包含连续多点、提速后的墙钟范围、半轨道高度纵向范围和受控超调」，**只有 `duration_ms` 一项超限**（断言上限 `durationMS > 1300`）。
 - **本批无关的证据**：`git status --porcelain internal/browser/` 与 `git diff --stat -- internal/browser/` **均为空**（本批对 `internal/browser/` 零改动）。
@@ -2934,10 +2936,34 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 2 | 106 ✅ | **1684** ❌ | 22 ✅ | 6 ✅ |
 | 3 | 97 ✅ | **1596** ❌ | 22 ✅ | 10 ✅ |
 
-- **根因（已验证）**：历史提交 `a058a0e2`「主引擎滑块高层轨迹点数提升到 60 至 90 个」（2026-10-20，经用户明确授权）把 `moveCount` 断言下限从 `8` 提到 `60`，**但墙钟上限 `durationMS > 1300` 未同步调整**（该提交 diff 中 `1300` 前后完全一致）。`internal/browser/slider.go:36-37` 的目标窗口是 `sliderMovementMinDuration = 550ms` / `sliderMovementMaxDuration = 1050ms`，而 `slider.go:154` 的 `eventCount` 按 `segmentDuration / 15ms * 1.34` 展开，60–90 个锚点使实际 CDP 事件总数显著增加，**实际墙钟（1428–2094ms）超出 1050ms 目标窗口并击穿 1300ms 断言上限**。
-- **其余维度全部精确命中**：`vertical_span=22` 三次完全一致（冻结规格第 3.3 节要求的「滑轨高度 1/2」），`moves` 与 `overshoot` 均在范围内 → **轨迹逻辑本身正确，失败仅源于墙钟耗时与断言上限不匹配**。
-- **🔴 处理约束**：`internal/browser/slider.go`、`slider_test.go`、`token_captcha*.go` 及其测试是**冻结 CAPTCHA 文件**（见 `docs/slider-captcha-frozen-spec.md`）。本批**不得**修改实现、断言或轨迹参数。修需用户**在当前任务中明确授权**，且必须同步更新实现、测试与冻结规格三处。
-- **历史文档已记录此失败**：本文件 §6.1 起的多处批次记录均已登记「冻结滑块集成测试 `duration_ms` 超过上限 1300」为既有失败，本轮实跑结果与历史记录一致，**不是本批引入的回归**。
+- **历史来源（已验证，git log -L 实查）**：`1300` 由 `55904cc4`（`8–12` 锚点时代）引入；`a058a0e2`「主引擎滑块高层轨迹点数提升到 60 至 90 个」（2026-10-20，经用户明确授权）把 `moveCount` 断言下限从 `8` 提到 `60`，**但墙钟上限 `durationMS > 1300` 未同步调整**（该提交 diff 中 `1300` 前后完全一致），而其提交信息却写「墙钟上限未放宽」——这正是断言与实现矛盾的历史起点。
+- **物理根因（已验证，从代码推导，非推测）**：`expandContinuousTrajectory` 每段 `eventCount = max(1, ceil(segmentDuration / 15ms × 1.34))`，事件总数上界 ≈ `1050/15×1.34 + 锚点数` ≈ `139`（实测 max `138` 吻合）。而 `slider.go:523` 的墙钟补偿 `delay := scheduledElapsed - time.Since(movementStarted)` 在单事件 `Playwright → Node driver → CDP` 往返耗时（约 `14–18ms`）大于该事件计划延迟（平均约 `7ms`）时全部落空（`delay ≤ 0` 直接跳过 sleep），因此**实测墙钟 ≈ 事件数 × 单事件开销，与 `0.55–1.05s` 目标窗口无关**。该上限在 `60–90` 锚点下物理不可达，**该断言在当前实现下必然失败，并非偶发**。
+- **其余维度全部精确命中**：`vertical_span=22`（本会话 45 次实测**恒为 22**，冻结规格第 3.3 节要求的「滑轨高度 1/2」），`moves` 与 `overshoot` 均在范围内 → **轨迹逻辑本身正确，失败仅源于墙钟耗时与断言上限不匹配**。
+
+**二、方案 A 收口（2026-12-29，经用户明确授权「先 a 再 12」；已验证）**
+
+- **授权边界（严格遵守）**：只同步**冻结规格**与**真实 Chromium 集成测试的墙钟上限断言**；**`internal/browser/slider.go` 生产行为零改动**（轨迹、点数、时长常量、事件间隔、补偿逻辑、选择器、距离计算、成功判定、失败恢复、Cookie 合并、备用引擎全部未变）。未选「回退 8–12 锚点」或「压到 60–66 锚点」，因为两者都会推翻用户 2026-10-19 的采样密度授权。
+- **改动文件（2 个）**：
+  1. `internal/browser/token_captcha_fallback_integration_test.go`：`:124` 上限 `1300 → 3000`；`:116` 注释补区分「规划窗口 `0.55–1.05s`」与「页面实测墙钟」；失败文案「提速后的墙钟范围」→「受控的实测墙钟范围」。
+  2. `docs/slider-captcha-frozen-spec.md`：§3.3 补「规划窗口与实测墙钟必须区分」事实记录；§9 补墙钟上限断言口径（禁止借上限放行任何行为变化）；§10 新增「2026-12-29 集成测试墙钟上限修正授权变更」（含规格要求的 4 点：改变哪条契约及原因 / 同步范围 / §9 验证结果 / 不推定持续授权）。
+- **新上限 `3000ms` 的依据（实测统计量，非凭感觉）**：本会话临时把上限压到 `1` 采集 **45 次**真实 Chromium 实测（已恢复），`duration_ms` 区间 **`1162–2372`**，均值约 `1630`，`moves 77–138`，`vertical_span` 恒 `22`，`overshoot 5–17`。`3000` = 实测最大值 `2372` × 约 `1.26` 余量，为更慢机器与 CI 留空间。**注意：交接信息中记录的「实测 max 2239ms」已被本次 `2372ms` 击穿，因此明确不采用 `2200`（已击穿）与 `2500`（仅约 5% 余量，换机器即再失败）。**
+- **验证结果（全部实跑，已验证）**：
+  - 规格 §9 全套：`go test ./internal/browser`（`ok 0.306s`）/ `go test ./internal/engine ./internal/account ./internal/server`（三包全 ok）/ `go build ./cmd/server`（OK）/ `go vet ./internal/browser ./internal/engine ./internal/account ./internal/server ./cmd/server`（OK）。
+  - 规格 §9 的 7 类直接 Chromium 集成场景：实跑 `RUN_BROWSER_INTEGRATION=1 go test -count=1`，`TestReferencePlaywrightSliderBrowserIntegration` / `TestPlaywrightSliderRecoversFromHiddenFailureState` / `TestTokenCaptchaDirectErrorPageBrowserIntegration` / `TestTokenCaptchaCDPFallbackBrowserIntegration` / `TestHeadlessFingerprintBrowserIntegration` **全 PASS**；`300px` 轨道 + `42px` 按钮 = `258px`（`TestFallbackUsableDistanceMatchesStandardNCDOM`）、旧 `x5sec` 不判成功（`TestHasFreshX5InCookieString` 等）、UA 无 `HeadlessChrome`（`TestHeadlessFingerprintBrowserIntegration`）均 PASS。
+  - **稳定性**：目标测试 `-count=10` 连跑 **10/10 PASS**（`ok 44.928s`）；全量 `RUN_BROWSER_INTEGRATION=1 go test ./internal/browser -count=1` **PASS**（`ok 32.641s`）。
+  - **`make cover-browser` 转绿**：`ok internal/browser 32.926s coverage: 64.2% of statements`，`COVER_BROWSER_EXIT=0`（真实执行 32.9s，非测试缓存）。
+  - 其余门禁：`gofmt -l internal/ cmd/ tools/` 空输出 / `go run ./tools/commentlint -mode check -root .` 通过 / `go run ./tools/docscheck .` 通过 / `git diff --check` 通过。
+- **变异测试（3/3 全部被抓住，证明断言仍具区分力、不是永真；已验证，变异已全部恢复、grep 与 diff 确认零残留）**：
+
+| # | 变异 | 结果 |
+| --- | --- | --- |
+| 1 | `durationMS` 上限改回 `1300` | **FAIL**（`moves=126 duration_ms=1849`）——证明上限断言仍有效 |
+| 2 | `moveCount` 下限 `60 → 200` | **FAIL**（`moves=83 duration_ms=1274`）——证明事件数断言仍有效 |
+| 3 | `verticalSpan` 上界 `24 → 18` | **FAIL**（`vertical_span=22`）——证明纵向范围断言仍有效 |
+
+- **🔴 不推定持续授权**：本次授权仅限「实现不变前提下修正集成测试墙钟上限与文档口径」。**任何**改变 `slider.go` 轨迹、点数、时长常量、事件间隔、补偿逻辑、选择器、距离计算、成功判定、失败恢复或备用引擎的改动，仍需用户在**当前任务中**重新明确授权。
+- **历史文档中的旧记录**：本文件 §6.1 起多处批次记录均登记「冻结滑块集成测试 `duration_ms` 超过上限 1300」为既有失败；这些是**当时事实**，自 2026-12-29 起该失败已按方案 A 收口，**后续批次不得再引用旧记录声称 `make cover-browser` 仍失败**。
+- **⚠️ 实测纪律**：`make cover-browser` / `go test` 会命中 Go 测试缓存并返回 `ok`；**必须用 `RUN_BROWSER_INTEGRATION=1 go test -count=1` 才构成证据**。
 
 **🟡 仍未验证、不得声称通过的项目**：三方言回归（`00076_resale_ai_usage.sql` 仅 SQLite 实测，MySQL/Postgres 未验证）；真实账号 / 真实平台路径（老商品接入与改价、自检 ping 真实耗 token）属外部平台例外。
 
@@ -3035,7 +3061,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 - ✅ **后端已交付**（已验证）：老商品接入（`internal/application/resale/adopt.go` 17267 字节 + `adopt_test.go` 47710 字节）、老商品改价（`reprice_listed.go` 23244 字节 + `reprice_listed_test.go` 49005 字节）、HTTP 层（`internal/server/resale_adopt_handlers.go` 15081 字节 + `resale_adopt_handlers_test.go` 49231 字节 / 20 个顶层用例 + `resale_adopt_dto.go` 9937 字节）、轻量层路由（`internal/engine/ai_model_route.go` 4908 字节 + `ai_model_route_test.go` 25764 字节）、用户级记账（`internal/adapter/resale_ai_ledger.go` + `internal/db/resale_ai_usage.go` 7642 字节 + `resale_ai_budget.go` 13660 字节 + 三方言 `00076_resale_ai_usage.sql`）、就绪自检（`internal/application/readiness` 16 文件（12 生产 + 4 测试，整包零 `xianyu-go/internal` import）+ `internal/adapter` 5 个 readiness 文件（2 生产 + 3 测试）+ `internal/server` 6 个 readiness 文件（4 生产 + 2 测试）+ 组合根 `internal/composition/application_services_readiness.go`）；
 - ✅ **前端已交付**（已验证）：`frontend/app/features/readiness` 12 文件、设置页轻量模型输入框（`frontend/app/features/settings/pages/Settings.tsx:311-321`）、老商品接入与改价面板及各自测试、路由三处同步、分片预算已登记 `Settings: 32 * 1024` 与 `ReadinessPanel: 32 * 1024`；
 - ✅ **门禁已全部实跑**（已验证，明细见 §9.3.2.1 K.1）：`gofmt` / `go build ./...` / `go vet ./internal/...` / `go test ./... -count=1`（60 包全 ok）/ **`make check` 全链通过（EXIT=0）** / **`make cover` total 90.5% statements**（未启 `RUN_BROWSER_INTEGRATION`）/ **`make cover-frontend` All files 94.04% Stmts**（156 文件 1493 用例全 PASS）/ **`make frontend` 构建成功** / **`make smoke` 通过** / **`make test-server-race` 通过** / `git diff --check` 通过；**变异测试 3/3 全部被断言抓住**，见 K.2；
-- ❌ **`make cover-browser` 失败（`RUN_BROWSER_INTEGRATION=1`）**——**与本批无关的既有缺陷**：`internal/browser/` 本批零改动，失败在冻结滑块集成测试的 `duration_ms` 超上限 1300，根因与 3/3 稳定复现数据见 §9.3.2.1 K.3；**本批不得修改冻结文件**；
+- ✅ **`make cover-browser` 已转绿（`RUN_BROWSER_INTEGRATION=1`）**——本批提交后经**用户明确授权**的方案 A 收口：`internal/browser/slider.go` **生产行为零改动**，仅修正集成断言墙钟上限（`1300 → 3000`）与冻结规格口径；`ok internal/browser 32.926s coverage: 64.2%`，目标测试 10/10 PASS，变异测试 3/3 被抓住，根因与完整证据见 §9.3.2.1 K.3；
 - 🔴 **`Settings` 分片预算已耗尽**：`Settings-*.js` = 32734 字节，距预算 32768 **仅余 34 字节**，见 §9.3.2.1 K.1；
 - ❌ **不得**声称「转卖 AI 已纳入预算熔断」——`ResaleAIBudget` 生产零调用方，解析与写稿目前**只记账、不受熔断**；
 - ❌ **不得**声称「改价回读失败可被应用层感知」——平台层回读失败仍按目标值回报成功，见 §9.7 偏离 20。
@@ -3336,10 +3362,10 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 - 🟡 **改价回读失败不可感知**：见 §9.7 偏离 20。
 - 🟡 **config 类零请求失败不落库**：见 §9.7 偏离 19。
 - 🟡 **平台写请求最坏 12 次/次改价**（三段 × 4 轮令牌恢复），而非字面的「1 次写请求」：见 §9.7 偏离 21。
-- ❌ **`make cover-browser` 失败（`RUN_BROWSER_INTEGRATION=1`）**——与本批无关的既有缺陷（`internal/browser/` 本批零改动），失败在冻结滑块集成测试的 `duration_ms` 超上限 1300，3/3 稳定复现，根因见 §9.3.2.1 K.3。**本批不得修改冻结 CAPTCHA 文件**，修需用户明确授权并同步实现、测试与冻结规格三处。
+- ✅ **`make cover-browser` 已转绿（`RUN_BROWSER_INTEGRATION=1`）**——本批提交后经**用户明确授权**的方案 A 收口（`internal/browser/slider.go` 生产行为零改动，仅修正集成断言墙钟上限 `1300 → 3000` 与冻结规格口径），`ok internal/browser 32.926s coverage: 64.2%`，目标测试 10/10 PASS，变异测试 3/3 被抓住，根因与完整证据见 §9.3.2.1 K.3。**不再列为缺口**。
 - 🔴 **`Settings` 分片预算已耗尽**：`Settings-*.js` = 32734 字节，距预算 32768 **仅余 34 字节**（见 §9.3.2.1 K.1）；下一批向设置页追加任何运行时逻辑前必须先瘦身或拆块，**不得直接放宽预算**。
 - 🟡 **三方言回归未验证**：`00076_resale_ai_usage.sql` 仅 SQLite 实测，MySQL/Postgres 未验证。
-- 🟡 **未提交**：本批改动全部在工作区，尚无最终中文提交。
+- 🟡 **本节所列缺口均未随第十一批提交而收口**：第十一批已以单条中文提交 `a6fde1ec` 收口并 push 至 `origin/main`，但上述缺口（预算熔断未接线、改价回读失败不可感知、config 类零请求不落库、平台写请求最坏 12 次、`Settings` 分片预算耗尽、三方言回归未验证）**在 `a6fde1ec` 中仍然存在**，后续批次不得声称已解决。
 
 #### 9.9.4 已知过期注释（未修，仅登记）
 
@@ -3359,9 +3385,9 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 1 | 先做 H 节小提取（`application_ports_accessors.go`），否则后续任何 Port 都会触门禁 | ✅ 已执行（提交 `8717e9e4`，`application_ports.go` 796 → 640，本批新增 Port 后 647） |
 | 2 | 主代理定稿 `api/openapi.yaml` 新 operation → 重新生成 `schema.ts` → 补 `resale.ts` / `readiness.ts` 类型别名 | ✅ 已完成（提交 `b559d4be` + 工作区；`frontend/shared/api-contract/readiness.ts` 已新建） |
 | 3 | 并行启动 T1–T5（写入范围见 §9.3.2.1 J 节，互不重叠） | ✅ 已全部落盘（交付清单见 §9.9.3 一、二） |
-| 4 | 主代理串行收口 I 节全部共享文件，并跑完整门禁（§9.3.2.1 K 节） | ✅ **已完成**：共享文件已收口；**除 `make cover-browser` 外全部门禁已实跑通过**（`make check` 全链 EXIT=0、`make cover` 90.5%、`make cover-frontend` 94.04%、`make frontend`、`make smoke`、`make test-server-race`、`go test ./... -count=1` 60 包全 ok），明细见 §9.3.2.1 K.1 |
-| 5 | 门禁全绿后以**单条最终中文提交**收口 | ❌ **未执行**（改动仍在工作区） |
+| 4 | 主代理串行收口 I 节全部共享文件，并跑完整门禁（§9.3.2.1 K 节） | ✅ **已完成**：共享文件已收口；**全部门禁已实跑通过**（`make check` 全链 EXIT=0、`make cover` 90.5%、`make cover-frontend` 94.04%、`make frontend`、`make smoke`、`make test-server-race`、`go test ./... -count=1` 60 包全 ok；**`make cover-browser` 已于 2026-12-29 经方案 A 转绿，`64.2%`**），明细见 §9.3.2.1 K.1 / K.3 |
+| 5 | 门禁全绿后以**单条最终中文提交**收口 | ✅ **已执行**（提交 `a6fde1ec`「完成 v2.0 第十一批：老商品接入、AI 分层路由记账与开卖就绪自检」，161 文件 / +23638 −145，已 push 至 `origin/main`；暂存已排除 `internal/xianyu/mtop/downshelf_live_probe_test.go`） |
 
-**剩余工作**：① **`make cover-browser` 仍失败**（既有缺陷，非本批引入，见 §9.3.2.1 K.3）——修需用户明确授权修改冻结 CAPTCHA 文件，本批不得自行处理；② 补三方言回归证据（`00076` 仅 SQLite 实测，MySQL/Postgres 未验证）；③ 在提交信息中如实声明 §9.9.3 第六节列出的已知缺口（预算熔断未接线、回读失败不可感知、config 类零请求不落库、平台写请求最坏 12 次、`Settings` 分片预算耗尽）；④ 以**单条最终中文提交**收口（暂存必须排除 `internal/xianyu/mtop/downshelf_live_probe_test.go`）。
+**剩余工作**：① ~~`make cover-browser` 失败~~——**已于 2026-12-29 经方案 A 收口**（见 §9.3.2.1 K.3）；② 补三方言回归证据（`00076` 仅 SQLite 实测，MySQL/Postgres 未验证）——**仍未完成**；③ §9.9.3 第六节列出的已知缺口（预算熔断未接线、回读失败不可感知、config 类零请求不落库、平台写请求最坏 12 次、`Settings` 分片预算耗尽）**均仍未收口**，后续批次不得声称已解决；④ 方案 A 的 2 个文件改动**尚在工作区未提交**（等用户拍板）。
 
 **边卖边迭代提醒（§9.1）**：本批多项设计（买家真实口语、行情噪声形态、未付款改价真实表现）仍需真实交易样本校准；建议在推进本批的同时先用现有能力真实上架跑店，用踩坑数据反哺后续批次。
