@@ -33,6 +33,18 @@ type resaleParsedCandidateResponse struct {
 	Notes []string `json:"notes"`
 }
 
+// resaleRiskFlagResponse 是单条卖家原文红旗信号的响应 DTO。
+// 红旗是「请人工复核」的提醒，不是真伪结论也不是验货替代品；excerpt 恒为 raw_text 的连续子串，
+// 列表页可用它反查原文做一致性核对。
+type resaleRiskFlagResponse struct {
+	// RuleID 是命中规则的稳定标识，前端可据此做稳定文案与去重。
+	RuleID string `json:"rule_id"`
+	// Name 是红旗类别的中文名称，例如「高运费陷阱」。
+	Name string `json:"name"`
+	// Excerpt 是命中的原文摘录（不超过 120 字符），原样来自 raw_text，不改写、不由模型生成。
+	Excerpt string `json:"excerpt"`
+}
+
 // resaleCandidateResponse 是选品池中的一条候选记录响应 DTO。
 // raw_text 是候选的唯一事实来源；解析结果只是辅助，解析降级时字段保持零值并在 notes 里标注。
 type resaleCandidateResponse struct {
@@ -48,6 +60,11 @@ type resaleCandidateResponse struct {
 	ResaleFloorCents int64 `json:"resale_floor_cents"`
 	// ResaleFloorSource 是回收底价的来源说明；空串表示未录入。
 	ResaleFloorSource string `json:"resale_floor_source"`
+	// RiskFlags 是卖家原文命中的红旗信号；无红旗时恒为空数组。
+	RiskFlags []resaleRiskFlagResponse `json:"risk_flags"`
+	// DuplicateOf 是与本候选构成重复的既有候选主键；只录入响应会填充，列表与单条响应恒为空数组。
+	// 重复提示不是持久化字段：不落库、不阻断录入，仅强提醒使用者。
+	DuplicateOf []int64 `json:"duplicate_of"`
 	// CreatedAt 是记录创建时间（Unix 秒）。
 	CreatedAt int64 `json:"created_at"`
 	// UpdatedAt 是最近更新时间（Unix 秒）。
@@ -55,10 +72,13 @@ type resaleCandidateResponse struct {
 }
 
 // resaleCandidateCreateRequest 是录入候选的请求 DTO。
-// 只接收整段原文：结构化字段一律由服务端解析产出，调用方不得直接指定，避免与原文不一致。
+// 只接收整段原文与实拍图主键：结构化字段一律由服务端解析产出，调用方不得直接指定，避免与原文不一致。
 type resaleCandidateCreateRequest struct {
-	// RawText 是使用者粘贴的整段原文，去除首尾空白后不能为空。
+	// RawText 是使用者粘贴的整段原文；附图时允许为空，纯文本录入时去除首尾空白后不能为空。
 	RawText string `json:"raw_text"`
+	// ImageIDs 是参与多模态解析的实拍图图片库主键集合；省略或空数组表示纯文本录入。
+	// 图片不存在或不属于当前用户时整个请求落 404 且不写入任何数据。
+	ImageIDs []int64 `json:"image_ids"`
 }
 
 // resaleCandidateDecisionRequest 是记录筛选结论的请求 DTO。
@@ -151,13 +171,38 @@ func newResaleParsedCandidateResponse(parsed resaleapp.ParsedCandidate) resalePa
 	}
 }
 
+// newResaleRiskFlagResponses 把应用层红旗列表转换为响应 DTO 切片；空结果必须返回 [] 而不是 null。
+func newResaleRiskFlagResponses(flags []resaleapp.CandidateRiskFlag) []resaleRiskFlagResponse {
+	// out 预分配与入参等长的切片，保证空结果仍是非 nil 的空数组。
+	out := make([]resaleRiskFlagResponse, 0, len(flags))
+	// flag 是当前待转换的红旗。
+	for _, flag := range flags {
+		out = append(out, resaleRiskFlagResponse{RuleID: flag.RuleID, Name: flag.Name, Excerpt: flag.Excerpt})
+	}
+	return out
+}
+
 // newResaleCandidateResponse 把应用层候选转换为响应 DTO；归属用户由会话决定，因此不返回 user_id。
+// 重复提示只在录入响应里有意义：列表与单条响应恒返回空数组，避免逐条触发全池重复比对。
 func newResaleCandidateResponse(candidate resaleapp.Candidate) resaleCandidateResponse {
+	return newResaleCandidateResponseWithDuplicates(candidate, nil)
+}
+
+// newResaleCandidateResponseWithDuplicates 把应用层候选与重复提示一起转换为响应 DTO。
+// duplicateOf 为 nil 时归一化为空数组，保证响应 JSON 恒为 [] 而不是 null。
+func newResaleCandidateResponseWithDuplicates(candidate resaleapp.Candidate, duplicateOf []int64) resaleCandidateResponse {
+	// duplicates 保存非 nil 的重复候选主键；nil 输入归一化为空数组。
+	duplicates := duplicateOf
+	if duplicates == nil {
+		duplicates = []int64{}
+	}
 	return resaleCandidateResponse{
 		ID: candidate.ID, RawText: candidate.RawText, Parsed: newResaleParsedCandidateResponse(candidate.Parsed),
 		Decision:          candidate.Decision,
 		ResaleFloorCents:  candidate.ResaleFloorCents,
 		ResaleFloorSource: candidate.ResaleFloorSource,
+		RiskFlags:         newResaleRiskFlagResponses(candidate.RiskFlags),
+		DuplicateOf:       duplicates,
 		CreatedAt:         candidate.CreatedAtUnix, UpdatedAt: candidate.UpdatedAtUnix,
 	}
 }

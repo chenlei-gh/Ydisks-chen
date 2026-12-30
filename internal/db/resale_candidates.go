@@ -28,6 +28,10 @@ type ResaleCandidate struct {
 	// ResaleFloorSource 是回收底价的来源说明（线下询价、经验值等），空串表示未录入。
 	// 内容来自使用者自由输入，长度上限由应用层裁剪到 64 字符，绝不含任何账号凭证。
 	ResaleFloorSource string
+	// RiskFlagsJSON 是卖家原文红旗信号的 JSON 文本，数组元素形状由 adapter 负责与应用模型互转。
+	// 本层不解释也不改写该文本；空串表示「尚未计算」（迁移前写入的历史行），与零条红旗的 '[]' 在适配器层归一为同一个空切片。
+	// 红旗只包含规则元数据与原文摘录，绝不含账号凭证、提示词或模型生成内容。
+	RiskFlagsJSON string
 	// CreatedAtUnix 是记录创建时间（Unix 秒）。
 	CreatedAtUnix int64
 	// UpdatedAtUnix 是最近更新时间（Unix 秒）。
@@ -46,7 +50,8 @@ type ResaleCandidates struct {
 // 新增列必须同时改本常量、scanResaleCandidate 的 Scan 顺序与 Create 的 INSERT 列/占位符/绑定参数。
 // **刻意不改 Update 的 SET 子句**：Update 是整结构覆盖写回，若把新列加进 SET，
 // 任何一处 Get/Update 配对漏字段都会让该列被静默清零；新列只允许经 UpdateResaleFloor 窄更新写入。
-const resaleCandidateColumns = `id,user_id,raw_text,parsed_json,decision,resale_floor_cents,resale_floor_source,created_at_unix,updated_at_unix`
+// risk_flags_json 同样只由 Create 写入：红旗由原文确定性计算且不可变，不存在需要改写的场景。
+const resaleCandidateColumns = `id,user_id,raw_text,parsed_json,decision,resale_floor_cents,resale_floor_source,risk_flags_json,created_at_unix,updated_at_unix`
 
 // resaleCandidateMaxLimit 是单次列表查询允许返回的硬上限，防止一次拉取过多候选撑爆内存。
 // 取值与行情样本的硬上限同量级但更小：候选原文可达两万字符，远长于行情样本行。
@@ -62,7 +67,7 @@ func scanResaleCandidate(scanner interface{ Scan(...any) error }) (ResaleCandida
 	// err 保存扫描该行时遇到的列类型或空值错误。
 	// 参数顺序必须与 resaleCandidateColumns 逐位一致，否则会把后一列的值读进前一列且不会报错。
 	err := scanner.Scan(&candidate.ID, &candidate.UserID, &candidate.RawText, &candidate.ParsedJSON,
-		&candidate.Decision, &candidate.ResaleFloorCents, &candidate.ResaleFloorSource,
+		&candidate.Decision, &candidate.ResaleFloorCents, &candidate.ResaleFloorSource, &candidate.RiskFlagsJSON,
 		&candidate.CreatedAtUnix, &candidate.UpdatedAtUnix)
 	return candidate, err
 }
@@ -114,13 +119,13 @@ func (r *ResaleCandidates) Get(ctx context.Context, userID, id int64) (*ResaleCa
 // Create 写入新候选并返回主键；字段校验与解析结果编码由调用方在写入前完成。
 func (r *ResaleCandidates) Create(ctx context.Context, candidate ResaleCandidate) (int64, error) {
 	// id、err 保存新记录主键及写入错误。
-	// 回收底价两列在新建时一并落库（调用方通常传零值）：应用层先落原文再回写解析结果，
-	// 若 Create 不写这两列，首段写入就会留下「列存在但为 NULL」的中间态，与 NOT NULL 约束冲突。
+	// 回收底价两列与 risk_flags_json 在新建时一并落库（调用方通常传零值）：应用层先落原文再回写解析结果，
+	// 若 Create 不写这些列，首段写入就会留下「列存在但为 NULL」的中间态，与 NOT NULL 约束冲突。
 	id, err := insertReturningID(ctx, r.DB, r.Dialect,
-		`INSERT INTO resale_candidates (user_id, raw_text, parsed_json, decision, resale_floor_cents, resale_floor_source, created_at_unix, updated_at_unix)
-		 VALUES (?,?,?,?,?,?,?,?)`,
+		`INSERT INTO resale_candidates (user_id, raw_text, parsed_json, decision, resale_floor_cents, resale_floor_source, risk_flags_json, created_at_unix, updated_at_unix)
+		 VALUES (?,?,?,?,?,?,?,?,?)`,
 		candidate.UserID, candidate.RawText, candidate.ParsedJSON, candidate.Decision,
-		candidate.ResaleFloorCents, candidate.ResaleFloorSource,
+		candidate.ResaleFloorCents, candidate.ResaleFloorSource, candidate.RiskFlagsJSON,
 		candidate.CreatedAtUnix, candidate.UpdatedAtUnix)
 	if err != nil {
 		return 0, err

@@ -323,7 +323,7 @@ func TestListInspectionsPropagatesPurchaseNotFound(t *testing.T) {
 	// purchases、repo 是内存版采购台账与验货仓储。
 	purchases, repo := newFakePurchaseRepository(), newFakeInspectionRepository()
 	// service、serviceErr 是验货服务及其构造错误。
-	service, serviceErr := NewInspectionService(repo, purchases)
+	service, serviceErr := NewInspectionService(repo, purchases, newFakeInspectionImageOwnership())
 	if serviceErr != nil {
 		t.Fatalf("NewInspectionService: %v", serviceErr)
 	}
@@ -350,7 +350,7 @@ func TestAddInspectionPropagatesStorageError(t *testing.T) {
 		t.Fatalf("创建采购单: %v", createErr)
 	}
 	// service、serviceErr 是验货服务及其构造错误。
-	service, serviceErr := NewInspectionService(repo, purchases)
+	service, serviceErr := NewInspectionService(repo, purchases, newFakeInspectionImageOwnership())
 	if serviceErr != nil {
 		t.Fatalf("NewInspectionService: %v", serviceErr)
 	}

@@ -43,6 +43,64 @@ type resaleParsedCandidatePayload struct {
 	Notes []string `json:"notes"`
 }
 
+// resaleRiskFlagPayload 是单条红旗在 risk_flags_json 列里的持久化形状。
+// 键名与结构完全对齐应用模型（RuleID / Name / Excerpt），因此持久化与还原都不需要任何换算。
+// 用独立结构而不是直接序列化应用模型：与 parsed_json 同理，应用模型的字段变动不得带着历史记录变形。
+type resaleRiskFlagPayload struct {
+	// RuleID 是命中规则的稳定标识。
+	RuleID string `json:"rule_id"`
+	// Name 是红旗类别的中文名称。
+	Name string `json:"name"`
+	// Excerpt 是命中的原文摘录，恒为候选原文的连续子串。
+	Excerpt string `json:"excerpt"`
+}
+
+// encodeResaleRiskFlags 把应用层红旗列表编码为持久化 JSON 文本。
+// 空列表编码为 '[]' 而不是空串：该列是 NOT NULL，且 MySQL 方言不带 DEFAULT，写入必须显式给值；
+// 统一写成合法 JSON 也省掉适配器读取时对「既非空串也非合法 JSON」的第三种分支。
+// flags 是待编码的红旗列表；返回值是可入库的 JSON 文本与编码失败原因。
+func encodeResaleRiskFlags(flags []resaleapp.CandidateRiskFlag) (string, error) {
+	// payloads 保存与持久化格式对齐的中间结构；预分配与入参等长，nil 入参得到空切片而不是 nil。
+	payloads := make([]resaleRiskFlagPayload, 0, len(flags))
+	// flag 是当前待转换的红旗。
+	for _, flag := range flags {
+		payloads = append(payloads, resaleRiskFlagPayload{RuleID: flag.RuleID, Name: flag.Name, Excerpt: flag.Excerpt})
+	}
+	// encoded、marshalErr 保存编码结果与失败原因。
+	encoded, marshalErr := json.Marshal(payloads)
+	if marshalErr != nil {
+		return "", fmt.Errorf("编码候选红旗信号失败: %w", marshalErr)
+	}
+	return string(encoded), nil
+}
+
+// decodeResaleRiskFlags 把持久化 JSON 文本还原为应用层红旗列表。
+// 空串表示迁移前写入的历史行（MySQL 方言的 ALTER 会把旧行隐式补成空串），与 '[]' 一律归一为空切片：
+// 响应契约要求 risk_flags 恒为数组，nil 会序列化成 null。
+// 文本损坏时必须返回错误而不是回退空切片：静默降级会让使用者以为「这条候选没有风险信号」，
+// 而库里实际存着待复核的提醒，这与红旗「宁可漏报也不误报」的口径相反。错误信息不包含 JSON 正文。
+// raw 是库里的 JSON 文本；返回值是还原后的红旗列表与解码失败原因。
+func decodeResaleRiskFlags(raw string) ([]resaleapp.CandidateRiskFlag, error) {
+	// flags 保存还原后的红旗；初始化为空切片，让「无红旗」序列化为空数组而不是 null。
+	flags := []resaleapp.CandidateRiskFlag{}
+	if raw == "" {
+		return flags, nil
+	}
+	// payloads 保存解码出的持久化形状。
+	var payloads []resaleRiskFlagPayload
+	// unmarshalErr 保存解码失败原因。
+	if unmarshalErr := json.Unmarshal([]byte(raw), &payloads); unmarshalErr != nil {
+		return nil, fmt.Errorf("候选红旗信号已损坏，需重新录入候选: %w", unmarshalErr)
+	}
+	// payload 是当前待转换的持久化形状。
+	for _, payload := range payloads {
+		flags = append(flags, resaleapp.CandidateRiskFlag{
+			RuleID: payload.RuleID, Name: payload.Name, Excerpt: payload.Excerpt,
+		})
+	}
+	return flags, nil
+}
+
 // ResaleCandidateRepository 把选品池数据库仓储适配为应用层 CandidateRepository 端口。
 // 本适配器是 parsed_json 与应用解析模型之间唯一的编解码点：db 包只原样读写文本，不理解也不依赖应用模型。
 type ResaleCandidateRepository struct {
@@ -114,18 +172,24 @@ func decodeResaleParsedCandidate(raw string) (resaleapp.ParsedCandidate, error) 
 }
 
 // resaleCandidateModel 把数据库候选转换为应用模型。
-// row 是数据库候选行；返回值是应用候选模型与解析结果解码失败原因。
+// row 是数据库候选行；返回值是应用候选模型与解析结果或红旗信号解码失败原因。
 func resaleCandidateModel(row db.ResaleCandidate) (resaleapp.Candidate, error) {
 	// parsed、decodeErr 保存还原后的解析模型与解码失败原因。
 	parsed, decodeErr := decodeResaleParsedCandidate(row.ParsedJSON)
 	if decodeErr != nil {
 		return resaleapp.Candidate{}, decodeErr
 	}
+	// riskFlags、flagsErr 保存还原后的红旗列表与解码失败原因。
+	riskFlags, flagsErr := decodeResaleRiskFlags(row.RiskFlagsJSON)
+	if flagsErr != nil {
+		return resaleapp.Candidate{}, flagsErr
+	}
 	return resaleapp.Candidate{
 		ID: row.ID, UserID: row.UserID, RawText: row.RawText, Parsed: parsed,
 		Decision:          row.Decision,
 		ResaleFloorCents:  row.ResaleFloorCents,
 		ResaleFloorSource: row.ResaleFloorSource,
+		RiskFlags:         riskFlags,
 		CreatedAtUnix:     row.CreatedAtUnix, UpdatedAtUnix: row.UpdatedAtUnix,
 	}, nil
 }
@@ -182,7 +246,8 @@ func (r *ResaleCandidateRepository) Get(ctx context.Context, userID, id int64) (
 	return candidate, nil
 }
 
-// Create 写入新候选并返回主键；解析结果在此处编码后入库。
+// Create 写入新候选并返回主键；解析结果与红旗列表在此处编码后入库。
+// 红旗只在 Create 写入：它由原文确定性计算且不可变，应用层的三条整结构覆盖写回路径因此不会清空它。
 func (r *ResaleCandidateRepository) Create(ctx context.Context, candidate resaleapp.Candidate) (int64, error) {
 	// err 保存装配校验的失败原因。
 	if err := r.validate(); err != nil {
@@ -193,9 +258,15 @@ func (r *ResaleCandidateRepository) Create(ctx context.Context, candidate resale
 	if encodeErr != nil {
 		return 0, encodeErr
 	}
+	// riskFlagsJSON、flagsErr 保存编码后的红旗列表与编码失败原因。
+	riskFlagsJSON, flagsErr := encodeResaleRiskFlags(candidate.RiskFlags)
+	if flagsErr != nil {
+		return 0, flagsErr
+	}
 	return r.store.ResaleCandidates.Create(ctx, db.ResaleCandidate{
 		UserID: candidate.UserID, RawText: candidate.RawText, ParsedJSON: parsedJSON, Decision: candidate.Decision,
 		ResaleFloorCents: candidate.ResaleFloorCents, ResaleFloorSource: candidate.ResaleFloorSource,
+		RiskFlagsJSON: riskFlagsJSON,
 		CreatedAtUnix: candidate.CreatedAtUnix, UpdatedAtUnix: candidate.UpdatedAtUnix,
 	})
 }

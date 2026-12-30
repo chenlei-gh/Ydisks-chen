@@ -24,6 +24,8 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 
 		r.Post("/api/v1/resale/market/searches", s.searchResaleMarket)
 		r.Get("/api/v1/resale/market/samples", s.listResaleMarketSamples)
+		// 行情去噪校准：只读已落库样本给出逐条保留/剔除结论与保守区间，零平台请求、不落库。
+		r.Post("/api/v1/resale/market/samples/denoise", s.denoiseResaleMarketSamples)
 		// 样本 → 选品池：把一条已落库样本录入选品池，全程零平台请求。
 		r.Post("/api/v1/resale/market/samples/{sample_id}/candidates", s.promoteResaleMarketSampleToCandidate)
 		r.Get("/api/v1/resale/market/categories", s.listResaleMarketCategories)
@@ -47,6 +49,8 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Get("/api/v1/resale/purchases/{purchase_id}/inspections", s.listResaleInspections)
 		r.Get("/api/v1/resale/purchases/{purchase_id}/inspections/latest", s.getLatestResaleInspection)
 		r.Post("/api/v1/resale/purchases/{purchase_id}/inspections", s.addResaleInspection)
+		// 验货视觉预填：只返回建议，不写库、不改验货门禁；真正的结论仍由使用者提交 AddInspection。
+		r.Post("/api/v1/resale/purchases/{purchase_id}/inspections/prefill-vision", s.prefillResaleInspectionVision)
 
 		// 上架草稿：草稿本身不发起平台请求，只有 publish 与 delist 会各自发起一次平台请求。
 		r.Get("/api/v1/resale/drafts", s.listResaleDrafts)
@@ -83,5 +87,10 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		// 「读快照 → 写编辑 → 回读确认」三次请求，与草稿改价共用同一套频率配额与熔断状态。
 		// 本路由组刻意不提供批量或按列表改价的入口。
 		r.Post("/api/v1/resale/purchases/{purchase_id}/reprice", s.repriceResaleListedItem)
+
+		// 三档定价建议：零平台请求、不改价、不落库；任何一档都不低于冻结底价。
+		r.Post("/api/v1/resale/purchases/{purchase_id}/pricing-advice", s.adviseResalePricing)
+		// 面单 OCR：只回填表单草稿，不读写订单、不改发货门禁、不自动确认发货。
+		r.Post("/api/v1/resale/shipping-labels/ocr", s.recognizeResaleShippingLabel)
 	})
 }

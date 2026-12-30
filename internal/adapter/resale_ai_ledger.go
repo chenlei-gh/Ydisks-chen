@@ -225,3 +225,51 @@ func recordResaleAIDraftUsage(
 ) {
 	recordResaleAIUsageFor(ctx, recorder, userID, baseURL, model, db.ResaleAIUsageTaskDraft, usage, durationMS, errorKind)
 }
+
+// recordResaleAIVisionUsage 记录一次视觉链路调用的用量摘要；任务类型固定为视觉，不接受调用方改写。
+// 视觉链路包含多模态选品解析与验货视觉预填，两者共用同一任务类型，便于集中观察多模态调用成本。
+// 参数语义与 recordResaleAIUsageFor 完全一致：userID 是发起调用的使用者，baseURL 只用于提取主机名，
+// model 是实际发出的模型名，usage 是上游 token 用量，durationMS 是实测耗时（毫秒），errorKind 是失败时的受控标签。
+func recordResaleAIVisionUsage(
+	ctx context.Context,
+	recorder ResaleAIUsageRecorder,
+	userID int64,
+	baseURL, model string,
+	usage resaleAIChatUsage,
+	durationMS int64,
+	errorKind string,
+) {
+	recordResaleAIUsageFor(ctx, recorder, userID, baseURL, model, db.ResaleAIUsageTaskVision, usage, durationMS, errorKind)
+}
+
+// recordResaleAIOcrUsage 记录一次快递面单 OCR 的用量摘要；任务类型固定为 OCR，不接受调用方改写。
+// OCR 与视觉预填共用同一个视觉模型配置，但任务类型独立成组，便于单独核对面单识别成本。
+// 参数语义与 recordResaleAIUsageFor 完全一致：userID 是发起识别的使用者，baseURL 只用于提取主机名，
+// model 是实际发出的模型名，usage 是上游 token 用量，durationMS 是实测耗时（毫秒），errorKind 是失败时的受控标签。
+func recordResaleAIOcrUsage(
+	ctx context.Context,
+	recorder ResaleAIUsageRecorder,
+	userID int64,
+	baseURL, model string,
+	usage resaleAIChatUsage,
+	durationMS int64,
+	errorKind string,
+) {
+	recordResaleAIUsageFor(ctx, recorder, userID, baseURL, model, db.ResaleAIUsageTaskOcr, usage, durationMS, errorKind)
+}
+
+// recordResaleAIDenoiseUsage 记录一次行情样本去噪的用量摘要；任务类型固定为去噪，不接受调用方改写。
+// 去噪使用文本模型而非视觉模型，因此任务类型与视觉/OCR 分开，便于对比两类调用的成本占比。
+// 参数语义与 recordResaleAIUsageFor 完全一致：userID 是发起去噪的使用者，baseURL 只用于提取主机名，
+// model 是实际发出的模型名，usage 是上游 token 用量，durationMS 是实测耗时（毫秒），errorKind 是失败时的受控标签。
+func recordResaleAIDenoiseUsage(
+	ctx context.Context,
+	recorder ResaleAIUsageRecorder,
+	userID int64,
+	baseURL, model string,
+	usage resaleAIChatUsage,
+	durationMS int64,
+	errorKind string,
+) {
+	recordResaleAIUsageFor(ctx, recorder, userID, baseURL, model, db.ResaleAIUsageTaskDenoise, usage, durationMS, errorKind)
+}

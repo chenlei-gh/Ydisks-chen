@@ -473,7 +473,7 @@ const marketResult: ResaleMarketSearchResult = {
 // staleMarketResult 是应当被丢弃的过期搜索结果，关键词与统计均不同。
 const staleMarketResult: ResaleMarketSearchResult = { ...marketResult, keyword: '旧关键词', totalCount: 99 };
 
-// candidate 是候选列表测试使用的最小候选模型；回收底价未录入时为 0 分与空来源。
+// candidate 是候选列表测试使用的最小候选模型；回收底价未录入时为 0 分与空来源，未命中红旗与重复。
 const candidate: ResaleCandidate = {
   id: 8, rawText: 'iPad Pro 11 几乎全新 120 包邮',
   parsed: {
@@ -481,7 +481,7 @@ const candidate: ResaleCandidate = {
     freeShipping: true, askPrice: '120.00', askShipping: '0.00', sourceItemId: '', sourceUrl: '',
     confidence: {}, notes: [],
   },
-  decision: '', resaleFloorCents: 0, resaleFloorSource: '', createdAt: 1, updatedAt: 2,
+  decision: '', resaleFloorCents: 0, resaleFloorSource: '', riskFlags: [], duplicateOf: [], createdAt: 1, updatedAt: 2,
 };
 
 // screening 是四层筛选测试使用的服务端留痕。

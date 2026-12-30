@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { listResaleAccountOptions, promoteSampleToCandidate, searchResaleMarket } from '../api';
+import { denoiseResaleMarketSamples } from '../assistApi';
+import type { ResaleMarketDenoise } from '../assistTypes';
 import type { ResaleAccountOption, ResaleCandidate, ResaleMarketSample, ResaleMarketSearchResult } from '../types';
 import ResaleMarket from './ResaleMarket';
 
@@ -11,12 +13,21 @@ vi.mock('../api', /* resaleMarketApiMockFactory 提供行情搜索页面所需�
   searchResaleMarket: vi.fn(),
 }));
 
+vi.mock('../assistApi', /* assistApiMockFactory 提供第十二批行情去噪接口替身。 */ () => ({
+  addResaleCandidateWithImages: vi.fn(),
+  adviseResalePricing: vi.fn(),
+  denoiseResaleMarketSamples: vi.fn(),
+  prefillResaleInspectionVision: vi.fn(),
+}));
+
 // accountOptionsMock 是账号选项读取请求的可控替身。
 const accountOptionsMock = vi.mocked(listResaleAccountOptions);
 // searchMock 是手动行情搜索请求的可控替身。
 const searchMock = vi.mocked(searchResaleMarket);
 // promoteMock 是样本转候选请求的可控替身。
 const promoteMock = vi.mocked(promoteSampleToCandidate);
+// denoiseMock 是行情去噪校准请求的可控替身。
+const denoiseMock = vi.mocked(denoiseResaleMarketSamples);
 
 // usableAccount 是已启用且持有凭证的账号，可用于平台搜索。
 const usableAccount: ResaleAccountOption = { id: 'cookie-1', nickname: '小明', username: 'xiaoming', enabled: true, hasCookie: true };
@@ -71,7 +82,46 @@ const promotedCandidate: ResaleCandidate = {
     freeShipping: false, askPrice: '199.00', askShipping: '12.00', sourceItemId: 'item-1', sourceUrl: 'https://example.invalid/item/1',
     confidence: {}, notes: [],
   },
-  decision: '', resaleFloorCents: 0, resaleFloorSource: '', createdAt: 3, updatedAt: 4,
+  decision: '', resaleFloorCents: 0, resaleFloorSource: '', riskFlags: [], duplicateOf: [], createdAt: 3, updatedAt: 4,
+};
+
+// denoiseFixture 是规则降级且上下界拒答的去噪结论，用于验证面板不会把拒答金额渲染成零元区间。
+const denoiseFixture: ResaleMarketDenoise = {
+  keyword: 'iPad Pro',
+  results: [
+    { sample, keep: true, reason: '' },
+    { sample: pricedSample, keep: false, reason: '配件类噪声' },
+  ],
+  keptCount: 1,
+  droppedCount: 1,
+  degraded: true,
+  degradedReason: '视觉模型未配置，使用关键词规则',
+  band: {
+    status: 'insufficient',
+    validSamples: 1,
+    lowerCents: 0,
+    upperCents: 0,
+    medianCents: 0,
+    relativeWidthBps: 0,
+    reason: '有效样本少于 8 条',
+  },
+  notes: ['去噪结果仅供参考'],
+};
+
+// okDenoiseFixture 是可采信区间的去噪结论，用于验证 ok 状态才展示具体下界金额。
+const okDenoiseFixture: ResaleMarketDenoise = {
+  ...denoiseFixture,
+  degraded: false,
+  degradedReason: '',
+  band: {
+    status: 'ok',
+    validSamples: 10,
+    lowerCents: 180000,
+    upperCents: 210000,
+    medianCents: 195000,
+    relativeWidthBps: 1500,
+    reason: '',
+  },
 };
 
 // alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。
@@ -82,6 +132,7 @@ describe('ResaleMarket 页面组合行为', /* 当前测试组验证手动行情
     accountOptionsMock.mockResolvedValue([usableAccount, unusableAccount, disabledAccount]);
     searchMock.mockResolvedValue(searchResult);
     promoteMock.mockResolvedValue(promotedCandidate);
+    denoiseMock.mockResolvedValue(denoiseFixture);
     alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
   });
 
@@ -287,5 +338,54 @@ describe('ResaleMarket 页面组合行为', /* 当前测试组验证手动行情
       await pendingCandidate;
     });
     await waitFor(/* idleAssertion 等待入口恢复可点击。 */ () => expect((screen.getAllByRole('button', { name: '录入候选池' })[0] as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  test('去噪校准只在点击后查本地样本，非 ok 区间拒答且不触发平台搜索', /* 当前回调验证去噪与平台搜索完全解耦，且区间取值遵守 status 门禁。 */ async () => {
+    render(<ResaleMarket />);
+    await waitFor(/* loadAssertion 等待账号选项读取完成。 */ () => expect(accountOptionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('搜索关键词'), { target: { value: '  iPad Pro  ' } });
+    expect(denoiseMock).not.toHaveBeenCalled();
+
+    // panel 是行情去噪面板区块，用于限定去噪校准按钮与区间文案的查询范围。
+    const panel = screen.getByLabelText('行情去噪与保守区间');
+    fireEvent.click(within(panel).getByRole('button', { name: '去噪校准' }));
+    await waitFor(/* denoiseAssertion 等待去噪结论渲染完成。 */ () => {
+      expect(panel.textContent).toContain('保留 1 条，剔除 1 条');
+    });
+    expect(denoiseMock).toHaveBeenCalledWith('iPad Pro', 30, expect.anything());
+    expect(searchMock).not.toHaveBeenCalled();
+    expect(panel.textContent).toContain('已使用确定性规则降级（非模型判定）');
+    expect(panel.textContent).toContain('原因：配件类噪声');
+    expect(panel.textContent).toContain('拒答原因：有效样本少于 8 条');
+    expect(panel.textContent).not.toContain('下界：');
+
+    denoiseMock.mockResolvedValueOnce(okDenoiseFixture);
+    fireEvent.click(within(panel).getByRole('button', { name: '去噪校准' }));
+    await waitFor(/* bandAssertion 等待可采信区间下界渲染。 */ () => {
+      expect(panel.textContent).toContain('下界：¥1800.00');
+    });
+    expect(panel.textContent).not.toContain('拒答原因：');
+    expect(searchMock).not.toHaveBeenCalled();
+  });
+
+  test('去噪校准空关键词本地拦截，上游失败在面板内显示原因', /* 当前回调验证去噪本地校验与失败可见性且不影响搜索入口。 */ async () => {
+    render(<ResaleMarket />);
+    await waitFor(/* loadAssertion 等待账号选项读取完成。 */ () => expect(accountOptionsMock).toHaveBeenCalledTimes(1));
+
+    // panel 是行情去噪面板区块，用于核对本地提示与上游失败原因都落在面板内。
+    const panel = screen.getByLabelText('行情去噪与保守区间');
+    fireEvent.click(within(panel).getByRole('button', { name: '去噪校准' }));
+    expect(panel.textContent).toContain('请先填写要校准的搜索关键词');
+    expect(denoiseMock).not.toHaveBeenCalled();
+
+    denoiseMock.mockRejectedValueOnce(new Error('样本读取失败'));
+    fireEvent.change(screen.getByLabelText('搜索关键词'), { target: { value: 'iPad Pro' } });
+    fireEvent.click(within(panel).getByRole('button', { name: '去噪校准' }));
+    await waitFor(/* errorAssertion 等待去噪失败原因出现在面板中。 */ () => {
+      expect(panel.textContent).toContain('样本读取失败');
+    });
+    expect(searchMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

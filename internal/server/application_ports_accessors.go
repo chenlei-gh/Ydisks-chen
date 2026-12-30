@@ -148,6 +148,12 @@ func (server *Server) settingsApplication() SettingsPort {
 	return server.applicationServiceSet().settings
 }
 
+// resaleAssistanceApplication 返回转卖辅助能力用例；返回值可能是 nil 接口（能力未接入或零值 Server），
+// 调用方必须先判空再使用，绝不能直接调方法。
+func (server *Server) resaleAssistanceApplication() ResaleAssistancePort {
+	return server.applicationServiceSet().resaleAssistance
+}
+
 // applicationServiceSet 返回构造期注入的不可变 Port 快照；零值 Server 不会隐式装配业务服务。
 func (server *Server) applicationServiceSet() *ApplicationPorts {
 	if server == nil || server.applications == nil {

@@ -13,6 +13,8 @@ OrderSingleRefreshResponse,
 PaginatedResponse
 } from './models';
 import { contractClient,  runContractRequest } from '../../../shared/api-contract/client';
+// 面单契约仅在订单适配层与页面建议模型之间转换。
+import type { ShippingLabelOCRRequestTransport, ShippingLabelOCRResponseTransport } from '../../../shared/api-contract/orders';
 import { type RequestControlOptions } from '../../../shared/http/client';
 import { collectionFrom, objectFrom } from '../../../shared/http/contract';
 import { OrderRefreshStillRunningError } from './refreshErrors';
@@ -323,4 +325,59 @@ export const getOrderDeliveredCards = async (orderId: string, options?: RequestC
     cardName: item.card_name,
     deliveredAtMs: (item.sold_at || item.created_at) * 1000,
   }));
+};
+
+/** 单次面单识别最多 20 张图片，与服务端一致。 */
+export const SHIPPING_LABEL_OCR_IMAGE_MAX = 20;
+
+/** 面单字段的可信程度，未知等级按低置信处理。 */
+export type ShippingLabelConfidence = 'high' | 'medium' | 'low';
+
+/** 识别服务提供的核对建议，不代表订单已登记物流。 */
+export interface ShippingLabelOCRSuggestion {
+  /** 未读出运单号时为空串。 */
+  trackingNo: string;
+  /** 待人工确认的承运商名称。 */
+  carrier: string;
+  /** 按识别字段名索引的置信等级。 */
+  confidence: Record<string, ShippingLabelConfidence>;
+  /** 需要人工复查的面单细节。 */
+  notes: string[];
+  /** 服务端声明结果是否仅供参考。 */
+  isSuggestion: boolean;
+}
+
+/** 将原始置信映射 raw 归一化，非法容器不提供任何等级。 */
+const normalizeOCRConfidence = (raw: unknown): Record<string, ShippingLabelConfidence> => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  // confidence 仅收录有字段名的识别结果。
+  const confidence: Record<string, ShippingLabelConfidence> = {};
+  for (const /* name 和 level 分别为原始字段名与等级。 */ [name, level] of Object.entries(raw)) {
+    // key 去掉字段名两端的空白，便于页面查找。
+    const key = name.trim();
+    if (!key) continue;
+    // normalized 兼容不同大小写及缺失等级。
+    const normalized = String(level ?? '').trim().toLowerCase();
+    confidence[key] = normalized === 'high' || normalized === 'medium' ? normalized : 'low';
+  }
+  return confidence;
+};
+
+/** 从面单响应 dto 构造独立的页面建议，避免共享提示列表。 */
+export const toShippingLabelOCR = (dto: ShippingLabelOCRResponseTransport): ShippingLabelOCRSuggestion => ({
+  trackingNo: dto.tracking_no,
+  carrier: dto.carrier,
+  confidence: normalizeOCRConfidence(dto.confidence),
+  notes: Array.isArray(dto.notes) ? [...dto.notes] : [],
+  isSuggestion: Boolean(dto.is_suggestion),
+});
+
+/** 使用图片库主键 imageIDs 获取识别建议，options 允许编辑会话取消请求。 */
+export const recognizeShippingLabelOCR = async (imageIDs: number[], options?: RequestControlOptions): Promise<ShippingLabelOCRSuggestion> => {
+  // request 固定本次选图快照，不随后续选图变化。
+  const request: ShippingLabelOCRRequestTransport = { image_ids: [...imageIDs] };
+  // response 只包含建议，不触发订单写入。
+  const response = await runContractRequest(/* signal 合并会话取消与请求超时。 */ signal =>
+    contractClient.POST('/api/v1/resale/shipping-labels/ocr', { body: request, signal }), options);
+  return toShippingLabelOCR(response);
 };

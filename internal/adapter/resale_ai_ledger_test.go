@@ -723,3 +723,105 @@ func TestExtractResaleAIChatContentWithUsage(t *testing.T) {
 		t.Fatalf("失败文本必须与接入前逐字一致: %v", brokenErr)
 	}
 }
+
+// TestResaleAIUsageTaskHelpersForwardToTaskType 验证视觉、OCR 与去噪三个记账辅助函数各自固定正确的任务类型，
+// 并且成功/失败状态、宿主主机名、模型名、token、耗时与受控分类都被原样转发给账本端口。
+func TestResaleAIUsageTaskHelpersForwardToTaskType(t *testing.T) {
+	// sampleUsage 是上游 token 用量样例；三项取值互不相同，便于发现字段错位。
+	sampleUsage := resaleAIChatUsage{PromptTokens: 11, CompletionTokens: 22, TotalTokens: 33}
+	// cases 是「名称、记账辅助函数、期望任务类型」组合，覆盖本批新增的三个辅助函数。
+	cases := []struct {
+		// name 是子测试名称。
+		name string
+		// call 是被测的记账辅助函数；它只固定任务类型，其余参数原样转发。
+		call func(ctx context.Context, recorder ResaleAIUsageRecorder, userID int64, baseURL, model string, usage resaleAIChatUsage, durationMS int64, errorKind string)
+		// wantTaskType 是期望写入账本的任务类型常量。
+		wantTaskType string
+	}{
+		{
+			name:         "视觉链路",
+			call:         recordResaleAIVisionUsage,
+			wantTaskType: db.ResaleAIUsageTaskVision,
+		},
+		{
+			name:         "面单 OCR",
+			call:         recordResaleAIOcrUsage,
+			wantTaskType: db.ResaleAIUsageTaskOcr,
+		},
+		{
+			name:         "行情去噪",
+			call:         recordResaleAIDenoiseUsage,
+			wantTaskType: db.ResaleAIUsageTaskDenoise,
+		},
+	}
+	// testCase 是当前遍历的记账辅助函数组合。
+	for _, testCase := range cases {
+		// testCase 保存当前子测试独占的用例副本。
+		testCase := testCase
+		t.Run(testCase.name, func(t *testing.T) {
+			// recorder 是内存记账端口。
+			recorder := &fakeResaleAIUsageRecorder{}
+			// baseURL 是带端口与路径的模拟端点地址；记录里只能保留主机名。
+			baseURL := "https://api.example.test:8443/v1"
+			// testCase.call 成功调用：errorKind 为空串即表示成功。
+			testCase.call(context.Background(), recorder, testResaleUserID, baseURL, "  vision-model  ", sampleUsage, 250, "")
+			// successRecord 是成功调用的唯一一条记录。
+			successRecord := recorder.only(t)
+			if successRecord.TaskType != testCase.wantTaskType {
+				t.Fatalf("任务类型必须固定: got %q want %q", successRecord.TaskType, testCase.wantTaskType)
+			}
+			if successRecord.Status != resaleAIUsageStatusSuccess || successRecord.ErrorKind != "" {
+				t.Fatalf("成功记录必须 success 且无失败标签: %+v", successRecord)
+			}
+			if successRecord.UserID != testResaleUserID || successRecord.Model != "vision-model" {
+				t.Fatalf("使用者与模型名必须归一后转发: %+v", successRecord)
+			}
+			if successRecord.PromptTokens != 11 || successRecord.CompletionTokens != 22 || successRecord.TotalTokens != 33 || successRecord.DurationMS != 250 {
+				t.Fatalf("用量与耗时必须原样转发: %+v", successRecord)
+			}
+			if successRecord.Provider != "api.example.test" {
+				t.Fatalf("Provider 只能保留主机名: %q", successRecord.Provider)
+			}
+
+			// failedRecorder 是用于记录失败调用的内存记账端口。
+			failedRecorder := &fakeResaleAIUsageRecorder{}
+			// testCase.call 失败调用：受控失败标签必须原样保留。
+			testCase.call(context.Background(), failedRecorder, testResaleUserID, baseURL, "vision-model", resaleAIChatUsage{}, -5, resaleAIErrorKindTimeout)
+			// failedRecord 是失败调用的唯一一条记录。
+			failedRecord := failedRecorder.only(t)
+			if failedRecord.Status != resaleAIUsageStatusFailed || failedRecord.ErrorKind != resaleAIErrorKindTimeout {
+				t.Fatalf("失败记录必须保留受控标签: %+v", failedRecord)
+			}
+			if failedRecord.DurationMS != 0 {
+				t.Fatalf("负耗时必须钳制为 0: %d", failedRecord.DurationMS)
+			}
+			if failedRecord.TaskType != testCase.wantTaskType {
+				t.Fatalf("失败记录也必须固定任务类型: got %q want %q", failedRecord.TaskType, testCase.wantTaskType)
+			}
+		})
+	}
+}
+
+// TestResaleAIUsageTaskHelpersTolerateNilAndFailingRecorder 验证记账辅助函数在未装配记账端口时不 panic 且不产生记录，
+// 在账本写入失败时也不 panic、不回传错误（函数无返回值，纯旁路）。
+func TestResaleAIUsageTaskHelpersTolerateNilAndFailingRecorder(t *testing.T) {
+	// helpers 是全部三个记账辅助函数，逐一验证空端口与失败端口的容错行为。
+	helpers := []func(ctx context.Context, recorder ResaleAIUsageRecorder, userID int64, baseURL, model string, usage resaleAIChatUsage, durationMS int64, errorKind string){
+		recordResaleAIVisionUsage,
+		recordResaleAIOcrUsage,
+		recordResaleAIDenoiseUsage,
+	}
+	// failingRecorder 是固定写入失败的内存记账端口，用来确认记账被尝试且错误被丢弃。
+	failingRecorder := &fakeResaleAIUsageRecorder{err: errors.New("账本不可用")}
+	// call 是当前遍历的记账辅助函数。
+	for _, call := range helpers {
+		// 未装配记账端口：不得 panic，也不得凭空产生记录。
+		call(context.Background(), nil, testResaleUserID, "https://api.example.test/v1", testResaleModel, resaleAIChatUsage{}, 10, "")
+		// 记账端口返回错误：不得 panic，且记账确实被尝试一次（错误被静默丢弃）。
+		call(context.Background(), failingRecorder, testResaleUserID, "https://api.example.test/v1", testResaleModel, resaleAIChatUsage{}, 10, "")
+	}
+	// got 是失败账本实际收到的记账尝试次数，应等于辅助函数数量乘以一次失败调用。
+	if got := len(failingRecorder.snapshot()); got != len(helpers) {
+		t.Fatalf("失败账本仍必须被尝试调用 %d 次，got %d", len(helpers), got)
+	}
+}

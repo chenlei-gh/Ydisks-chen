@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
+import { act,cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach,beforeEach,describe,expect,test,vi } from 'vitest';
-import type { Order } from '../api';
+import type { LibraryImageIDPickerComponent } from '../../../../shared/ui/imageSource';
+import { recognizeShippingLabelOCR, type Order, type ShippingLabelOCRSuggestion } from '../api';
 
 // orderListMocks 保存订单页面测试使用的 Hook、API 和子组件替身。
 const orderListMocks = vi.hoisted(/* orderListMockFactory 创建订单页面共享替身。 */ () => ({
@@ -46,6 +47,8 @@ vi.mock('../api', /* ordersApiMockFactory 提供订单页面动作 API 替身。
   syncSingleOrder: orderListMocks.syncSingleOrder,
   manualShipOrder: orderListMocks.manualShipOrder,
   updateOrder: orderListMocks.updateOrder,
+  recognizeShippingLabelOCR: vi.fn(),
+  SHIPPING_LABEL_OCR_IMAGE_MAX: 20,
   deleteOrder: orderListMocks.deleteOrder,
   getOrderDeliveredCards: orderListMocks.getOrderDeliveredCards,
 }));
@@ -71,6 +74,37 @@ vi.mock('../components/OrderImportModal', /* importModalMockFactory 提供订单
 
 import OrderList from './OrderList';
 
+// ocrMock 独立于保存替身，用于验证识别不会自动写入订单。
+const ocrMock = vi.mocked(recognizeShippingLabelOCR);
+// labelSuggestion 提供两种不同等级及一条人工核对提示。
+const labelSuggestion: ShippingLabelOCRSuggestion = {
+  trackingNo: 'SF123456', carrier: '顺丰速运', confidence: { trackingNo: 'high', carrier: 'medium' },
+  notes: ['请核对尾号'], isSuggestion: true,
+};
+
+/** FakePicker 使用注入的开关与选图回调模拟图片库确认。 */
+const FakePicker: LibraryImageIDPickerComponent = ({ open, onSelect, maxSelect, title, initialSelected }) => {
+  expect(maxSelect).toBe(20);
+  expect(title).toBe('选择快递面单图片');
+  expect(initialSelected).toEqual([]);
+  return open ? <button onClick={/* 确认单张测试面单。 */ () => onSelect([101])}>测试选图确认</button> : null;
+};
+
+// openLabelEditor 打开编辑浮窗，完成选图但不点击识别。
+const openLabelEditor = () => {
+  render(<OrderList libraryImageIDPicker={FakePicker} />);
+  fireEvent.click(screen.getByTitle('编辑订单'));
+  fireEvent.click(screen.getByText('选择面单图片'));
+  fireEvent.click(screen.getByText('测试选图确认'));
+  expect(screen.getByText('已选 1 张面单')).toBeTruthy();
+  expect(ocrMock).not.toHaveBeenCalled();
+};
+
+// trackingInput 定位当前编辑会话的运单号草稿。
+const trackingInput = () => screen.getByPlaceholderText<HTMLInputElement>('例如：SF1234567890');
+// carrierInput 定位当前编辑会话的承运商草稿。
+const carrierInput = () => screen.getByPlaceholderText<HTMLInputElement>('例如：顺丰');
+
 // orderFixture 表示订单页面测试中的待发货订单。
 const orderFixture: Order = {
   id: 'row-1',
@@ -93,6 +127,7 @@ const orderFixture: Order = {
 describe('OrderList 页面组合行为', /* 当前回调验证订单筛选、编辑、发货、同步、删除和分页流程。 */ () => {
   beforeEach(/* 当前回调重置订单页面 API、Hook 状态和浏览器提示替身。 */ () => {
     vi.clearAllMocks();
+    ocrMock.mockReset();
     orderListMocks.orders = [orderFixture];
     orderListMocks.loadOrders.mockResolvedValue(undefined);
     orderListMocks.syncOrders.mockResolvedValue({ success: true, message: '同步完成' });
@@ -128,6 +163,77 @@ describe('OrderList 页面组合行为', /* 当前回调验证订单筛选、编
     expect(window.alert).toHaveBeenCalledWith('同步完成');
 
     expect(screen.queryByText('插入订单')).toBeNull();
+  });
+
+  test('未注入图片库时不提供选图入口', /* 保持独立页面可手工编辑。 */ () => {
+    render(<OrderList />);
+    fireEvent.click(screen.getByTitle('编辑订单'));
+    expect(trackingInput()).toBeTruthy();
+    expect(screen.queryByText('选择面单图片')).toBeNull();
+  });
+
+  test('识别只回填草稿，人工保存才提交物流', /* 核对建议文案与订单写入边界。 */ async () => {
+    ocrMock.mockResolvedValue(labelSuggestion);
+    openLabelEditor();
+    fireEvent.click(screen.getByText('识别面单并回填'));
+    await screen.findByText('请核对尾号');
+    expect(ocrMock).toHaveBeenCalledWith([101], { signal: expect.any(AbortSignal) });
+    expect(trackingInput().value).toBe('SF123456');
+    expect(carrierInput().value).toBe('顺丰速运');
+    expect(screen.getByText(/运单号：SF123456（置信：高）/)).toBeTruthy();
+    expect(screen.getByText(/承运商：顺丰速运（置信：中）/)).toBeTruthy();
+    expect(screen.getByText(/请人工核对单号与承运商后点击保存/)).toBeTruthy();
+    expect(orderListMocks.updateOrder).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('保存更改'));
+    await waitFor(/* 等待保存流程消费回填的草稿。 */ () => expect(orderListMocks.updateOrder).toHaveBeenCalledWith(
+      'order-1', expect.objectContaining({ tracking_no: 'SF123456', carrier: '顺丰速运' }),
+    ));
+  });
+
+  test('未识别的运单号不覆盖人工输入', /* 同时验证缺失等级按低置信展示。 */ async () => {
+    ocrMock.mockResolvedValue({ ...labelSuggestion, trackingNo: '', confidence: {} });
+    openLabelEditor();
+    fireEvent.change(trackingInput(), { target: { value: 'MANUAL' } });
+    fireEvent.click(screen.getByText('识别面单并回填'));
+    await screen.findByText(/运单号：未识别（置信：低）/);
+    expect(trackingInput().value).toBe('MANUAL');
+    expect(carrierInput().value).toBe('顺丰速运');
+    expect(orderListMocks.updateOrder).not.toHaveBeenCalled();
+  });
+
+  test('识别失败时保留原单号', /* 服务错误只显示在编辑区。 */ async () => {
+    ocrMock.mockRejectedValue(new Error('识别服务暂不可用'));
+    openLabelEditor();
+    fireEvent.change(trackingInput(), { target: { value: 'MANUAL' } });
+    fireEvent.click(screen.getByText('识别面单并回填'));
+    await screen.findByText('识别服务暂不可用');
+    expect(trackingInput().value).toBe('MANUAL');
+    expect(orderListMocks.updateOrder).not.toHaveBeenCalled();
+  });
+
+  test('未选面单时不发请求', /* 空选图由本地校验拦截。 */ async () => {
+    render(<OrderList libraryImageIDPicker={FakePicker} />);
+    fireEvent.click(screen.getByTitle('编辑订单'));
+    fireEvent.click(screen.getByText('识别面单并回填'));
+    await screen.findByText('请先选择至少一张面单图片');
+    expect(ocrMock).not.toHaveBeenCalled();
+  });
+
+  test('关闭后重开同一订单不接受旧建议', /* 模拟识别服务忽略取消仍然成功。 */ async () => {
+    // finish 在新草稿打开后才放行旧请求。
+    let finish!: (value: ShippingLabelOCRSuggestion) => void;
+    ocrMock.mockReturnValue(new Promise<ShippingLabelOCRSuggestion>(/* 暂存旧响应的完成入口。 */ resolve => { finish = resolve; }));
+    openLabelEditor();
+    fireEvent.click(screen.getByText('识别面单并回填'));
+    expect(screen.getByText('选择面单图片').hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByText('取消'));
+    expect(ocrMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    fireEvent.click(screen.getByTitle('编辑订单'));
+    await act(/* 等待迟到的结果经过会话检查。 */ async () => { finish(labelSuggestion); });
+    expect(screen.getByText('已选 0 张面单')).toBeTruthy();
+    expect(trackingInput().value).toBe('');
+    expect(carrierInput().value).toBe('');
+    expect(orderListMocks.updateOrder).not.toHaveBeenCalled();
   });
 
   test('订单详情和编辑保存保持字段映射', /* 当前回调验证订单详情展示和编辑提交边界。 */ async () => {

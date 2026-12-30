@@ -1,5 +1,5 @@
 import { ClipboardList, Filter, ScanSearch, Trash2 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import ConfirmDialog from '../../../../shared/ui/ConfirmDialog';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
 import StatusNotice, { type StatusNoticeState, type StatusNoticeTone } from '../../../../shared/ui/StatusNotice';
@@ -17,14 +17,17 @@ import {
   parseResaleFloorYuanCents,
   resaleFloorInputValue,
 } from '../format';
+import { useResaleCandidateEntry } from '../assistHooks';
+import ResaleCandidateEntryPanel from '../components/ResaleCandidateEntryPanel';
+import ResaleRiskFlagPanel from '../components/ResaleRiskFlagPanel';
 import { useResaleCandidates } from '../hooks';
 import {
   RESALE_DECISION_LABELS,
   RESALE_DECISION_OPTIONS,
   RESALE_FLOOR_SOURCE_MAX_CHARS,
-  RESALE_RAW_TEXT_MAX_CHARS,
   type ResaleCandidate,
   type ResaleCandidateDecision,
+  type ResaleCandidatesProps,
   type ResaleScreeningEntry,
   type ResaleScreeningResult,
 } from '../types';
@@ -178,6 +181,7 @@ const CandidateCard: React.FC<{
       {hasFloor && candidate.resaleFloorSource && <p className="mt-2 text-xs text-slate-500">回收底价来源：{candidate.resaleFloorSource}</p>}
       {candidate.parsed.accessories && <p className="mt-3 text-xs text-slate-600">配件：{candidate.parsed.accessories}</p>}
       {confidenceLabels.length > 0 && <p className="mt-2 text-xs text-slate-500">解析置信：{confidenceLabels.join('、')}</p>}
+      <ResaleRiskFlagPanel riskFlags={candidate.riskFlags} duplicateOf={candidate.duplicateOf} />
       {candidate.parsed.notes.length > 0 && (
         <ul className="mt-2 space-y-1 text-xs text-amber-700">
           {candidate.parsed.notes.map(/* note 是解析给出的单条待人工核对提示。 */ note => <li key={note}>⚠ {note}</li>)}
@@ -222,11 +226,9 @@ const CandidateCard: React.FC<{
 };
 
 /** 选品池页面；候选原文是唯一事实来源，AI 只做结构化解析，筛选全程本地计算、不发起任何平台请求。 */
-const ResaleCandidates: React.FC = () => {
-  // pool 是候选列表、筛选留痕、变更状态与竞态保护。
-  const { candidates, screeningResults, loading, saving, error, loadCandidates, addCandidate, changeDecision, removeCandidate, screenCandidate, screenCandidatesBatch, createPurchaseFromCandidate, saveResaleFloor } = useResaleCandidates();
-  // rawText 保存用户粘贴的整段原文；只在用户明确提交时发给服务端解析。
-  const [rawText, setRawText] = useState('');
+const ResaleCandidates: React.FC<ResaleCandidatesProps> = ({ libraryImageIDPicker: LibraryImageIDPicker }) => {
+  // pool 是候选列表、筛选留痕、变更状态与竞态保护；带图录入由独立录入 Hook 承载。
+  const { candidates, screeningResults, loading, saving, error, loadCandidates, changeDecision, removeCandidate, screenCandidate, screenCandidatesBatch, createPurchaseFromCandidate, saveResaleFloor } = useResaleCandidates();
   // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与候选列表混存。
   const [notice, setNotice] = useState<StatusNoticeState | null>(null);
   // pendingRemovalId 保存等待二次确认的候选主键；null 表示当前没有待确认的删除。
@@ -244,25 +246,33 @@ const ResaleCandidates: React.FC = () => {
     void loadCandidates().catch(/* loadError 是首屏候选加载失败原因，Hook 已保存用户可见错误。 */ () => undefined);
   }, [loadCandidates]);
 
-  // submitCandidate 校验原文后录入候选；解析降级仍属于成功录入，降级原因在候选 notes 里。
-  const submitCandidate = async (): Promise<void> => {
-    // trimmed 是去除首尾空白后的原文；服务端按同样口径校验。
-    const trimmed = rawText.trim();
-    if (!trimmed) {
-      showNotice('请粘贴卖家的标题、描述或聊天记录', 'warning');
-      return;
-    }
-    if (trimmed.length > RESALE_RAW_TEXT_MAX_CHARS) {
-      showNotice(`原文超过 ${RESALE_RAW_TEXT_MAX_CHARS} 字符上限，请删减后再提交`, 'warning');
-      return;
-    }
+  // refreshAfterEntry 在带图录入成功后刷新候选列表；刷新失败已由列表错误状态呈现，不推翻已成功的录入。
+  const refreshAfterEntry = useCallback(async () => {
+    await loadCandidates().catch(/* refreshError 是录入后列表刷新失败原因，列表自身错误状态已呈现。 */ () => undefined);
+  }, [loadCandidates]);
+  // entry 承载带图录入请求状态与取消守卫；成功后触发本地列表刷新。
+  const entry = useResaleCandidateEntry(refreshAfterEntry);
+
+  // submitCandidate 提交候选原文与实拍图；重复信号只强提醒不阻断，失败时向面板抛错以保留草稿。
+  const submitCandidate = async (text: string, imageIDs: number[]): Promise<void> => {
     try {
-      await addCandidate(trimmed);
-      setRawText('');
-      showNotice('已录入候选并完成解析', 'success');
-    } catch (/* addError 是候选录入失败原因，Hook 已保存用户可见错误。 */ addError) {
+      // result 是服务端录入结果；null 表示请求被取消或被在飞守卫忽略。
+      const result = await entry.submit(text, imageIDs);
+      if (result === null) return;
+      if (result.duplicateOf.length > 0) {
+        showNotice(`已录入候选 #${result.candidate.id}，疑似与候选 ${result.duplicateOf.map(/* dupId 是疑似重复的既有候选主键。 */ dupId => `#${dupId}`).join('、')} 重复（仅提醒，未阻断录入）`, 'warning');
+      } else {
+        showNotice(`已录入候选 #${result.candidate.id} 并完成解析`, 'success');
+      }
+    } catch (/* addError 是候选录入失败原因，需继续抛给面板保留草稿。 */ addError) {
       showNotice(`录入候选失败：${(addError as Error).message}`, 'warning');
+      throw addError;
     }
+  };
+
+  // handleCandidateEntryInvalid 把录入面板的本地校验提示写入页内提示，保持全页只有一条提示通道。
+  const handleCandidateEntryInvalid = (message: string): void => {
+    showNotice(message, 'warning');
   };
 
   // changeCandidateDecision 保存结论并在失败时提示用户。
@@ -345,18 +355,7 @@ const ResaleCandidates: React.FC = () => {
         </div>
       </PageHeader>
 
-      <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="resale-candidate-input-title">
-        <h2 id="resale-candidate-input-title" className="font-black text-slate-900">录入候选</h2>
-        <p className="mt-1 text-xs text-slate-500">把看到的整段东西直接贴进来：卖家的标题、描述、聊天记录、截图里的文字，一坨也行。AI 只负责拆成结构，不判断真伪、不判断真实成色。</p>
-        <div className="mt-4 space-y-2">
-          <label htmlFor="resale-candidate-raw-text" className="block text-sm font-bold text-gray-800">卖家原文</label>
-          <textarea id="resale-candidate-raw-text" value={rawText} onChange={/* callback 记录原文输入，输入本身不发起请求。 */ event => setRawText(event.target.value)} placeholder="例如：iPad Pro 11 256G 深空灰 几乎全新 原装充电器 1200 包邮" className="ios-input min-h-32 w-full resize-y rounded-xl px-4 py-3" />
-        </div>
-        <div className="mt-5 flex items-center justify-between gap-3">
-          <p className="text-xs text-slate-500">{rawText.trim().length} / {RESALE_RAW_TEXT_MAX_CHARS} 字符</p>
-          <button type="button" disabled={saving} onClick={/* callback 提交原文并由服务端解析。 */ () => void submitCandidate()} className="inline-flex items-center gap-2 rounded-xl bg-slate-950 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:opacity-50">录入并解析</button>
-        </div>
-      </section>
+      <ResaleCandidateEntryPanel saving={entry.saving || saving} libraryImageIDPicker={LibraryImageIDPicker} onSubmit={submitCandidate} onInvalid={handleCandidateEntryInvalid} />
 
       {batchRanking && <BatchRankingPanel entries={batchRanking} />}
 

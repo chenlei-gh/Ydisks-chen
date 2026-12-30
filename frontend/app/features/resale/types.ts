@@ -290,6 +290,19 @@ export interface ResaleParsedCandidate {
 /** ResaleCandidateDecision 是候选的筛选结论；空串表示尚未筛选或结论已被清空。 */
 export type ResaleCandidateDecision = 'buy' | 'watch' | 'pass' | '';
 
+/**
+ * ResaleRiskFlag 是卖家原文命中的单条红旗信号。
+ * 红旗是「请人工复核」的提醒，不是真伪结论也不是验货替代品；它由确定性规则产生，与 AI 解析成败无关。
+ */
+export interface ResaleRiskFlag {
+  /** ruleId 是命中规则的稳定标识；前端据此做稳定文案与去重，增删规则时不得复用已废弃的取值。 */
+  ruleId: string;
+  /** name 是红旗类别的中文名称，例如「高运费陷阱」。 */
+  name: string;
+  /** excerpt 是命中的原文摘录（不超过 120 字符），恒为 rawText 的连续子串，原样来自原文、不改写、不由模型生成。 */
+  excerpt: string;
+}
+
 /** ResaleCandidate 是选品池中的一条候选；原文是唯一事实来源，解析结果只是辅助。 */
 export interface ResaleCandidate {
   /** id 是候选主键。 */
@@ -304,6 +317,13 @@ export interface ResaleCandidate {
   resaleFloorCents: number;
   /** resaleFloorSource 是回收底价的来源说明（线下询价、经验值等）；空串表示未录入。 */
   resaleFloorSource: string;
+  /** riskFlags 是卖家原文命中的红旗信号；无红旗时恒为空数组。红旗只提示人工复核，绝不构成真伪结论。 */
+  riskFlags: ResaleRiskFlag[];
+  /**
+   * duplicateOf 是与本候选构成重复的既有候选主键。
+   * 列表与单条响应恒为空数组，只有录入响应会填充；重复提示不落库、不阻断录入，仅强提醒使用者。
+   */
+  duplicateOf: number[];
   /** createdAt 是记录创建时间（Unix 秒）。 */
   createdAt: number;
   /** updatedAt 是最近更新时间（Unix 秒）。 */
@@ -578,6 +598,12 @@ export interface ResaleDraftCategory {
   channelCatId: string;
   /** tbCatId 是可选的淘宝类目主键；缺失时归一为空串。 */
   tbCatId: string;
+}
+
+/** ResaleCandidatesProps 描述选品池页面从应用壳接收的可选注入项。 */
+export interface ResaleCandidatesProps {
+  /** libraryImageIDPicker 是应用壳按需注入的多选图片库选择器；缺省时录入面板不显示选图入口，只能纯文本录入。 */
+  libraryImageIDPicker?: LibraryImageIDPickerComponent;
 }
 
 /** ResaleInspectionsProps 描述验货页面从应用壳接收的可选注入项。 */

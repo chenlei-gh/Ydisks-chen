@@ -14,7 +14,7 @@ func resaleCandidateID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 }
 
 // writeResaleCandidateError 把选品池应用错误映射为统一错误信封。
-// 输入校验失败返回 400，候选不存在或不属于当前用户返回 404，其余返回 500。
+// 输入校验失败返回 400，候选或图片不存在或不属于当前用户返回 404，其余返回 500。
 // 解析结果损坏也落到 500：此时不能让调用方以为结论可信，必须显式失败而不是静默回退零值。
 func writeResaleCandidateError(w http.ResponseWriter, r *http.Request, err error, fallback string) {
 	// validation 保存可直接展示给用户的校验失败原因。
@@ -24,6 +24,8 @@ func writeResaleCandidateError(w http.ResponseWriter, r *http.Request, err error
 		writeErrRequest(w, r, http.StatusBadRequest, validation.Message)
 	case errors.Is(err, resaleapp.ErrCandidateNotFound):
 		writeErrRequest(w, r, http.StatusNotFound, "候选商品不存在")
+	case errors.Is(err, resaleapp.ErrImageNotFound):
+		writeErrRequest(w, r, http.StatusNotFound, "图片不存在")
 	default:
 		writeErrRequest(w, r, http.StatusInternalServerError, fallback)
 	}
@@ -31,6 +33,8 @@ func writeResaleCandidateError(w http.ResponseWriter, r *http.Request, err error
 
 // createResaleCandidate 录入一条候选：服务端先落原文再调用 AI 解析，成功返回 201。
 // AI 解析失败是降级而不是错误：候选仍然入库，notes 里标注失败原因，字段留待人工补齐，因此本端点不会因解析失败返回失败状态。
+// 纯文本与附图录入都走 AddCandidateWithImages：两条路径的重复提示口径必须一致，
+// 否则「同一件商品重复粘贴」只在附图时才提醒，使用者会得到不一致的录入口径。
 func (s *Server) createResaleCandidate(w http.ResponseWriter, r *http.Request) {
 	// userID、ok 保存认证会话中的当前用户。
 	userID, ok := defaultReplyUserID(w, r)
@@ -44,13 +48,13 @@ func (s *Server) createResaleCandidate(w http.ResponseWriter, r *http.Request) {
 		writeErrRequest(w, r, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	// candidate、err 保存写入后的候选与失败原因。
-	candidate, err := s.resaleApplication().AddCandidate(r.Context(), userID, req.RawText)
+	// stored、err 保存写入后的候选、重复提示与失败原因；图片不存在或不归属时返回 404 且不写入任何数据。
+	stored, err := s.resaleApplication().AddCandidateWithImages(r.Context(), userID, req.RawText, req.ImageIDs)
 	if err != nil {
 		writeResaleCandidateError(w, r, err, "录入候选失败")
 		return
 	}
-	writeJSON(w, http.StatusCreated, newResaleCandidateResponse(candidate))
+	writeJSON(w, http.StatusCreated, newResaleCandidateResponseWithDuplicates(stored.Candidate, stored.DuplicateOf))
 }
 
 // listResaleCandidates 返回当前用户的选品池候选。

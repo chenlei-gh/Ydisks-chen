@@ -312,6 +312,11 @@ func TestResaleCandidateEndpointsRequireAuth(t *testing.T) {
 		{http.MethodPost, "/api/v1/resale/candidates/screen-batch"},
 		// 候选 → 采购单：未登录必须先 401，不得落到 404 泄露「候选是否存在」。
 		{http.MethodPost, "/api/v1/resale/candidates/1/purchases"},
+		// 转卖辅助四个端点：未登录必须先 401，不得触发任何图片读取、采购单读取或模型调用。
+		{http.MethodPost, "/api/v1/resale/purchases/1/inspections/prefill-vision"},
+		{http.MethodPost, "/api/v1/resale/shipping-labels/ocr"},
+		{http.MethodPost, "/api/v1/resale/market/samples/denoise"},
+		{http.MethodPost, "/api/v1/resale/purchases/1/pricing-advice"},
 	}
 	// current 是当前待验证的端点。
 	for _, current := range cases {

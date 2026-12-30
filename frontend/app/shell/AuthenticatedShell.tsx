@@ -167,7 +167,7 @@ export const AppContent: React.FC<AppContentProps> = ({
       case 'dashboard': return <Dashboard />;
       case 'accounts': return <AccountList />;
       case 'chat': return <Chat libraryImageChooser={LibraryImageChooser} />;
-      case 'orders': return <OrderList />;
+      case 'orders': return <OrderList libraryImageIDPicker={LibraryImageIDPicker} />;
       case 'sales': return <SalesStats />;
       case 'cards': return <CardList libraryImageChooser={LibraryImageChooser} />;
       case 'items': return <ItemList onConfigureDelivery={handleConfigureDelivery} publishSpecsEditor={PublishSpecsEditor} publishImagesEditor={PublishImagesEditor} itemAISettingsModal={ItemAISettingsModal} libraryImagePicker={LibraryImagePicker} />;
@@ -181,7 +181,7 @@ export const AppContent: React.FC<AppContentProps> = ({
       case 'library': return <ResourceLibrary onBatchStarted={onNavigateToItems} />;
       case 'resale': return <ResaleLedger />;
       case 'resale-market': return <ResaleMarket />;
-      case 'resale-candidates': return <ResaleCandidates />;
+      case 'resale-candidates': return <ResaleCandidates libraryImageIDPicker={LibraryImageIDPicker} />;
       case 'resale-inspections': return <ResaleInspections libraryImageIDPicker={LibraryImageIDPicker} />;
       case 'resale-drafts': return <ResaleDrafts libraryImageIDPicker={LibraryImageIDPicker} resaleLocationPicker={ResaleLocationPicker} focusPurchaseId={repriceTarget?.purchaseId} onRepriceTargetHandled={onRepriceTargetHandled} />;
       case 'resale-sales': return <ResaleSales />;

@@ -80,6 +80,14 @@ func (p *listedItemStubPort) RepriceListedItem(_ context.Context, userID, purcha
 	return p.repriceResult, p.repriceErr
 }
 
+// AddCandidateWithImages 显式拒绝附图录入：本替身没有图片读取端口，任何调用都视为测试失败。
+//
+// 项目治理要求 nil 嵌入的替身必须显式补实现而不是靠方法提升满足编译：
+// 附图录入一旦被意外调用就说明被测 Handler 越界，nil 嵌入会让它静默通过而不是立刻失败。
+func (p *listedItemStubPort) AddCandidateWithImages(_ context.Context, _ int64, _ string, _ []int64) (resaleapp.CandidateWithDuplicates, error) {
+	panic("listedItemStubPort 不得被调用附图候选录入")
+}
+
 // listedItemPurchaseOnlyPort 是只具备采购单读取能力的转卖端口替身。
 //
 // 它刻意不实现接入与改价两个方法：真实组合根未装配老商品能力时，传输层的窄端口断言必须失败并落固定文案，
@@ -101,6 +109,13 @@ type listedItemPurchaseOnlyPort struct {
 func (p *listedItemPurchaseOnlyPort) GetPurchase(_ context.Context, _, _ int64) (resaleapp.Purchase, error) {
 	p.getPurchaseCalls++
 	return p.purchase, p.getPurchaseErr
+}
+
+// AddCandidateWithImages 显式拒绝附图录入：本替身只验证采购单读取与端口断言，不得被候选录入触达。
+//
+// 理由与 listedItemStubPort 相同：nil 嵌入会让越界调用静默通过，显式实现才能把它变成立刻失败。
+func (p *listedItemPurchaseOnlyPort) AddCandidateWithImages(_ context.Context, _ int64, _ string, _ []int64) (resaleapp.CandidateWithDuplicates, error) {
+	panic("listedItemPurchaseOnlyPort 不得被调用附图候选录入")
 }
 
 // listedItemPurchaseFixture 构造改价路径可用的采购单事实：已上架、带平台商品标识、上架账号属于管理员。

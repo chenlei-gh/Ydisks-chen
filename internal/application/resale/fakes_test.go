@@ -655,3 +655,54 @@ func (f *fakeLiquidityStatsReader) LiquidityStatsByCategory(_ context.Context, u
 	}
 	return f.stats[liquidityStatsKey(userID, category)], nil
 }
+
+// fakeInspectionImageOwnership 是内存版验货图片归属判定端口。
+// 刻意按主键集合判定缺失而不是按返回行数判定：真实仓储对重复主键会返回重复行，
+// 只比长度会把「有重复且有缺失」误判成全部归属，因此替身必须锁死这条口径。
+type fakeInspectionImageOwnership struct {
+	// mu 保护全部字段。
+	mu sync.Mutex
+	// owned 保存该用户名下已存在的图片主键集合。
+	owned map[int64]struct{}
+	// err 模拟归属判定的底层故障（例如读库失败）。
+	err error
+	// calls 记录 OwnsImages 被调用的次数，用于确认无附图时不产生归属查询。
+	calls int
+	// gotImageIDs 记录最近一次收到的图片主键，用于确认调用方已先去重。
+	gotImageIDs []int64
+}
+
+// newFakeInspectionImageOwnership 创建全部图片主键都归属该用户的判定端口。
+func newFakeInspectionImageOwnership() *fakeInspectionImageOwnership {
+	return &fakeInspectionImageOwnership{owned: map[int64]struct{}{}}
+}
+
+// newFakeInspectionImageOwnershipWith 创建只认定指定主键归属的判定端口。
+func newFakeInspectionImageOwnershipWith(imageIDs ...int64) *fakeInspectionImageOwnership {
+	// ownership 是待填充的判定端口。
+	ownership := newFakeInspectionImageOwnership()
+	// imageID 是当前加入归属集合的图片主键。
+	for _, imageID := range imageIDs {
+		ownership.owned[imageID] = struct{}{}
+	}
+	return ownership
+}
+
+// OwnsImages 判定入参主键是否全部在该用户的归属集合内；任一缺失返回 ErrImageNotFound。
+func (f *fakeInspectionImageOwnership) OwnsImages(_ context.Context, _ int64, imageIDs []int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.gotImageIDs = append([]int64(nil), imageIDs...)
+	if f.err != nil {
+		return f.err
+	}
+	// imageID 是当前核对的图片主键；按集合判定，重复主键不会掩盖缺失。
+	for _, imageID := range imageIDs {
+		// _, ok 表示该主键是否在该用户的归属集合内。
+		if _, ok := f.owned[imageID]; !ok {
+			return ErrImageNotFound
+		}
+	}
+	return nil
+}

@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { LibraryImageIDPickerComponent } from '../../../../shared/ui/imageSource';
 import { addResaleInspection, listResaleInspections, listResalePurchases } from '../api';
+import { prefillResaleInspectionVision } from '../assistApi';
+import { RESALE_ASSIST_PREFILL_NOTICE, type ResaleVisionPrefill } from '../assistTypes';
 import type { ResaleInspection, ResalePurchase } from '../types';
 import ResaleInspections from './ResaleInspections';
 
@@ -12,12 +14,32 @@ vi.mock('../api', /* resaleInspectionsApiMockFactory 提供验货记录页面所
   listResalePurchases: vi.fn(),
 }));
 
+vi.mock('../assistApi', /* assistApiMockFactory 提供第十二批视觉预填接口替身。 */ () => ({
+  addResaleCandidateWithImages: vi.fn(),
+  adviseResalePricing: vi.fn(),
+  denoiseResaleMarketSamples: vi.fn(),
+  prefillResaleInspectionVision: vi.fn(),
+}));
+
 // purchasesMock 是采购台账读取请求的可控替身；首屏只读它，不读验货记录。
 const purchasesMock = vi.mocked(listResalePurchases);
 // inspectionsMock 是验货记录列表请求的可控替身；只有切换采购单或追加成功后才会被调用。
 const inspectionsMock = vi.mocked(listResaleInspections);
 // addMock 是追加验货记录请求的可控替身。
 const addMock = vi.mocked(addResaleInspection);
+// prefillVisionMock 是验货视觉预填请求的可控替身。
+const prefillVisionMock = vi.mocked(prefillResaleInspectionVision);
+
+// visionPrefillFixture 是四项字段齐全的视觉预填建议；它不包含任何验货结论字段。
+const visionPrefillFixture: ResaleVisionPrefill = {
+  appearance: '边框轻微磨损',
+  suspectedDefects: '屏幕左下角疑似划痕',
+  accessories: '原装充电器、数据线',
+  serialNo: 'SN-VIS-9',
+  confidence: { appearance: 'high', serialNo: 'medium' },
+  notes: ['请人工核对'],
+  isPrefillSuggestion: true,
+};
 
 // pendingPurchase 是尚未验货的采购单，标题用于断言下拉可选项文本；candidateId 为 0 表示手工建立。
 const pendingPurchase: ResalePurchase = {
@@ -63,6 +85,7 @@ describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货�
     purchasesMock.mockResolvedValue([pendingPurchase, inspectedPurchase]);
     inspectionsMock.mockResolvedValue([passInspection, failInspection]);
     addMock.mockResolvedValue(passInspection);
+    prefillVisionMock.mockResolvedValue(visionPrefillFixture);
     alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
   });
 
@@ -333,6 +356,73 @@ describe('ResaleInspections 页面组合行为', /* 当前测试组验证验货�
 
     fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
     expect((screen.getByLabelText('序列号') as HTMLInputElement).value).toBe('');
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  test('视觉预填只回填文本草稿不改验货结论也不自动提交', /* 当前回调验证预填边界、非结论声明与手动提交前的草稿状态。 */ async () => {
+    inspectionsMock.mockResolvedValue([]);
+    render(<ResaleInspections libraryImageIDPicker={LibraryImageIDPickerStub} />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    // dialog 是新打开的验货编辑器浮窗，用于区分浮窗内字段与背景页字段。
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '选择实拍图' }));
+    fireEvent.click(screen.getByRole('button', { name: '回传两张实拍图' }));
+
+    // panel 是验货编辑器内的视觉预填面板区块，避免与其他面板按钮重名混淆。
+    const panel = within(dialog).getByLabelText('视觉预填建议');
+    fireEvent.click(within(panel).getByRole('button', { name: '生成视觉预填建议' }));
+    await waitFor(/* prefillAssertion 等待视觉预填建议完整渲染。 */ () => {
+      expect(panel.textContent).toContain(RESALE_ASSIST_PREFILL_NOTICE);
+    });
+    expect(prefillVisionMock).toHaveBeenCalledWith(7, [11, 12], expect.anything());
+    expect(panel.textContent).toContain('边框轻微磨损');
+
+    fireEvent.click(within(panel).getByRole('button', { name: '应用到当前草稿' }));
+    expect((within(dialog).getByLabelText('序列号') as HTMLInputElement).value).toBe('SN-VIS-9');
+    expect((within(dialog).getByLabelText('配件清单') as HTMLTextAreaElement).value).toBe('原装充电器、数据线');
+    expect((within(dialog).getByLabelText('瑕疵说明') as HTMLTextAreaElement).value).toBe('屏幕左下角疑似划痕');
+    expect((within(dialog).getByLabelText('验货结论') as HTMLSelectElement).value).toBe('');
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  test('视觉预填无图本地拦截、失败显示原因并在关闭编辑器后清空旧建议', /* 当前回调验证无图不请求、上游失败可见与 reset 生命周期。 */ async () => {
+    inspectionsMock.mockResolvedValue([]);
+    render(<ResaleInspections libraryImageIDPicker={LibraryImageIDPickerStub} />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* listAssertion 等待验货记录列表请求完成。 */ () => expect(inspectionsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    // panel 是首次打开验货编辑器时渲染的视觉预填面板区块。
+    const panel = within(screen.getByRole('dialog')).getByLabelText('视觉预填建议');
+    fireEvent.click(within(panel).getByRole('button', { name: '生成视觉预填建议' }));
+    expect(panel.textContent).toContain('请先选择实拍图再生成视觉预填建议');
+    expect(prefillVisionMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '选择实拍图' }));
+    fireEvent.click(screen.getByRole('button', { name: '回传两张实拍图' }));
+    prefillVisionMock.mockRejectedValueOnce(new Error('模型未配置'));
+    fireEvent.click(within(panel).getByRole('button', { name: '生成视觉预填建议' }));
+    await waitFor(/* errorAssertion 等待视觉预填失败原因出现在面板中。 */ () => {
+      expect(panel.textContent).toContain('模型未配置');
+    });
+
+    fireEvent.click(within(panel).getByRole('button', { name: '生成视觉预填建议' }));
+    await waitFor(/* successAssertion 等待重试成功后出现预填建议。 */ () => {
+      expect(panel.textContent).toContain('SN-VIS-9');
+    });
+
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: '新增验货记录' }));
+    // reopenedPanel 是关闭后重新打开编辑器里的视觉预填面板，旧建议与旧错误应已被清空。
+    const reopenedPanel = within(screen.getByRole('dialog')).getByLabelText('视觉预填建议');
+    expect(reopenedPanel.textContent).not.toContain('SN-VIS-9');
+    expect(reopenedPanel.textContent).not.toContain('模型未配置');
+    expect((within(screen.getByRole('dialog')).getByLabelText('序列号') as HTMLInputElement).value).toBe('');
     expect(addMock).not.toHaveBeenCalled();
   });
 });

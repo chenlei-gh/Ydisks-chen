@@ -117,7 +117,7 @@ func TestNewServiceSetCombinesEveryService(t *testing.T) {
 		t.Fatalf("NewFloorLookupService: %v", lookupErr)
 	}
 	// inspections、inspectionErr 保存验货服务与构造失败原因。
-	inspections, inspectionErr := NewInspectionService(newFakeInspectionRepository(), newFakePurchaseRepository())
+	inspections, inspectionErr := NewInspectionService(newFakeInspectionRepository(), newFakePurchaseRepository(), newFakeInspectionImageOwnership())
 	if inspectionErr != nil {
 		t.Fatalf("NewInspectionService: %v", inspectionErr)
 	}

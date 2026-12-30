@@ -71,6 +71,17 @@ type InspectionRepository interface {
 	Create(ctx context.Context, inspection Inspection) (int64, error)
 }
 
+// InspectionImageOwnership 是验货图片归属判定端口，由本包（消费者）定义。
+// 验货记录只保存图片库主键，因此写入前必须确认这些主键真实存在且属于当前用户：
+// 否则使用者可以填入他人的图片主键，把别人的实拍图挂到自己的验货记录上当作验货证据。
+type InspectionImageOwnership interface {
+	// OwnsImages 判定该用户名下的图片主键集合是否全部存在且属于该用户。
+	// imageIDs 已由调用方去重，但实现方仍须按主键集合判定缺失，不能拿返回行数与入参长度比较：
+	// 底层仓储对重复主键会返回重复行，长度比较会把「有重复且有缺失」误判成全部归属。
+	// 全部归属该用户时返回 nil；任一主键不存在或不属于该用户时返回 ErrImageNotFound。
+	OwnsImages(ctx context.Context, userID int64, imageIDs []int64) error
+}
+
 // InspectionService 负责验货记录录入与读取，并为上架草稿提供「是否已通过验货」的唯一判断口径。
 // 门禁只读最新一条结论：追加式记录不能覆盖，因此「最新」就是当前有效结论。
 type InspectionService struct {
@@ -78,17 +89,24 @@ type InspectionService struct {
 	repo InspectionRepository
 	// purchases 校验采购单归属，防止为不存在的采购单写入验货记录。
 	purchases PurchaseRepository
+	// ownership 在写入前判定附图主键是否全部属于当前用户，防止引用他人图片。
+	ownership InspectionImageOwnership
 	// now 返回当前 Unix 秒，用于写入创建时间。
 	now clock
 }
 
 // NewInspectionService 构造验货服务并校验必需端口。
-func NewInspectionService(repo InspectionRepository, purchases PurchaseRepository) (*InspectionService, error) {
-	if repo == nil || purchases == nil {
+// repo、purchases 与 ownership 任一为 nil 都返回错误：归属判定端口缺失会让验货记录接受他人的图片主键，
+// 因此在构造期就拒绝，而不是容忍到写入时才暴露。
+func NewInspectionService(repo InspectionRepository, purchases PurchaseRepository, ownership InspectionImageOwnership) (*InspectionService, error) {
+	if repo == nil || purchases == nil || ownership == nil {
 		return nil, errors.New("验货服务依赖端口不能为空")
 	}
 	// now 默认取系统时钟；秒级足够满足验货时间粒度。
-	return &InspectionService{repo: repo, purchases: purchases, now: func() int64 { return time.Now().Unix() }}, nil
+	return &InspectionService{
+		repo: repo, purchases: purchases, ownership: ownership,
+		now: func() int64 { return time.Now().Unix() },
+	}, nil
 }
 
 // ListInspections 返回该采购单名下的全部验货记录，按写入顺序排列。
@@ -107,7 +125,8 @@ func (s *InspectionService) LatestInspection(ctx context.Context, userID, purcha
 }
 
 // AddInspection 追加一条验货记录并返回落库后的完整记录。
-// 结论非法、图片主键非法或采购单不属于该用户时返回 ValidationError 或 ErrPurchaseNotFound，且不写入任何数据。
+// 结论非法、图片主键非法、附图不属于该用户或采购单不属于该用户时返回
+// ValidationError、ErrImageNotFound 或 ErrPurchaseNotFound，且不写入任何数据。
 func (s *InspectionService) AddInspection(ctx context.Context, userID, purchaseID int64, input Inspection) (Inspection, error) {
 	// _, getErr 保存采购单归属校验的失败原因；采购单必须先存在才能被验货。
 	if _, getErr := s.purchases.Get(ctx, userID, purchaseID); getErr != nil {
@@ -117,6 +136,15 @@ func (s *InspectionService) AddInspection(ctx context.Context, userID, purchaseI
 	normalized, validationErr := normalizeInspection(userID, purchaseID, input)
 	if validationErr != nil {
 		return Inspection{}, validationErr
+	}
+	// ownershipErr 保存附图归属判定的失败原因；没有附图时不产生任何归属查询，
+	// 避免「不附图的普通验货」也要为图片库付一次查询成本。
+	if len(normalized.ImageIDs) > 0 {
+		// ownershipErr 保存本次归属判定的失败原因。
+		ownershipErr := s.ownership.OwnsImages(ctx, userID, normalized.ImageIDs)
+		if ownershipErr != nil {
+			return Inspection{}, ownershipErr
+		}
 	}
 	// now 是本次写入使用的 Unix 秒，创建时间与缺省的验货时间共用同一时间戳。
 	now := s.now()
@@ -190,7 +218,8 @@ func normalizeInspection(userID, purchaseID int64, input Inspection) (Inspection
 }
 
 // normalizeImageIDs 校验图片库主键集合：必须为正整数、去重并保持首次出现顺序，且不超过数量上限。
-// 空集合是合法状态，表示本次没有附图；本函数不校验图片是否真实存在，那由图片库的归属校验负责。
+// 空集合是合法状态，表示本次没有附图；本函数只校验主键取值本身，**不校验图片是否真实存在或属于当前用户**：
+// 归属判定由调用方通过 InspectionImageOwnership 在写入前另行完成，视觉链路则由 VisionImageSource 读取时拦截。
 func normalizeImageIDs(input []int64, label string) ([]int64, error) {
 	if len(input) > maxInspectionImages {
 		return nil, invalid(fmt.Sprintf("%s不超过 %d 张", label, maxInspectionImages))

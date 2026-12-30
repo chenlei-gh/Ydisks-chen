@@ -2,7 +2,9 @@ import { ChevronLeft,ChevronRight,Edit,ExternalLink,Eye,PackageCheck,RefreshCw,S
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { formatLocalDateTime } from '../../../../dateTime';
-import type { OrderStatus } from '../api';
+import type { LibraryImageIDPickerComponent } from '../../../../shared/ui/imageSource';
+import { SHIPPING_LABEL_OCR_IMAGE_MAX, type OrderStatus } from '../api';
+import { buildOCRDraftPatch, OCR_CONFIDENCE_LABELS, OCR_FIELD_LABELS, SHIPPING_LABEL_OCR_NOTICE, useShippingLabelOCR } from '../shippingLabelOcr';
 import { DeliveredCardsSection } from '../components/DeliveredCardsSection';
 import { OrderFilterBar } from '../components/OrderFilterBar';
 import { useOrderQuery } from '../hooks';
@@ -40,8 +42,14 @@ const StatusBadge: React.FC<{ /** status 表示状态。 */ status: OrderStatus 
   );
 };
 
-// OrderList 渲染订单列表组件。
-const OrderList: React.FC = () => {
+/** 订单页面由应用壳提供可选的图片库能力。 */
+export interface OrderListProps {
+  /** libraryImageIDPicker 是应用壳注入的多选图片库选择器；缺省时不显示面单选图入口。 */
+  libraryImageIDPicker?: LibraryImageIDPickerComponent;
+}
+
+/** OrderList 展示订单与编辑草稿，使用注入的 LibraryImageIDPicker 按需选择面单。 */
+const OrderList: React.FC<OrderListProps> = ({ libraryImageIDPicker: LibraryImageIDPicker }) => {
   // orderQuery 负责订单查询、筛选、分页和展示辅助数据。
   const orderQuery = useOrderQuery();
   // { 解构得到当前 Hook 返回的状态和操作函数。
@@ -72,6 +80,20 @@ const OrderList: React.FC = () => {
     closeEditModal,
     closeShipModal,
   } = orderActions;
+  // ocr 管理选图和识别状态，稳定的 resetOcrForOrder 只随编辑会话边界调用。
+  const { resetForOrder: resetOcrForOrder, ...ocr } = useShippingLabelOCR();
+  // currentOrderId 不随用户逐字修改草稿而变化。
+  const currentOrderId = editingOrder?.order_id ?? null;
+  React.useEffect(/* 关闭或切单即取消旧识别，卸载清理由识别 Hook 执行。 */ () => {
+    resetOcrForOrder(showEditModal ? currentOrderId : null);
+  }, [showEditModal, currentOrderId, resetOcrForOrder]);
+
+  // handleOcrRecognize 只合并当前会话的有效建议，不触发保存。
+  const handleOcrRecognize = async () => {
+    // result 为空时保持人工填写的草稿原样。
+    const result = await ocr.recognize();
+    if (result !== null) updateEditingOrder(buildOCRDraftPatch(result));
+  };
 
   // handleFilterChange 切换订单状态筛选并回到第一页。
   const handleFilterChange = (value: string) => {
@@ -608,6 +630,37 @@ const OrderList: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {LibraryImageIDPicker && (
+                <section className="space-y-2 rounded-xl bg-gray-50 p-4 text-sm text-gray-700">
+                  <h4 className="font-bold">面单识别（建议，不自动保存）</h4>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button type="button" disabled={ocr.loading} onClick={ocr.openPicker}
+                      className="rounded-lg border bg-white px-3 py-2 font-bold disabled:opacity-50">选择面单图片</button>
+                    <span>已选 {ocr.selectedImageIDs.length} 张面单</span>
+                    <button type="button" disabled={ocr.loading} onClick={/* 用户主动识别，失败由区块内提示。 */ () => void handleOcrRecognize()}
+                      className="ios-btn-primary rounded-lg px-3 py-2 font-bold disabled:opacity-50">
+                      {ocr.loading ? '识别中…' : '识别面单并回填'}
+                    </button>
+                  </div>
+                  {ocr.error !== '' && <p className="text-rose-600">{ocr.error}</p>}
+                  {ocr.suggestion && (
+                    <div className="space-y-1 break-words">
+                      <p>{OCR_FIELD_LABELS.trackingNo}：{ocr.suggestion.trackingNo || '未识别'}（置信：{OCR_CONFIDENCE_LABELS[ocr.suggestion.confidence.trackingNo ?? 'low']}）</p>
+                      <p>{OCR_FIELD_LABELS.carrier}：{ocr.suggestion.carrier || '未识别'}（置信：{OCR_CONFIDENCE_LABELS[ocr.suggestion.confidence.carrier ?? 'low']}）</p>
+                      <ul className="list-disc pl-5">
+                        {ocr.suggestion.notes.map(/* note 为核对提示，index 区分重复提示。 */ (note, index) => <li key={index}>{note}</li>)}
+                      </ul>
+                      <p className="text-amber-700">{SHIPPING_LABEL_OCR_NOTICE}</p>
+                    </div>
+                  )}
+                  {ocr.pickerOpen && (
+                    <LibraryImageIDPicker open={ocr.pickerOpen} maxSelect={SHIPPING_LABEL_OCR_IMAGE_MAX}
+                      initialSelected={ocr.selectedImageIDs} title="选择快递面单图片"
+                      onClose={ocr.closePicker} onSelect={ocr.selectImages} />
+                  )}
+                </section>
+              )}
             </div>
 
             <div className="modal-footer">

@@ -21,9 +21,11 @@ export type ResaleMarketSearchResultTransport = components['schemas']['ResaleMar
 export type ResaleMarketSearchRequestTransport = components['schemas']['ResaleMarketSearchRequest'];
 /** ResaleParsedCandidateTransport 表示生成的候选解析结果响应；不含任何真伪或真实成色结论。 */
 export type ResaleParsedCandidateTransport = components['schemas']['ResaleParsedCandidate'];
-/** ResaleCandidateTransport 表示生成的选品池候选响应；原文是候选的唯一事实来源。 */
+/** ResaleRiskFlagTransport 表示生成的单条卖家原文红旗信号；红旗是请人工复核的提醒，不是真伪结论，excerpt 恒为 raw_text 的连续子串。 */
+export type ResaleRiskFlagTransport = components['schemas']['ResaleRiskFlag'];
+/** ResaleCandidateTransport 表示生成的选品池候选响应；原文是候选的唯一事实来源，duplicate_of 只在录入响应里非空。 */
 export type ResaleCandidateTransport = components['schemas']['ResaleCandidate'];
-/** ResaleCandidateCreateRequestTransport 表示生成的候选录入请求；结构化字段一律由服务端解析产出，调用方不得直接指定。 */
+/** ResaleCandidateCreateRequestTransport 表示生成的候选录入请求；结构化字段一律由服务端解析产出，image_ids 省略即纯文本录入。 */
 export type ResaleCandidateCreateRequestTransport = components['schemas']['ResaleCandidateCreateRequest'];
 /** ResaleCandidateDecisionRequestTransport 表示生成的候选结论请求；空串表示清空结论。 */
 export type ResaleCandidateDecisionRequestTransport = components['schemas']['ResaleCandidateDecisionRequest'];
@@ -91,3 +93,21 @@ export type ResaleListedItemAdoptionRequestTransport = components['schemas']['Re
 export type ResaleListedItemAdoptionResponseTransport = components['schemas']['ResaleListedItemAdoptionResponse'];
 /** ResaleListedItemRepriceResponseTransport 表示生成的老商品改价响应；skipped 为 true 时平台零请求，三个金额单位都是元。 */
 export type ResaleListedItemRepriceResponseTransport = components['schemas']['ResaleListedItemRepriceResponse'];
+/** ResaleVisionPrefillRequestTransport 表示生成的验货视觉预填请求；只接受图片库主键，至少一张，不接受外链 URL。 */
+export type ResaleVisionPrefillRequestTransport = components['schemas']['ResaleVisionPrefillRequest'];
+/** ResaleVisionPrefillResponseTransport 表示生成的验货预填建议响应；is_prefill_suggestion 恒为 true，置信度取值只有 high / medium / low。 */
+export type ResaleVisionPrefillResponseTransport = components['schemas']['ResaleVisionPrefillResponse'];
+/** ResaleShippingLabelOCRRequestTransport 表示生成的面单识别请求；只传图片库主键，不接收运单号或承运商。 */
+export type ResaleShippingLabelOCRRequestTransport = components['schemas']['ResaleShippingLabelOCRRequest'];
+/** ResaleShippingLabelOCRResponseTransport 表示生成的面单识别建议响应；is_suggestion 恒为 true，提交仍走既有订单更新端点。 */
+export type ResaleShippingLabelOCRResponseTransport = components['schemas']['ResaleShippingLabelOCRResponse'];
+/** ResaleMarketDenoiseRequestTransport 表示生成的行情去噪请求；limit 省略或非正时取单次硬上限，超出硬上限返回 400。 */
+export type ResaleMarketDenoiseRequestTransport = components['schemas']['ResaleMarketDenoiseRequest'];
+/** ResaleConformalPriceBandTransport 表示生成的单批保守经验分位区间；金额单位是分，只有 status 为 ok 时下界才可被采信。 */
+export type ResaleConformalPriceBandTransport = components['schemas']['ResaleConformalPriceBand'];
+/** ResaleDenoiseSampleResultTransport 表示生成的单条样本去噪结论；样本原样返回，reason 在保留时为空串。 */
+export type ResaleDenoiseSampleResultTransport = components['schemas']['ResaleDenoiseSampleResult'];
+/** ResaleMarketDenoiseResponseTransport 表示生成的行情去噪完整结论；零平台请求、不落库，degraded 为 true 时必须展示 notes。 */
+export type ResaleMarketDenoiseResponseTransport = components['schemas']['ResaleMarketDenoiseResponse'];
+/** ResalePricingAdviceResponseTransport 表示生成的三档定价建议响应；金额单位是分，任何一档都不低于 floor_cents。 */
+export type ResalePricingAdviceResponseTransport = components['schemas']['ResalePricingAdviceResponse'];

@@ -2,6 +2,8 @@ import { Radar, Search, Sparkles } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
 import StatusNotice, { type StatusNoticeState, type StatusNoticeTone } from '../../../../shared/ui/StatusNotice';
+import { useResaleMarketDenoise } from '../assistHooks';
+import ResaleMarketDenoisePanel from '../components/ResaleMarketDenoisePanel';
 import { formatMarketPrice, formatMarketShipping, formatMarketStats } from '../format';
 import { useResaleMarket } from '../hooks';
 import type { ResaleMarketSample } from '../types';
@@ -14,6 +16,8 @@ const ResaleMarket: React.FC = () => {
   const selectableAccounts = accounts.filter(/* account 是账号选项列表中的单个账号摘要。 */ account => account.enabled && account.hasCookie);
   // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与搜索结果混存。
   const [notice, setNotice] = useState<StatusNoticeState | null>(null);
+  // denoiseState 管理本地行情去噪与保守区间的独立请求状态；只由用户点击触发，不随关键词输入自动调用。
+  const denoiseState = useResaleMarketDenoise();
 
   // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡样本列表。
   const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
@@ -52,6 +56,11 @@ const ResaleMarket: React.FC = () => {
     } catch (/* promoteError 是样本转候选失败原因，Hook 已保存用户可见错误。 */ promoteError) {
       showNotice(`录入候选池失败：${(promoteError as Error).message}`, 'warning');
     }
+  };
+
+  // runDenoise 对当前关键词的已落库样本执行一次去噪校准；全程零平台请求。
+  const runDenoise = (): void => {
+    void denoiseState.request(keyword);
   };
 
   // statsView 是当前结果统计的展示文本；结果为空时按暂无行情处理。
@@ -105,6 +114,8 @@ const ResaleMarket: React.FC = () => {
         </dl>
         {result && <p className="mt-3 text-xs text-slate-500">关键词「{result.keyword}」{totalText}{result.hasMore ? '，后续页需手动再搜，系统不会自动翻页' : ''}。</p>}
       </section>
+
+      <ResaleMarketDenoisePanel keyword={keyword} denoise={denoiseState.denoise} loading={denoiseState.loading} error={denoiseState.error} onRequest={runDenoise} />
 
       <div className="grid gap-4 md:grid-cols-2">
         {samples.map(/* sample 是当前搜索结果中的单个在售样本。 */ sample => (

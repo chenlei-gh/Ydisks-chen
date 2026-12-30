@@ -84,6 +84,9 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   'resale-format': 8 * 1024,
   // resale-types 是转卖 feature 的常量表与空草稿工厂独立分片，被七个转卖页面共享；实测 6024 字节，8 KiB 预算保留余量。
   'resale-types': 8 * 1024,
+  // resale-assist 是第十二批新增的带图录入、视觉预填、行情去噪与三档建议适配器、Hook、常量与面板共享分片；
+  // 独立成块后避免挤占选品池、行情、验货与接口适配器分片余量；预算 24 KiB，本批实测 18272 字节、仅 1 个 chunk。
+  'resale-assist': 24 * 1024,
   Notifications: 45 * 1024,
   Chat: 50 * 1024,
   // RuntimeLogs 页面承载运行日志过滤与日志流展示。

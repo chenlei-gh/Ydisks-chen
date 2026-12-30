@@ -9,13 +9,19 @@ import (
 )
 
 // 转卖 AI 用量任务类型常量；取值与 resale_ai_usage_records.task_type 列一致，字符数不得超过列上限 16。
-// 这两个取值刻意与账号级的 text/vision/intent 白名单分开：账号级账本按账号归属，转卖账本按使用者归属，
+// 这些取值刻意与账号级的 text/vision/intent 白名单分开：账号级账本按账号归属，转卖账本按使用者归属，
 // 混用同一套取值会让「转卖花了多少」与「账号回复花了多少」在聚合时无法区分。
 const (
 	// ResaleAIUsageTaskParse 是选品解析（把粘贴原文结构化为候选字段）的用量任务类型。
 	ResaleAIUsageTaskParse = "resale_parse"
 	// ResaleAIUsageTaskDraft 是上架写稿（把采购与验货事实整理成标题与描述）的用量任务类型。
 	ResaleAIUsageTaskDraft = "resale_draft"
+	// ResaleAIUsageTaskVision 是视觉链路（多模态选品、验货视觉预填与面单 OCR）的用量任务类型。
+	ResaleAIUsageTaskVision = "resale_vision"
+	// ResaleAIUsageTaskOcr 是快递面单 OCR 的用量任务类型；与视觉任务分开统计，便于单独看 OCR 成本。
+	ResaleAIUsageTaskOcr = "resale_ocr"
+	// ResaleAIUsageTaskDenoise 是行情样本 AI 去噪的用量任务类型。
+	ResaleAIUsageTaskDenoise = "resale_denoise"
 )
 
 // ResaleAIUsageRecord 是一次转卖 AI 模型请求的用量摘要，不包含提示词、响应正文或凭证。
@@ -26,7 +32,7 @@ type ResaleAIUsageRecord struct {
 	Provider string
 	// Model 是本次实际使用的模型名称；轻量层与重型层可能不同，必须记录实际发出的那个。
 	Model string
-	// TaskType 是本次调用的用途，只能是 ResaleAIUsageTaskParse 或 ResaleAIUsageTaskDraft。
+	// TaskType 是本次调用的用途，只能是本包登记的五种转卖任务类型之一。
 	TaskType string
 	// PromptTokens 是本次请求消耗的输入 token 数；上游不返回用量时为 0。
 	PromptTokens int
@@ -42,6 +48,19 @@ type ResaleAIUsageRecord struct {
 	ErrorKind string
 }
 
+// isResaleAIUsageTaskType 判断任务类型是否属于本包登记的转卖任务类型闭集。
+// taskType 是已裁剪首尾空白的任务类型取值；只接受本文件声明的五个常量，
+// 账号级的 text/intent 等取值必须被拒绝，避免两类账本口径混用。
+func isResaleAIUsageTaskType(taskType string) bool {
+	switch taskType {
+	case ResaleAIUsageTaskParse, ResaleAIUsageTaskDraft, ResaleAIUsageTaskVision,
+		ResaleAIUsageTaskOcr, ResaleAIUsageTaskDenoise:
+		return true
+	default:
+		return false
+	}
+}
+
 // ResaleAIUsageDailySummary 是某使用者在某日、某模型和某任务类型下的转卖 AI 聚合用量。
 type ResaleAIUsageDailySummary struct {
 	// Date 是用量日期，格式为 YYYY-MM-DD，按 UTC 归属。
@@ -50,7 +69,7 @@ type ResaleAIUsageDailySummary struct {
 	Provider string
 	// Model 是实际使用的模型名称。
 	Model string
-	// TaskType 是转卖用途，取值为 resale_parse 或 resale_draft。
+	// TaskType 是转卖用途，取值为本包登记的五种转卖任务类型之一。
 	TaskType string
 	// Calls 是该分组的调用总次数（含失败）。
 	Calls int64
@@ -87,7 +106,7 @@ func (u *ResaleAIUsage) Record(ctx context.Context, record ResaleAIUsageRecord) 
 		return errors.New("转卖 AI 用量记录缺少使用者或模型")
 	}
 	// 任务类型白名单与本包登记的转卖取值一致；新增取值必须同时更新迁移列宽（16 字符）与本处校验。
-	if record.TaskType != ResaleAIUsageTaskParse && record.TaskType != ResaleAIUsageTaskDraft {
+	if !isResaleAIUsageTaskType(record.TaskType) {
 		return errors.New("转卖 AI 用量任务类型无效")
 	}
 	if record.Status != "success" && record.Status != "failed" {

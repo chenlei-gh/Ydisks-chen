@@ -530,6 +530,10 @@ type ApplicationPorts struct {
 	// readiness 是开卖就绪自检与店铺话术草拟用例；追加在结构体末尾是为了不切断上方字段的列对齐段。
 	// 它刻意不进 validate 的必需列表：自检是可选增强能力，未装配时三个 handler 落固定文案而不是让整个 Server 无法启动。
 	readiness ReadinessPort
+	// resaleAssistance 是转卖辅助能力用例（验货视觉预填、面单 OCR、行情去噪校准、三档定价建议）；
+	// 同样追加在末尾以保持上方字段的列对齐段完整，并且同样刻意不进 validate 的必需列表：
+	// 四个能力都是可选增强，未装配时对应端点落固定文案而不是让整个 Server 无法启动。
+	resaleAssistance ResaleAssistancePort
 }
 
 // ApplicationPortsInput 是组合根向 HTTP transport 交付的完整应用 Port 快照。
@@ -586,6 +590,9 @@ type ApplicationPortsInput struct {
 	// Readiness 是开卖就绪自检与店铺话术草拟用例；同样追加在末尾以保持上方字段的列对齐段完整。
 	// 允许为 nil：组合根未接入自检能力时 handler 落固定文案，契约里三个端点的错误响应仍然成立。
 	Readiness ReadinessPort
+	// ResaleAssistance 是转卖辅助能力用例；同样追加在末尾以保持上方字段的列对齐段完整。
+	// 允许为 nil：组合根未接入视觉/OCR/去噪/定价能力时四个端点落固定文案，契约里的错误响应仍然成立。
+	ResaleAssistance ResaleAssistancePort
 }
 
 // NewApplicationPorts 将组合根已经验证的用例依赖冻结为 Server 私有快照。
@@ -605,7 +612,8 @@ func NewApplicationPorts(input ApplicationPortsInput) *ApplicationPorts {
 		analytics: input.Analytics, automationIssues: input.AutomationIssues, automationAudit: input.AutomationAudit, automationRules: input.AutomationRules,
 		cards: input.Cards, deliveryTemplates: input.DeliveryTemplates, apiRequestTester: input.APIRequestTester, publishAutomationRules: input.PublishAutomationRules, defaultReplies: input.DefaultReplies, itemGreetings: input.ItemGreetings, library: input.Library,
 		keywords: input.Keywords, settings: input.Settings, admin: input.Admin, runtimeLogs: input.RuntimeLogs, resale: input.Resale, itemKnowledgeResync: input.ItemKnowledgeResync,
-		readiness: input.Readiness,
+		readiness:        input.Readiness,
+		resaleAssistance: input.ResaleAssistance,
 	}
 }
 

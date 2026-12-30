@@ -1439,6 +1439,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/market/samples/denoise": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 对已落库行情样本去噪校准并给出保守区间
+         * @description 全程零平台请求、不落库、不改任何既有统计语义：只按关键词读已落库样本给出逐条保留/剔除结论与单批保守经验分位区间， 绝不触发搜索或翻页。模型未配置或调用失败时由应用层确定性规则降级并在响应里标注 degraded，不阻断本次调用。 一次调用最多对应一次模型请求，绝不重试、绝不循环。区间是「单批有限样本经验分位近似」， 只有 band.status 为 ok 时下界才可被采信；非 ok 时三个金额恒为 0，前端不得把它们当作「价格为零」。
+         */
+        post: operations["postApiV1ResaleMarketSamplesDenoise"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/resale/market/samples/{sample_id}/candidates": {
         parameters: {
             query?: never;
@@ -1652,6 +1672,26 @@ export interface paths {
         put?: never;
         /** 追加一条验货记录 */
         post: operations["postApiV1ResalePurchasesBypurchase_idInspections"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}/inspections/prefill-vision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 按实拍图生成验货预填建议
+         * @description 本端点不写库、不改验货门禁、不生成通过或不通过的结论：响应恒带 is_prefill_suggestion=true， 真正的验货结论只能由使用者核对实物后调用既有 AddInspection 提交。 图片一律按图片库主键提交，按当前登录用户身份读取即天然含归属校验，不接受外链 URL。 一次调用最多对应一次上游视觉模型请求，绝不重试、绝不循环。 未配置视觉模型、配置读取失败、上游超时或响应不合规一律归入 502：上游原始报错文本可能带出服务地址与模型名，一律改写为固定中文文案。
+         */
+        post: operations["postApiV1ResalePurchasesBypurchase_idInspectionsPrefillVision"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1933,6 +1973,46 @@ export interface paths {
          * @description 老商品没有上架草稿，因此走独立用例而不是草稿改价端点；闸门顺序与草稿改价同语义且不可调整。 一次调用在平台层恰好对应「读快照 → 写编辑 → 回读确认」三次请求，无循环、无并发、无批量、无定时重放。 与草稿改价共用同一套频率配额与熔断状态：审计事件以 draft_id=0 标识老商品来源，频率统计按账号聚合，因此两种来源的配额天然互通。 平台结果不确定时返回 409 且永久禁止自动重放。
          */
         post: operations["postApiV1ResalePurchasesBypurchase_idReprice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}/pricing-advice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 返回单张采购单的三档定价建议
+         * @description 全程零平台请求、不改价、不落库、不向买家暴露：只读采购单、成本参数与已落库行情样本。 任何一档都不低于冻结底价，底价绝不进入任何 AI 提示词；金额一律为分单位的整数，浮点换算会破坏这条不变式的前端核对能力。 本端点不接受请求体：全部输入只有路径里的采购单主键，调用方不得通过请求体覆盖任何金额。 成本参数无效（费率之和达到或超过 100%）时底价方程无解，直接 400 而不是给出无底价约束的建议。
+         */
+        post: operations["postApiV1ResalePurchasesBypurchase_idPricingAdvice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/shipping-labels/ocr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 识别快递面单图片中的运单号与承运商建议
+         * @description 本端点不读写任何订单、不改发货门禁、不自动确认发货：识别结果只回填前端表单草稿， 使用者核对后点击保存走既有订单更新端点提交。响应恒带 is_suggestion=true。 只接收图片库主键，不接收运单号或承运商；图片按当前登录用户身份读取即天然含归属校验。 一次调用最多对应一次上游视觉模型请求，绝不重试、绝不循环。上游原始报错文本一律改写为固定中文文案。
+         */
+        post: operations["postApiV1ResaleShippingLabelsOcr"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5061,6 +5141,149 @@ export interface components {
             /** @description 搜索关键词，去除首尾空白后不能为空 */
             keyword: string;
         };
+        ResaleVisionPrefillRequest: {
+            /** @description 参与视觉预填的实拍图图片库主键集合；至少一张，具体上限与去重由应用层校验；只接受图片库主键，不接受外链 URL */
+            image_ids: number[];
+        };
+        ResaleShippingLabelOCRRequest: {
+            /** @description 待识别的面单或揽收截图的图片库主键集合；至少一张，具体上限与去重由应用层校验；不接收运单号或承运商 */
+            image_ids: number[];
+        };
+        ResaleMarketDenoiseRequest: {
+            /**
+             * @description 要读取已落库样本的关键词；去除首尾空白后不能为空，长度上限由应用层校验
+             * @example iPhone 15
+             */
+            keyword: string;
+            /**
+             * @description 本次参与去噪的样本条数上限；省略或非正值表示取单次硬上限，超出硬上限返回 400
+             * @example 1
+             */
+            limit?: number;
+        };
+        ResaleVisionPrefillResponse: {
+            /** @description 外观描述建议，只描述可见外观，不对真实成色下结论 */
+            appearance: string;
+            /** @description 疑似瑕疵清单建议，供使用者逐项核对实物 */
+            suspected_defects: string;
+            /** @description 画面中可见的配件清单建议，供与采购台账比对 */
+            accessories: string;
+            /** @description 画面中可辨认的序列号建议；无法辨认时为空串，必须人工抄录 */
+            serial_no: string;
+            /** @description 字段名到置信度的映射，取值 high / medium / low；缺省视为 low；空时为空对象 */
+            confidence: {
+                [key: string]: string;
+            };
+            /** @description 待人工核对的提示，包含视觉局限与不确定项；无提示时为空数组 */
+            notes: string[];
+            /** @description 恒为 true，表示这是预填建议而不是验货结论 */
+            is_prefill_suggestion: boolean;
+        };
+        ResaleShippingLabelOCRResponse: {
+            /** @description 识别出的运单号建议；无法识别时为空串，必须人工抄录 */
+            tracking_no: string;
+            /** @description 识别出的承运商建议；无法识别时为空串，由使用者选择 */
+            carrier: string;
+            /** @description 字段名到置信度的映射，取值 high / medium / low；缺省视为 low；空时为空对象 */
+            confidence: {
+                [key: string]: string;
+            };
+            /** @description 待人工核对的提示，包含图像清晰度与不确定项；无提示时为空数组 */
+            notes: string[];
+            /** @description 恒为 true，表示这是表单建议而不是已提交的发货事实 */
+            is_suggestion: boolean;
+        };
+        ResaleConformalPriceBand: {
+            /**
+             * @description 确定性结论取值；只有 ok 时金额才有意义
+             * @enum {string}
+             */
+            status: "ok" | "insufficient" | "low_confidence" | "all_noise";
+            /** @description 参与分位计算的有效样本条数（价格为正且未被剔除） */
+            valid_samples: number;
+            /**
+             * Format: int64
+             * @description 保守下界，单位为分；非 ok 状态时为 0。选品保守估价与残值保底只允许采信该值
+             */
+            lower_cents: number;
+            /**
+             * Format: int64
+             * @description 上界，单位为分；非 ok 状态时为 0。仅用于展示与宽度判断，不参与保底
+             */
+            upper_cents: number;
+            /**
+             * Format: int64
+             * @description 同一批有效样本的中位数，单位为分；非 ok 状态时为 0
+             */
+            median_cents: number;
+            /** @description 区间相对宽度，单位为万分比；中位数为 0 时该字段为 0，不代表宽度为零 */
+            relative_width_bps: number;
+            /** @description 拒答时的中文原因；ok 状态时为空串 */
+            reason: string;
+        };
+        ResaleDenoiseSampleResult: {
+            sample: components["schemas"]["ResaleMarketSample"];
+            /** @description 该样本是否保留为有效行情样本 */
+            keep: boolean;
+            /** @description 中文判定理由；保留时为空串，剔除时写明噪声类别 */
+            reason: string;
+        };
+        ResaleMarketDenoiseResponse: {
+            /** @description 规范化后的关键词 */
+            keyword: string;
+            /** @description 与本次入参样本逐条对应的去噪结论，顺序与入参一致；无样本时为空数组 */
+            results: components["schemas"]["ResaleDenoiseSampleResult"][];
+            /** @description 保留为有效行情的样本条数 */
+            kept_count: number;
+            /** @description 作为噪声剔除的样本条数 */
+            dropped_count: number;
+            /** @description 本次是否走了确定性规则降级（模型未配置或调用失败） */
+            degraded: boolean;
+            /** @description 降级原因的中文说明；未降级时为空串 */
+            degraded_reason: string;
+            band: components["schemas"]["ResaleConformalPriceBand"];
+            /** @description 固定追加的说明（例如降级提示），前端必须展示；无说明时为空数组 */
+            notes: string[];
+        };
+        ResalePricingAdviceResponse: {
+            /**
+             * Format: int64
+             * @description 建议对应的采购单主键
+             */
+            purchase_id: number;
+            /**
+             * Format: int64
+             * @description 冻结成本底价，单位为分；三档建议的绝对下界
+             */
+            floor_cents: number;
+            /**
+             * Format: int64
+             * @description 挂牌价建议，单位为分：心理成交价加上砍价缓冲，且不低于底价
+             */
+            list_price_cents: number;
+            /**
+             * Format: int64
+             * @description 心理成交价建议，单位为分：预期售价与保守下界中较高者，且不低于底价
+             */
+            target_price_cents: number;
+            /**
+             * Format: int64
+             * @description 行情保守下界，单位为分；没有可用行情或区间被拒答时为 0
+             */
+            market_lower_cents: number;
+            /**
+             * Format: int64
+             * @description 行情上界，单位为分；没有可用行情或区间被拒答时为 0。仅供展示，不参与保底
+             */
+            market_upper_cents: number;
+            /**
+             * @description 行情区间的确定性结论取值；非 ok 时行情上下界必为 0
+             * @enum {string}
+             */
+            band_status: "ok" | "insufficient" | "low_confidence" | "all_noise";
+            /** @description 需要展示给使用者的中文说明，包含行情不可用等降级提示；无说明时为空数组 */
+            notes: string[];
+        };
         ResaleParsedCandidate: {
             /** @description 类目文本，来自模型对原文的归类，不保证与平台类目一致 */
             category: string;
@@ -5089,6 +5312,14 @@ export interface components {
             /** @description 待人工核对提示；尚未解析时为空数组 */
             notes: string[];
         };
+        ResaleRiskFlag: {
+            /** @description 命中规则的稳定标识，前端可据此做稳定文案与去重；增删规则时不得复用已废弃的取值 */
+            rule_id: string;
+            /** @description 红旗类别的中文名称，例如「高运费陷阱」 */
+            name: string;
+            /** @description 命中的原文摘录（不超过 120 字符），恒为 raw_text 的连续子串，原样来自原文、不改写、不由模型生成 */
+            excerpt: string;
+        };
         ResaleCandidate: {
             /** Format: int64 */
             id: number;
@@ -5104,6 +5335,10 @@ export interface components {
             resale_floor_cents: number;
             /** @description 回收底价的来源说明（线下询价、经验值等）；空串表示未录入 */
             resale_floor_source: string;
+            /** @description 卖家原文命中的红旗信号；无红旗时恒为空数组。红旗是「请人工复核」的提醒，不是真伪结论也不是验货替代品 */
+            risk_flags: components["schemas"]["ResaleRiskFlag"][];
+            /** @description 与本候选构成重复的既有候选主键；只录入响应会填充，列表与单条响应恒为空数组。重复提示不落库、不阻断录入，仅强提醒使用者 */
+            duplicate_of: number[];
             /**
              * Format: int64
              * @description 创建时间，Unix 秒
@@ -5116,8 +5351,10 @@ export interface components {
             updated_at: number;
         };
         ResaleCandidateCreateRequest: {
-            /** @description 整段原文，去除首尾空白后不能为空 */
+            /** @description 整段原文，去除首尾空白后不能为空；附图时允许为空串 */
             raw_text: string;
+            /** @description 参与多模态解析的实拍图图片库主键集合；省略或空数组表示纯文本录入。图片不存在或不属于当前用户时整个请求落 404 且不写入任何数据 */
+            image_ids?: number[];
         };
         ResaleCandidateDecisionRequest: {
             /** @description 筛选结论，取值 buy / watch / pass；空串表示清空结论 */
@@ -13559,6 +13796,66 @@ export interface operations {
             };
         };
     };
+    postApiV1ResaleMarketSamplesDenoise: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleMarketDenoiseRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleMarketDenoiseResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     postApiV1ResaleMarketSamplesBysample_idCandidates: {
         parameters: {
             query?: never;
@@ -13842,6 +14139,15 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14391,6 +14697,68 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchasesBypurchase_idInspectionsPrefillVision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleVisionPrefillRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleVisionPrefillResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15596,6 +15964,133 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchasesBypurchase_idPricingAdvice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResalePricingAdviceResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleShippingLabelsOcr: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleShippingLabelOCRRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleShippingLabelOCRResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

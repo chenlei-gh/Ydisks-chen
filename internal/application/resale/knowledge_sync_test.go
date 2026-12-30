@@ -98,7 +98,7 @@ func newKnowledgeSyncFixture(t *testing.T, syncer ItemKnowledgeSyncer, postageMo
 		t.Fatalf("创建夹具采购单: %v", createErr)
 	}
 	// inspectionService、inspectionErr 是验货服务及其构造错误。
-	inspectionService, inspectionErr := NewInspectionService(inspections, purchases)
+	inspectionService, inspectionErr := NewInspectionService(inspections, purchases, newFakeInspectionImageOwnership())
 	if inspectionErr != nil {
 		t.Fatalf("NewInspectionService: %v", inspectionErr)
 	}

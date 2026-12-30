@@ -20,6 +20,10 @@ type ResaleMarketPort interface {
 // 候选按用户归属而不是按账号归属：选品是人工行为，不需要任何平台凭证。
 type ResaleCandidatePort interface {
 	AddCandidate(context.Context, int64, string) (resaleapp.Candidate, error)
+	// AddCandidateWithImages 录入一条可以带实拍图的候选并回传重复提示；纯文本录入也走这里，
+	// 因此两条路径的重复提示口径一致。imageIDs 为空时行为与 AddCandidate 逐字相同（先落库再解析）。
+	// 图片不存在或不属于该用户时返回 ErrImageNotFound 且不写入任何数据；视觉降级不构成录入错误。
+	AddCandidateWithImages(ctx context.Context, userID int64, rawText string, imageIDs []int64) (resaleapp.CandidateWithDuplicates, error)
 	ListCandidates(context.Context, int64) ([]resaleapp.Candidate, error)
 	GetCandidate(context.Context, int64, int64) (resaleapp.Candidate, error)
 	DeleteCandidate(context.Context, int64, int64) error
@@ -155,6 +159,31 @@ type ResalePort interface {
 	DeletePurchase(context.Context, int64, int64) error
 	GetCostSettings(context.Context, int64) (resaleapp.CostSettings, error)
 	SaveCostSettings(context.Context, resaleapp.CostSettings) (resaleapp.CostSettings, error)
+}
+
+// ResaleAssistancePort 定义转卖辅助能力（验货视觉预填、面单 OCR、行情去噪校准、三档定价建议）的传输层端口。
+//
+// 本接口由传输层（消费者）定义并保持最小：只声明四个 handler 真正调用的方法，组合根按结构化子类型
+// 交付聚合实例满足它。四个能力都是可选增强：端口为 nil 时四个端点返回固定文案，不阻断 Server 启动。
+//
+// 四个方法一律按用户归属：userID 由认证会话提供，绝不从请求体读取，
+// 否则调用方可以冒充他人读取采购单与图片事实，或用别人的预算消耗模型调用。
+//
+// 本端口刻意不做应用层编译期断言：四个方法分别属于四个独立的应用层服务，不存在同时实现它们的单一
+// 应用层类型，因此组合根交付的是显式委托聚合而不是某个 *resaleapp 服务。
+type ResaleAssistancePort interface {
+	// PrefillInspection 为指定采购单生成验货视觉预填建议；只返回建议，不写库、不改验货门禁、不生成通过结论。
+	// ctx 绑定调用方取消信号；userID 与 purchaseID 定位采购单归属；imageIDs 是已由传输层校验过的图片库主键。
+	PrefillInspection(ctx context.Context, userID, purchaseID int64, imageIDs []int64) (resaleapp.InspectionVisionPrefill, error)
+	// RecognizeShippingLabel 识别面单图片中的运单号与承运商建议；只返回表单建议，不读写订单、不改发货门禁。
+	// ctx 绑定调用方取消信号；userID 是发起识别的用户；imageIDs 是已由传输层校验过的图片库主键。
+	RecognizeShippingLabel(ctx context.Context, userID int64, imageIDs []int64) (resaleapp.ShippingLabelOCR, error)
+	// DenoiseMarketSamples 读取已落库样本并给出逐条保留/剔除结论与保守区间；零平台请求、不落库。
+	// ctx 绑定调用方取消信号；userID 是归属用户；keyword 是搜索关键词；limit 是本次参与去噪的样本条数上限。
+	DenoiseMarketSamples(ctx context.Context, userID int64, keyword string, limit int) (resaleapp.MarketDenoiseResult, error)
+	// AdviceForPurchase 返回单张采购单的三档定价建议；零平台请求、不改价、不落库，任何一档都不低于冻结底价。
+	// ctx 绑定调用方取消信号；userID 与 purchaseID 定位采购单归属。
+	AdviceForPurchase(ctx context.Context, userID, purchaseID int64) (resaleapp.PricingAdvice, error)
 }
 
 // resaleApplication 返回转卖工作台全部 HTTP 用例。

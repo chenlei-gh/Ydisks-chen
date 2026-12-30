@@ -13,10 +13,11 @@ import (
 	"xianyu-go/internal/db"
 )
 
-// newResaleCompositionFixture 构造转卖装配测试所需的临时 SQLite 仓储入口与转卖适配器工厂。
-// 返回值依次是仓储入口、转卖适配器工厂与清理函数；清理函数必须在本函数返回后由调用方 defer 执行。
+// newResaleCompositionFixture 构造转卖装配测试所需的临时 SQLite 仓储入口、转卖适配器工厂与商品适配器工厂。
+// 返回值依次是仓储入口、转卖适配器工厂、商品适配器工厂与清理函数；清理函数必须在本函数返回后由调用方 defer 执行。
 // 迁移在 db.Open 内完成，因此新表（行情样本、选品池候选）在夹具里已经可用。
-func newResaleCompositionFixture(t *testing.T) (*db.Store, *adapter.ResaleDependencies, func()) {
+// 商品适配器工厂是必需的：验货图片归属判定依赖图片元数据仓储，缺少它时验货服务会拒绝装配。
+func newResaleCompositionFixture(t *testing.T) (*db.Store, *adapter.ResaleDependencies, *adapter.ItemDependencies, func()) {
 	t.Helper()
 	// ctx 是打开数据库与迁移使用的上下文。
 	ctx := context.Background()
@@ -32,8 +33,13 @@ func newResaleCompositionFixture(t *testing.T) (*db.Store, *adapter.ResaleDepend
 	if depsErr != nil {
 		t.Fatalf("NewResaleDependencies: %v", depsErr)
 	}
+	// itemDeps、itemDepsErr 是商品适配器工厂及其构造错误。
+	itemDeps, itemDepsErr := adapter.NewItemDependencies(store)
+	if itemDepsErr != nil {
+		t.Fatalf("NewItemDependencies: %v", itemDepsErr)
+	}
 	// cleanup 是关闭临时库连接的清理函数；关闭错误无可挽回，忽略。
-	return store, deps, func() { _ = sqlDB.Close() }
+	return store, deps, itemDeps, func() { _ = sqlDB.Close() }
 }
 
 // TestBuildResaleServiceAssemblesWithoutPlatformCalls 验证转卖服务集合的十二个应用服务全部装配，
@@ -45,14 +51,15 @@ func newResaleCompositionFixture(t *testing.T) (*db.Store, *adapter.ResaleDepend
 // 受控在售改价服务是第八批新增的必需能力：平台改价适配器在本用例降级为 nil（平台客户端工厂返回 nil），
 // 但改价服务本身与改价审计仓储必须照常装配，否则频率闸门与熔断判断没有数据来源。
 func TestBuildResaleServiceAssemblesWithoutPlatformCalls(t *testing.T) {
-	// _, deps、cleanup 分别是未使用的仓储入口、转卖适配器工厂与清理函数。
-	_, deps, cleanup := newResaleCompositionFixture(t)
+	// _, deps、itemDeps、cleanup 分别是未使用的仓储入口、转卖适配器工厂、商品适配器工厂与清理函数。
+	_, deps, itemDeps, cleanup := newResaleCompositionFixture(t)
 	defer cleanup()
 	// clientCalls 记录平台客户端工厂被调用的次数；装配期间必须保持 0。
 	clientCalls := 0
-	// dependencies 是只提供转卖装配所需两项依赖的组合依赖。
+	// dependencies 是只提供转卖装配所需三项依赖的组合依赖。
 	dependencies := Dependencies{
 		ResaleDependencies: deps,
+		ItemDependencies:   itemDeps,
 		MTopClient: func() adapter.MTOPClient {
 			clientCalls++
 			return nil
@@ -78,8 +85,8 @@ func TestBuildResaleServiceAssemblesWithoutPlatformCalls(t *testing.T) {
 // 采购单创建冻结底价、候选录入在未配置 AI 密钥时降级保留原文、筛选写回结论、行情统计返回零值、
 // 行情搜索在平台请求之前被参数校验拒绝，且读取敏感 AI 配置留下访问审计、全流程零平台请求。
 func TestBuildResaleServiceRunsEveryUseCaseOnRealDatabase(t *testing.T) {
-	// store、deps、cleanup 分别是临时库仓储入口、转卖适配器工厂与清理函数。
-	store, deps, cleanup := newResaleCompositionFixture(t)
+	// store、deps、itemDeps、cleanup 分别是临时库仓储入口、转卖适配器工厂、商品适配器工厂与清理函数。
+	store, deps, itemDeps, cleanup := newResaleCompositionFixture(t)
 	defer cleanup()
 	// ctx 是所有用例共用的上下文。
 	ctx := context.Background()
@@ -97,6 +104,7 @@ func TestBuildResaleServiceRunsEveryUseCaseOnRealDatabase(t *testing.T) {
 	// set、buildErr 是转卖服务集合及其构造错误。
 	set, buildErr := buildResaleService(Dependencies{
 		ResaleDependencies: deps,
+		ItemDependencies:   itemDeps,
 		MTopClient: func() adapter.MTOPClient {
 			clientCalls++
 			return nil
@@ -171,13 +179,21 @@ func TestBuildResaleServiceRunsEveryUseCaseOnRealDatabase(t *testing.T) {
 // TestBuildResaleServiceRejectsMissingDependencies 验证组合根在转卖适配器工厂缺失时拒绝装配，
 // 且 AI 配置读取器缺失时把解析器与写稿器都降级为 nil：解析与写稿能力缺失不能让整个转卖工作台不可用。
 func TestBuildResaleServiceRejectsMissingDependencies(t *testing.T) {
-	// _, deps、cleanup 分别是未使用的仓储入口、转卖适配器工厂与清理函数。
-	_, deps, cleanup := newResaleCompositionFixture(t)
+	// _, deps、itemDeps、cleanup 分别是未使用的仓储入口、转卖适配器工厂、商品适配器工厂与清理函数。
+	_, deps, itemDeps, cleanup := newResaleCompositionFixture(t)
 	defer cleanup()
 	// set、buildErr 是缺少转卖适配器工厂时的构造结果与错误。
 	set, buildErr := buildResaleService(Dependencies{}, nil, nil)
 	if buildErr == nil || set != nil {
 		t.Fatalf("缺少转卖适配器工厂必须拒绝装配: set=%v err=%v", set, buildErr)
+	}
+	// missingOwnership 是商品依赖缺失时的验货图片归属判定；必须降级为 nil 而不是放行任意图片主键。
+	if missingOwnership := buildResaleInspectionImageOwnership(Dependencies{}); missingOwnership != nil {
+		t.Fatal("缺少商品依赖时验货图片归属判定必须降级为 nil")
+	}
+	// configuredOwnership 是依赖完整时的验货图片归属判定；必须成功装配。
+	if configuredOwnership := buildResaleInspectionImageOwnership(Dependencies{ResaleDependencies: deps, ItemDependencies: itemDeps}); configuredOwnership == nil {
+		t.Fatal("依赖完整时验货图片归属判定必须装配")
 	}
 	// missingParser 是依赖缺失时的解析器；必须降级为 nil 而不是构造半初始化对象。
 	if missingParser := buildResaleCandidateParser(Dependencies{}); missingParser != nil {
@@ -210,8 +226,8 @@ func TestBuildResaleServiceRejectsMissingDependencies(t *testing.T) {
 //   - 预估净利 = 毛利 − 平台服务费 − 退货损耗预期值
 //   - 实际净利 = 毛利 − 平台服务费 − 实际损失（与退货损耗预期值并列，不叠加）
 func TestBuildResaleServiceRunsFourthBatchOnRealDatabase(t *testing.T) {
-	// store、deps、cleanup 分别是临时库仓储入口、转卖适配器工厂与清理函数。
-	store, deps, cleanup := newResaleCompositionFixture(t)
+	// store、deps、itemDeps、cleanup 分别是临时库仓储入口、转卖适配器工厂、商品适配器工厂与清理函数。
+	store, deps, itemDeps, cleanup := newResaleCompositionFixture(t)
 	defer cleanup()
 	// ctx 是所有用例共用的上下文。
 	ctx := context.Background()
@@ -229,6 +245,7 @@ func TestBuildResaleServiceRunsFourthBatchOnRealDatabase(t *testing.T) {
 	// set、buildErr 是转卖服务集合及其构造错误。
 	set, buildErr := buildResaleService(Dependencies{
 		ResaleDependencies: deps,
+		ItemDependencies:   itemDeps,
 		MTopClient: func() adapter.MTOPClient {
 			clientCalls++
 			return nil
@@ -512,8 +529,8 @@ func TestBuildResaleServiceRunsFourthBatchOnRealDatabase(t *testing.T) {
 // TestBuildResaleServiceFourthBatchIsolatesUsers 验证第四批三个服务按用户隔离：
 // 别人的采购单读不到候选、登记不了成交、列不出退货，看板也看不到别人的成交与损失。
 func TestBuildResaleServiceFourthBatchIsolatesUsers(t *testing.T) {
-	// store、deps、cleanup 分别是临时库仓储入口、转卖适配器工厂与清理函数。
-	store, deps, cleanup := newResaleCompositionFixture(t)
+	// store、deps、itemDeps、cleanup 分别是临时库仓储入口、转卖适配器工厂、商品适配器工厂与清理函数。
+	store, deps, itemDeps, cleanup := newResaleCompositionFixture(t)
 	defer cleanup()
 	// ctx 是所有用例共用的上下文。
 	ctx := context.Background()
@@ -540,6 +557,7 @@ func TestBuildResaleServiceFourthBatchIsolatesUsers(t *testing.T) {
 	// set、buildErr 是转卖服务集合及其构造错误。
 	set, buildErr := buildResaleService(Dependencies{
 		ResaleDependencies: deps,
+		ItemDependencies:   itemDeps,
 		MTopClient: func() adapter.MTOPClient {
 			clientCalls++
 			return nil
@@ -626,8 +644,8 @@ func TestBuildResaleServiceFourthBatchIsolatesUsers(t *testing.T) {
 // 已上架未售且上架时间非 0 的采购单按压货天数降序给出建议价，建议价不得跌破冻结底价；
 // 阈值设为 0 时整体关闭提醒并返回空列表。
 func TestBuildResaleServicePressuresListedPurchase(t *testing.T) {
-	// store、deps、cleanup 分别是临时库仓储入口、转卖适配器工厂与清理函数。
-	store, deps, cleanup := newResaleCompositionFixture(t)
+	// store、deps、itemDeps、cleanup 分别是临时库仓储入口、转卖适配器工厂、商品适配器工厂与清理函数。
+	store, deps, itemDeps, cleanup := newResaleCompositionFixture(t)
 	defer cleanup()
 	// ctx 是所有用例共用的上下文。
 	ctx := context.Background()
@@ -645,6 +663,7 @@ func TestBuildResaleServicePressuresListedPurchase(t *testing.T) {
 	// set、buildErr 是转卖服务集合及其构造错误。
 	set, buildErr := buildResaleService(Dependencies{
 		ResaleDependencies: deps,
+		ItemDependencies:   itemDeps,
 		MTopClient: func() adapter.MTOPClient {
 			clientCalls++
 			return nil
@@ -735,8 +754,8 @@ func TestBuildResaleServicePressuresListedPurchase(t *testing.T) {
 // TestBuildResaleServiceLiquidityFromSoldPurchases 验证类目流动性来自已售采购单的「上架到售出」天数：
 // 当天成交必须算 1 天（不得被误判为流动性未知），已退货与上架时间缺失的成交一律排除。
 func TestBuildResaleServiceLiquidityFromSoldPurchases(t *testing.T) {
-	// store、deps、cleanup 分别是临时库仓储入口、转卖适配器工厂与清理函数。
-	store, deps, cleanup := newResaleCompositionFixture(t)
+	// store、deps、itemDeps、cleanup 分别是临时库仓储入口、转卖适配器工厂、商品适配器工厂与清理函数。
+	store, deps, itemDeps, cleanup := newResaleCompositionFixture(t)
 	defer cleanup()
 	// ctx 是所有用例共用的上下文。
 	ctx := context.Background()
@@ -754,6 +773,7 @@ func TestBuildResaleServiceLiquidityFromSoldPurchases(t *testing.T) {
 	// set、buildErr 是转卖服务集合及其构造错误。
 	set, buildErr := buildResaleService(Dependencies{
 		ResaleDependencies: deps,
+		ItemDependencies:   itemDeps,
 		MTopClient: func() adapter.MTOPClient {
 			clientCalls++
 			return nil

@@ -2993,6 +2993,250 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
      - **零新增平台请求**：所有清洗、校准、共形计算与 OCR 只消费本地数据与已抓取样本，绝不触发翻页、二次详情抓取或批量 MTOP 扇出。
 - **护栏与验收要点**：图片大小/数量/MIME 白名单与超时限制；视觉模型未配置或失败时优雅降级为纯文本/纯规则流程；固定 `httptest` 替身测试覆盖去噪、红旗信号、面单 OCR、全噪声低置信拒答与降级。
 
+##### 9.3.3.1 第十二批设计定稿（2026-12-29 读代码核实后定稿，编码前不可变更的接口与护栏）
+
+本小节是第十二批的**实现契约**。定稿前已逐条核实下列代码事实（括号内为核实位置），实现与评审都以此为准；与 §9.3.3 正文冲突时**以本小节为准**，并在 §9.7 记录偏离理由。
+
+**定稿前置**：本批范围与三项调整、一项既有缺陷修复、四任务拆分已由项目所有者批准（记录在本小节 B/C/J 节与 §9.7 偏离 22–29，不重复询问）：① 不复用 `internal/engine/ai_image.go`，新写 `internal/application/resale/vision*.go` 与 `internal/adapter/resale_vision*.go`；② 新增任务类型 `resale_vision`（12 字符）、`resale_ocr`（9 字符）、`resale_denoise`（14 字符），只改账本常量/白名单/注释与 `resale_ai_ledger.go` helper，**无需迁移**；③ 共形区间基于**单批样本**（`ReplaceKeywordSamples` 整批替换语义，无时间序列），非时间序列/在线共形；④ 修复 `AddInspection` 的 `image_ids` 归属校验缺口（`inspections.go:193` 注释声称由图片库负责，实际无校验）。**本批零新增 MTOP 端点、零新增平台请求**；模型调用只走管理员配置的 OpenAI 兼容端点（`netguard.ConfiguredEndpointHTTPClient`），非 MTOP。
+
+**A. 现状事实（已核实，定稿依据）**
+
+| 事实 | 位置 | 对设计的影响 |
+| --- | --- | --- |
+| 三方言迁移最新均为 `00076_resale_ai_usage.sql`，本批从 `00077` 起分配 | `internal/db/migrations/{sqlite,mysql,postgres}/` | 新增 `risk_flags_json` 走 `00077`，三方言同步编号 |
+| `00071_resale_candidate_floor.sql` 是 `ALTER TABLE ... ADD COLUMN` 先例：sqlite/postgres 用 `TEXT NOT NULL DEFAULT ''`，mysql 用 `VARCHAR(64) NOT NULL DEFAULT ''`（MySQL 不允许 TEXT 带 DEFAULT，`Error 1101`）；MySQL `00007` 用 `config_json LONGTEXT NOT NULL` 承载 JSON 文本 | `internal/db/migrations/*/00071_*.sql`、`mysql/00007*.sql` | `risk_flags_json` 三方言写法：sqlite/postgres `TEXT NOT NULL DEFAULT '[]'`，mysql `LONGTEXT NOT NULL`（仿 `00007`）；**须跑 `go run ./tools/migrationcheck`** |
+| `resale_ai_usage.go` 常量仅 2 个（`ResaleAIUsageTaskParse = "resale_parse"`、`ResaleAIUsageTaskDraft = "resale_draft"`，`:15-18`），`Record` 白名单硬编码这两个（`:90`），并拒 `UserID <= 0 \|\| Model == ""`（`:86`）；`task_type` 列宽 `VARCHAR(16)` | `internal/db/resale_ai_usage.go:15-18`、`:86`、`:90`；迁移 `00076` | 扩展为 5 个常量并同步白名单/注释/测试；三个新类型均 ≤16 字符，**无需迁移**；`Model == ""` 拒收口径不变（零请求 config 失败仍被账本拒收，见 §9.7 偏离 19） |
+| `resaleAIChatResponse` 已有 `Usage *resaleAIChatUsage` 与 `extractResaleAIChatContentWithUsage`；`resaleAIChatMessage` 只有 `Role` + `Content string` | `internal/adapter/resale_ai_parser.go:135`、`:385-413`、消息结构 | 多模态消息**不改** `resaleAIChatMessage`，在新视觉适配器文件内定义 parts 结构；用量提取复用既有函数（**不塞进 759 行 `resale_ai_parser.go`**） |
+| `MaxResaleAIResponseBytes = 1 << 20`、`ResaleAIParserTimeout = 30 * time.Second`；`readResaleAIResponseBody` 用 `io.LimitReader` | `resale_ai_parser.go:20`、`:26`、`:362-369` | 视觉/OCR/去噪响应体上限与超时沿用同一量级与上限口径 |
+| `ResaleAIConfigReader.AIConfig` 返回 4 值 `(baseURL, apiKey, model, err)`；密钥经 `ReadSensitiveSystem(..., "settings.use", "resale_candidate_parse")`；模型名轻量非空覆盖重型、轻量读错误直接报错；无默认值回退 | `internal/adapter/resale_ai_config.go:50-86`、`:89-94` | 新视觉/OCR/去噪配置读取器照此**独立仿写**、各自独立审计资源名；`ai_vision_model` 空或读失败**明确报错、绝不回退** `ai_model`/`ai_light_model` |
+| `resale_ai_ledger.go` 状态常量 `success`/`failed`、9 个受控 `error_kind`、`resaleAIUsageRecordTimeout = 2s`；`recordResaleAIUsageFor` 用 `context.WithoutCancel` + 2s、失败静默 `_ =`；`recordResaleAIParseUsage` / `recordResaleAIDraftUsage` 只固定任务类型转发 | `internal/adapter/resale_ai_ledger.go:14-45`、`:161-227` | 新增 `recordResaleAIVisionUsage` / `recordResaleAIOcrUsage` / `recordResaleAIDenoiseUsage` 照此仿写；不新增错误分类 |
+| `resale_candidates.go` 列清单 9 列（`resaleCandidateColumns` `:49`），约定 L45–48「新列须同步 columns/scan/Create，**刻意不改 Update SET**」；`Create` 写入即可满足红旗只由原文确定性计算且不可变 | `internal/db/resale_candidates.go:45-68`、`:101-` | `risk_flags_json` 只在 `Create` 写入、`Update` SET 保持不动；旧数据空串在适配器层归一为空切片 |
+| `Candidate` 结构无 `risk_flags` 字段；`AddCandidate` 先落原文再调 AI 再回写，`parseCandidate` 失败时**丢弃解析值只留提示** | `internal/application/resale/candidates.go:72-92`、`:139-161`、`:224-236` | 红旗**必须独立于 AI 成败**由 Go 确定性规则计算；`Candidate` 与 DTO 增 `RiskFlags` 字段 |
+| `normalizeImageIDs` 注释 `:192-193` 写「不校验图片是否真实存在，那由图片库的归属校验负责」，但本包**无图片库端口**，`NewInspectionService(repo, purchases)` 仅 2 参数 | `internal/application/resale/inspections.go:86-92`、`:192-214` | **既有缺陷**：新增图片归属端口并加构造参数，同步全部 `NewInspectionService` 调用点并改写注释 |
+| `NewInspectionService` 调用点：生产 `composition/application_services_resale.go:128` 与 `:327`（`buildKnowledgeResyncService` 内，后者须改签名并同步 `composition/application_services.go:541`）；测试 13 处（`drafts_delist_test.go:88`、`drafts_error_paths_test.go:326/:353`、`floor_lookup_test.go:120`、`inspections_test.go:299/:327/:379/:452/:529/:1013/:1017`、`knowledge_sync_test.go:101`） | 本轮 grep 全量确认 | 加参数后 nil 端口语义写死（见 C.4），`inspections_test.go:1013/:1017` 的 nil 拒绝语义必须保留 |
+| `application/library` 提供 `Service.ImageContent(ctx, userID, id) (Image, []byte, error)`、`ErrImageNotFound`、`MaxImageBytes = 10<<20`、`MaxUploadFiles = 20`；`Image` 含 `ID, UserID, ContentType, SizeBytes, StorageKey, SHA256` | `internal/application/library/images.go:13-22`、`:195`、`errors.go:10` | 图片读取一律走窄消费者端口（实现由组合根注入 `library.Service`），**不直接依赖 library 包类型**；单图 ≤10MiB、≤20 张与库上限对齐 |
+| `internal/application/resale/` 本包**零 `xianyu-go/internal` import**；无 `vision*.go`、`market_conformal.go`、`market_denoise.go`、`pricing_advice.go` | 本轮 grep 确认 | 新文件沿用消费者定义 port 的纪律 |
+| `buildResaleMarketStats` 分位口径：先 `slices.Sort(prices)` 原地升序；中位数奇数 `prices[count/2]`、偶数 `(prices[count/2-1]+prices[count/2])/2` 整数向下取整；**P25/P75 最近秩 `(count-1)*25/100`、`(count-1)*75/100` 整数向下取整到已有样本下标，不外推、不线性插值**；`FreeShippingRateBps = freeShippingCount*10000/count` | `internal/db/resale_market.go:289-314`（`:301-304` 分位、`:312` 包邮率） | 新 `market_conformal.go` 的整数分位**必须沿用同一最近秩与向下取整口径**，不得线性插值或浮点；不改 `MarketStats` 语义 |
+| 行情服务：`MarketService.SearchMarket` 固定 page=1 单次平台请求后 `ReplaceKeywordSamples` 整批替换；`ScreeningService` 无任何分位函数；`screening.go` 728 行禁新增声明 | `internal/application/resale/market.go:170-214`、`:103-119`、`:322-538` | 去噪/共形为纯本地只读新用例；不动 `SearchMarket`、`ReplaceKeywordSamples`、`StatsByKeyword`、`screening.go` |
+| `CostBreakdown` 6 字段、`FloorPriceCents` 整数上取整且 `fixed <= 0` 返回 `(0, nil)`、`ErrInvalidRates`；`Purchase` 含 `BuyPriceCents`/`BuyShippingCents`/`SellShippingCents`/`TargetProfitCents`/`ExpectedPriceCents`/`FloorPriceCents`；`Service.GetPurchase` 与 `GetCostSettings` | `internal/application/resale/pricing.go:11-71`、`purchases.go:42-91`、`:241` | 三档定价直接复用 `FloorPriceCents` 与 `GetCostSettings`（`ErrCostSettingsNotFound` 回落零值），不新写底价公式 |
+| `ServiceSet` 组合 12 个服务、`NewServiceSet` 12 参数；生产调用方 `composition/application_services_resale.go:165`，测试多处 | `internal/application/resale/service.go:5-56` | 若不进 `ServiceSet`（新用例挂在既有服务或无状态纯函数 + 端口）则**不改签名**；若必须新增服务成员，须同步全部调用方并更新注释「十二个」口径 |
+| `adapter/resale_draft_publisher.go` 有窄端口 `resaleDraftImageSource`（`ImageContent(ctx, userID, id)`）与 `NewResaleDraftPublisher` nil 校验先例；`resale_dependencies.go` 工厂方法 nil 接收者返回 nil | `internal/adapter/resale_draft_publisher.go:24-75`、`resale_dependencies.go` | 视觉/OCR/去噪适配器沿用「窄端口 + 构造期校验 + 工厂方法」 |
+| `internal/server/resale_handlers.go` `writeResaleError` 映射：ValidationError→400；`ErrPurchaseNotFound`/`ErrInspectionNotFound`/`ErrDraftNotFound`/`ErrSaleNotFound`/`ErrOrderNotFound`/`ErrReturnNotFound`→404；`ErrInspectionNotPassed`/`ErrDraftLocked`/`ErrDraftPublishUncertain`/`ErrSaleAlreadyExists`/`ErrOrderNotPaid`→409；其余 500；**不含 `ErrImageNotFound` 映射** | `internal/server/resale_handlers.go:24-54` | 新端点须显式处理图片不存在（404）与上游失败（502），不能落默认 500 |
+| `application_ports_resale.go` 163 行，`ResaleCandidatePort`/`ResaleInspectionPort`/`ResaleMarketPort` 为对应子接口；`versioned_resale_routes.go` 87 行全部经 `Auth.Middleware` + `auth.RequireAuth`；候选创建 `POST /api/v1/resale/candidates` 只解 `raw_text` | `internal/server/application_ports_resale.go:11-53`、`versioned_resale_routes.go:25-85`、`resale_candidate_handlers.go:34-54` | 新方法加在既有子接口或新子接口；`application_ports.go` 新字段加末尾防 gofmt 对齐破坏；nil 嵌入 `ResalePort` 的测试替身须同步 |
+| `resale_ai_parser.go` 759 行（有 800 行悬崖余量 41 但不改）；`screening.go` 728、`drafts.go` 798、`reprice.go` 518 行 | 本轮 `wc -l` | 新代码一律落新文件，不往这些文件塞 |
+| 前端：`AuthenticatedShell.tsx:90`/`102` lazy、`:183-186` case（`resale-candidates` 无 props，`resale-inspections`/`resale-drafts` 已注入 `libraryImageIDPicker`）；`types.ts:583-599` 有 `ResaleInspectionsProps`/`ResaleDraftsProps`、无 `ResaleCandidatesProps`；`ResaleCandidates.tsx:225` 组件签名无参 | 本轮 grep 确认 | 候选页注入 `libraryImageIDPicker={LibraryImageIDPicker}` 须同步 `types.ts` + 组件签名 + 测试替身 |
+| `frontend/bundleBoundary.test.ts` 预算：`ResaleMarket: 8*1024`（`:45`）、`ResaleCandidates: 14*1024`（`:55`）、`ResaleInspections: 11*1024`（`:57`）、`ResaleDrafts: 29*1024`（`:69`）；`vite.config.ts:130-160` manualChunks 无 `ResaleMarket` 显式子块 | 本轮确认 | **严禁放宽旧预算**；`ResaleMarket` 新面板必须拆新显式 chunk 并登记，`make frontend` 后实测字节 |
+| `.commentlint/go-baseline.json` **不存在** | 仓库 | 无历史豁免基线，全部新/改声明必须准确中文语义注释，禁占位注释 |
+
+**B. 多模态选品录入、红旗信号、口令解析与重复提示**
+
+1. **应用层入口（保留既有签名）**：保留 `AddCandidate(ctx, userID, rawText)` 旧签名为纯文本路径（不改调用方）；新增 `AddCandidateWithImages(ctx, userID, rawText, imageIDs)`（或等价）承载多模态。既有 `POST /api/v1/resale/candidates` 请求体加可选 `image_ids []int64`；**旧请求（不带该字段或空数组）仍返回 201 且行为逐字不变**。
+2. **图片读取与校验（新消费者窄端口，不直接依赖 library 包类型）**：
+   - 新增图片读取端口（如 `CandidateImageSource.ImageContent(ctx, userID, imageID int64) (ImageContent, error)`，返回 `ContentType`、`Data []byte`，实现由组合根注入 `library.Service.ImageContent`），按用户身份读取即天然含归属校验；不存在/不归属映射为明确 404（不落默认 500）。
+   - 上限：**≤20 张**（对齐 `libraryapp.MaxUploadFiles`）、**单图 ≤10MiB**（对齐 `libraryapp.MaxImageBytes`）、去重保持首次出现顺序、主键必须为正且 ≤ `maxImageIDValue`。
+   - MIME 白名单：`image/png`、`image/jpeg`、`image/gif`、`image/webp`；以实际字节 `http.DetectContentType` 为准，与 `Image.ContentType` 不一致时拒绝（防伪造扩展名）。
+   - 像素上限：PNG/JPEG/GIF 用 `image.DecodeConfig` 校验 ≤16MP（对齐 `engine/ai_image.go` 的 `buyerImageMaxPixels` 量级）；**WebP 只做 MIME/字节校验，不做像素解码**（`go.mod` 无 WebP 解码器，stdlib 仅 jpeg/png/gif）——此取舍写入 §9.7 偏离。
+   - 超限/非法 MIME/字节与声明不一致/图片不存在归属失败：明确 400 或 404，不静默忽略、不丢图降级后假装成功。
+3. **视觉链路新文件**（不复用 `internal/engine/ai_image.go` —— 该文件包私有、面向买家 URL、用 `go-openai` 的 `ChatMessagePart`，不可跨包复用）：
+   - 落 `internal/application/resale/vision*.go`（消费者端口与编排）与 `internal/adapter/resale_vision*.go`（OpenAI 兼容 HTTP 调用）。**不改** `CandidateParser` 接口（`candidates.go:62-69`）、**不改** `resaleAIChatMessage`（`resale_ai_parser.go`）。
+   - 视觉配置读取器独立仿写 `ResaleAIConfigReader`，只读 `ai_vision_model` + `ai_api_url` + 经 `ReadSensitiveSystem` 读 `ai_api_key`（审计资源写死例如 `resale_vision`）；**`ai_vision_model` 为空或读取失败必须明确报错，绝不回退 `ai_model`/`ai_light_model`**。
+   - 多模态请求体新定义 parts 结构：`text` + `image_url`（data URL base64，`detail: low` 语义），沿用原生 `net/http` + 原生 JSON（与既有 resale 适配器一致，不引入 `go-openai`）。超时与响应体上限参照 `ResaleAIParserTimeout`（30s）/ `MaxResaleAIResponseBytes`（1MiB）。
+   - 错误分类复用既有受控 `resaleAIErrorKind*`（新增类别不放宽）；记账用 `ResaleAIUsageTaskVision` + `recordResaleAIVisionUsage`。
+   - 视觉未配置或调用失败：**降级为纯文本解析**（红旗仍由确定性规则产生），并在 `notes` 显式标注降级原因；不把失败翻成录入错误。
+4. **卖家原文红旗信号 `risk_flags`（纯 Go 确定性、独立于 AI 成败）**：
+   - 规则为确定性正则/关键词表，**不依赖模型**、不判断真伪、不替代验货；原文摘录必须原样来自 `RawText`，不得改写或模型生成。
+   - 每条红旗含：规则 ID、中文名、原文摘录（≤120 字符）；总数上限 ≤20 条。
+   - 类别（闭集、可增减需改常量与测试）：高运费陷阱（如运费 999）、不退不换、引导站外/加 V/微信、无盒无票、有锁/ID 未退、拆修暗病暗示、悲情人设套话、其他。
+   - 持久化：新增 `risk_flags_json` 列（迁移 `00077` 三方言；sqlite/postgres `TEXT NOT NULL DEFAULT '[]'`、mysql `LONGTEXT NOT NULL`），同步 `db/resale_candidates.go`（columns/scan/Create，**不改 Update SET**）、`adapter/resale_candidate_repository.go`（旧数据空串归一为空切片）与 `Candidate` 模型和 DTO `risk_flags`。
+5. **闲鱼分享口令解析与重复候选提示**：
+   - 口令解析：正则识别 `【闲鱼】` 分享文本、`tb.cn` 短链、口令文本与商品 ID（尽量提取 `source_item_id`/`source_url` 辅助比对）；解析结果只作提示，不覆盖原文、不自动联网解析短链。
+   - 重复提示：同用户内按 `source_item_id` / `source_url` 精确匹配，叠加规范化原文（去空白/标点、小写）的 bigram Jaccard 相似度 ≥ 写死阈值判定高相似重复；样本上限写死（避免全池 O(n²)）。
+   - 响应带 `duplicate_of`（候选 ID 列表，空为 []）；**不阻断录入、不返回 409、不跨用户**，仅强提醒使用者。
+
+**C. 收货验货视觉预填与快递面单 OCR**
+
+1. **验货视觉预填端点**：`POST /api/v1/resale/purchases/{purchase_id}/inspections/prefill-vision`
+   - 输入 `image_ids`（≥1，否则 400）；校验路径 `purchase_id` 归属（`purchases.Get` 不存在/不归属 → 404）、图片归属（窄端口读取，失败 404）、MIME/字节/像素上限同 B.2。
+   - **不写库、不改门禁、不自动通过**：返回值显式 `is_prefill_suggestion: true`，内容为外观/疑似瑕疵/配件/序列号建议 + 置信/核对提示 + `notes`；上游失败 502；`ai_vision_model` 空明确拒绝（不回退）。
+   - 审计资源与任务类型写死（`resale_vision` / `ResaleAIUsageTaskVision`）。最终 `result=pass/fail` 仍由使用者提交 `AddInspection` 决定。
+2. **面单 OCR 端点**：`POST /api/v1/resale/shipping-labels/ocr`
+   - 输入 `image_ids`（或 `image_id`，≥1 否则 400）；输出 `tracking_no`/`carrier` 建议 + `is_suggestion: true` + 置信度/需人工核对提示。
+   - **不读写订单、不改 `physical_shipment_gate.go`、不自动确认发货**：OCR 只回填表单草稿，使用者核对后点击保存走既有 `updateOrder` 提交。
+   - 状态码：401（未登录）/ 400（参数/图片非法）/ 404（图片不存在）/ 502（上游失败）；`ai_vision_model` 空明确拒绝不回退；审计资源 `resale_ocr`、任务类型 `ResaleAIUsageTaskOcr`、`recordResaleAIOcrUsage`。
+   - 前端：OCR 调用放 `frontend/app/features/orders/api.ts`（不 import resale 内部、不直接 fetch）；订单列表编辑浮窗提供 OCR 按钮 + 选图，回填 `tracking_no`/`carrier` 草稿，使用者保存走既有 `updateOrder`。
+3. **既有缺陷修复（`AddInspection` 的 `image_ids` 归属校验）**：
+   - `InspectionService` 增加图片归属窄端口（如 `ImageOwnership.OwnsImages(ctx, userID int64, ids []int64) error` 或 `ImageLookup`）；`NewInspectionService` 增加该参数并同步全部调用点（生产 `composition/application_services_resale.go:128` 与 `:327`，后者经 `buildKnowledgeResyncService` 签名改动并同步 `application_services.go:541`；测试 13 处，清单见 A 节）。
+   - **nil 端口语义写死**：`NewInspectionService` 在图片归属端口为 nil 时返回构造错误（复用「依赖端口不能为空」口径）；若保留「仅含图片才需要端口」的容忍形态，则含图片写入必须明确拒绝并给清晰错误，**不得静默放行**。`inspections_test.go:1013/:1017` 的 nil 拒绝语义必须保留并在改签名后继续断言。
+   - 改写 `inspections.go:193` 失实注释；校验顺序：先 `normalizeImageIDs`（去重/上限/正值）再校验归属；测试覆盖不存在/不归属/重复/上限/零值/超大值。
+
+**D. 行情 AI 去噪、单批共形保守下分位与三档定价建议**
+
+1. **行情样本 AI 去噪端点**：`POST /api/v1/resale/market/samples/denoise`
+   - 输入 `keyword` + 可选 `limit`；**只读已落库样本（`ListByKeyword`），零平台请求**；不改 `SearchMarket` / `ReplaceKeywordSamples` / `StatsByKeyword`；不落库（零迁移）。
+   - 轻量模型配置读取器仿 `ResaleAIConfigReader` 独立仿写（审计资源如 `resale_market_denoise`，任务类型 `ResaleAIUsageTaskDenoise = "resale_denoise"`）；**不新增平台请求、不新增迁移**；`ai_model`/`ai_light_model` 读取失败或模型调用失败时**确定性规则降级**（规则剔除配件/壳膜/坏机/锁机/求购贴/不匹配/缺价，响应带降级标记，不阻断）。
+   - 输出：保留样本与剔除样本列表（逐条中文理由：配件/壳膜/坏机/锁机/求购贴/不匹配/缺价）+ 原统计与去噪后统计；不改既有 `/market/stats` 语义。
+   - 每次用户操作最多一次模型请求（单批上限写死，不循环/不批量/不定时）。
+2. **单批样本共形保守下分位（新 `market_conformal.go`，纯 Go 整数分位）**：
+   - 分位口径**对齐 `db/resale_market.go:301-304`**：`slices.Sort` 升序 + 最近秩 `(count-1)*p/100` 整数向下取整到已有样本下标，**不外推、不线性插值、不浮点**。
+   - 基于**单批去噪后的有效样本**计算下界/上界（如有限样本经验分位 $\hat{v}^L, \hat{v}^U$），公式、分位水平与取整规则写死并单测逐档断言；选品保守估价与残值保底只采信下界。
+   - 最小有效样本数门限（如 `<8` 拒答 `insufficient`）、相对区间宽度阈值与确定性低置信拒答（`low_confidence`）写死并带中文原因；全噪声（无有效样本）确定性拒答。
+   - **明确声明**：这是「**单批有限样本经验分位近似**」，**不是**时间序列共形、**不是**在线共形、**不是** COAD（`arXiv:2405.07038`）原算法（`arXiv:2510.09347` 未核实，不作硬依据）；在 §9.6.1 与 §9.7 登记。
+   - 不改 `screening.go`（728 行禁声明）与 `TestScreening*`；不改 `MarketStats` 语义（新 DTO / 新结果类型命名）。
+3. **三档定价建议（新 `pricing_advice.go`，纯整数）**：`POST /api/v1/resale/purchases/{purchase_id}/pricing-advice`
+   - 读采购单 + `CostSettings`（`GetCostSettings`，未设置回落零值）+ 可选行情/共形界；输出**挂牌价（目标成交价 + 预期砍价缓冲）/ 心理成交价 / 冻结成本底价**。
+   - 底价取 `Purchase.FloorPriceCents` 或 `FloorPriceCents(CostBreakdown{...})`（`fixed <= 0` 返回 0，`ErrInvalidRates` → 400）。
+   - **底价绝不进任何 AI 提示词**；挂牌价/心理价**不得低于冻结底价**；零平台请求、不自动改价、不向买家暴露；状态码 200 / 400 / 401 / 404。
+
+**E. 前端与契约**
+
+1. `api/openapi.yaml` 是 `/api/v1/**` 唯一契约源：新增 operation 后执行 `npm --prefix frontend run api:generate` 重新生成 `frontend/shared/api-contract/generated/schema.ts`（**禁止手改**）→ 更新 `frontend/shared/api-contract/resale.ts`（及 `orders.ts`）类型别名 → feature adapter/types。
+2. 每个 property 写 `example`；每个 operation 声明全部状态码且含 `400` + `401`；新 operationId 登记 `internal/server/openapi_response_contract_test.go` 的 `scenarios` 并写真实 handler 契约测试；`TestOpenAPIRoutesMatchRouter` 双向精确匹配。
+3. `AuthenticatedShell.tsx:184` 候选页注入 `libraryImageIDPicker={LibraryImageIDPicker}` + `types.ts` 加 `ResaleCandidatesProps` + `ResaleCandidates.tsx:225` 改签名 + 同步测试替身。
+4. 前端覆盖：红旗/重复候选展示、预填建议显式标注（非最终结论）、OCR 回填 `tracking_no`/`carrier` 草稿（不自动提交）、去噪/共形/三档展示；测试含失败/取消/切换/stale 响应；中文注释全覆盖；不无理由 memo。
+5. `ResaleMarket` 加入新面板必须**拆新显式 chunk**（`vite.config.ts` `manualChunks`）并在 `bundleBoundary.test.ts` 登记，**不改/不放宽旧预算**；`make frontend` 后实测字节写回 K.1（留待实跑）。OCR 前端调用只放 `orders/api.ts`，不 import resale 内部，不直接 fetch/axios，不恢复 legacy `get/post/...`；动态 `import(` 仅允许 `AuthenticatedShell.tsx`。
+
+**F. MTOP 频率声明（本批强制）**
+
+- **零新增 MTOP 端点、零新增平台请求**：行情仍只在使用者手动操作下走既有单页一次搜索；视觉/OCR/去噪/共形/三档定价只调管理员配置 AI 端点（受 `netguard` 超时与响应体上限约束），非 MTOP。
+- **不放宽** `internal/xianyu/mtop/pacer.go` 与账号级节流；每次用户操作最多一次（或写死上限）模型请求，**不新增循环/定时/并发/批量模型请求**，不扇出。
+- 不改 `SearchMarket` 固定 page=1 单次请求；不改 `ReplaceKeywordSamples` 整批替换语义；去噪只读已落库样本。
+
+**G. 不可改动文件（评审红线）**
+
+`internal/browser/` 七个冻结滑块文件与 `docs/slider-captcha-frozen-spec.md`；`internal/automation/bargain_pending.go`、`free_shipping_action.go`、`physical_shipment_gate.go`；`internal/xianyu/mtop/pacer.go`；`internal/application/resale/{screening.go,drafts.go,reprice.go}`；`internal/adapter/resale_ai_parser.go`（759 行，禁塞）；`internal/db/resale.go:280-294`（`ExistsByListedItem`）；不改 `docs/architecture/refactoring-master-plan.md`、`internal/engine/ai.go`、`internal/engine/ai_image.go`。必须保留未跟踪文件 `internal/xianyu/mtop/downshelf_live_probe_test.go`（不提交、不删除、不触碰）。
+
+**H. 组合根与两处 `application_ports` 悬崖（须先确认余量）**
+
+- `internal/composition/application_services_resale.go`（342 行）：`:128` 与 `:327` 的 `NewInspectionService`、`:135` 的 `buildResaleDraftPublisher`、`:165` 的 `NewServiceSet`；`buildKnowledgeResyncService` 签名改动须同步 `internal/composition/application_services.go:541`。
+- `internal/server/application_ports.go` 现 **647 行**（余 ~153）：新 Port 字段**加到结构体末尾**防 gofmt 对齐破坏；`application_ports_resale.go`（163 行）承载 resale 新方法或新子接口；`application_ports_accessors.go` 承载新 accessor；nil 嵌入 `ResalePort` 的测试替身须同步实现新方法。
+
+**I. 共享文件（本批主代理串行收口，禁止并行写）**
+
+`internal/composition/application_services_resale.go`、`application_services.go`、`internal/server/application_ports_resale.go`、`application_ports.go`、`application_ports_accessors.go`、`openapi_response_contract_test.go`、`api/openapi.yaml`、`frontend/shared/api-contract/generated/schema.ts`（禁手改）、`resale.ts`/`orders.ts`、`internal/adapter/resale_dependencies.go`、`internal/server/versioned_resale_routes.go`、`frontend/vite.config.ts`、`frontend/bundleBoundary.test.ts`、`docs/architecture/resale-roadmap.md`；以及全部 `NewServiceSet`/`NewInspectionService` 调用方。
+
+**typed-nil 陷阱**：组合根返回 `nil, nil` 时必须显式判 nil 再装入接口字段，否则生产 panic。
+
+**J. 任务切分（允许多代理并行与多模型审议；写入范围互不重叠）**
+
+> **执行方式变更（2026-12-30，项目所有者批准）**：本节由原「无子代理，串行」放开为**允许多代理并行分派与多模型审议**。A–I 节与 K 节的接口、护栏、评审红线与门禁**一律不变**，本变更只放开执行编排方式，不构成对 §9.3.3.1 实现契约的偏离，**无需登记 §9.7**。理由：T1/T2 已落盘（未提交），T3/T4 的独占写入范围与 I 节共享文件边界已逐条核实，具备按「写入范围互不重叠」并行分派的条件。
+
+| 子任务 | 独占写入范围 | 前置依赖 | 说明 |
+| --- | --- | --- | --- |
+| **T1** 后端视觉链路 | `internal/application/resale/vision*.go`（新）、`internal/adapter/resale_vision*.go`（新）、`internal/db/resale_ai_usage.go` 常量/白名单/注释、`internal/adapter/resale_ai_ledger.go` helper、视觉/OCR/去噪配置读取器、`resale_ai_usage_test.go`、`resale_ai_ledger_test.go`、`resale_dependencies.go` | 无 | 多模态/OCR/去噪适配器与记账 |
+| **T2** 行情去噪与共形定价 | `internal/application/resale/market_conformal.go`（新）、`market_denoise.go`（新）、`pricing_advice.go`（新）及测试 | 无 | 纯整数分位 + 规则降级 + 三档定价 |
+| **T3** 应用层与 HTTP 接线 | `candidates.go`、`inspections.go`、`market.go`、`adapter/resale_candidate_repository.go`、`db/resale_candidates.go`、迁移 `00077` 三方言、`resale_candidate_dto.go`/handlers/routes、`application_ports_resale.go`、组合根、OpenAPI/generate/契约测试 | 需 T1/T2 的服务签名稳定（**已满足**） | 红旗持久化、口令去重、缺陷修复、去噪/共形/定价/OCR 端点 |
+| **T4** 前端 | `frontend/app/features/resale/*`、`orders/api.ts` 与编辑浮窗、`vite.config.ts`、`bundleBoundary.test.ts`、`AuthenticatedShell.tsx`/`types.ts` 对应注入 | **必须等主代理完成 E.1**（`api/openapi.yaml` 定稿 + `npm run api:generate` 重生成 `schema.ts`）后才可启动 | 展示与交互 + 字节核对 |
+
+**并行与收口规则（硬约束，放开后仍不可突破）**
+
+1. **可并行**：T1/T2/T3 的独占写入范围互不重叠，**可并行分派给多个子代理**；并发子代理上限 **3**（`cost-aware-router` 默认上限），子代理**不得再派子代理**，切片过大时返回结构化 `subtasks` 提案交主代理裁决。
+2. **I 节共享文件仍由主代理串行收口**，且**不得回改、回滚子代理已落盘内容**。I 节清单中与上表独占范围重叠的条目（如 `internal/adapter/resale_dependencies.go`）在子任务阶段由该子任务单写，主代理收口时只做编译与门禁修复，不重写。
+3. **单一 writer**：`api/openapi.yaml` 与 `frontend/shared/api-contract/generated/schema.ts` **只允许主代理写**（`schema.ts` 仅经 `npm run api:generate` 生成，禁手改）；T4 在 E.1 完成前**不得启动**。
+4. **门禁只由主代理实跑**：子代理只能跑自己独占范围的聚焦验证（局部 `go test` 包 / 前端局部用例），**禁止声明 `make check`、`make cover`、契约测试或任何全量门禁通过**；K.1 / K.2 由主代理实跑后填写。
+5. **共享产物命令必须串行**：`go build ./...`、`make frontend`、`npm run api:generate` 会写共享产物（`internal/webui/static`、`generated/schema.ts`、`frontend/dist`），**同一时刻只允许一个执行体运行**；子代理不应跑 `make frontend`。
+6. **禁止并行写共享状态**：任何两个执行体同时写同一文件、同一日志、同一锁或同一数据库的操作一律禁止；发现写入范围冲突立即停止并交回主代理重新切分。
+7. **多模型审议（可选，非强制）**：对本批高影响或互斥的架构权衡**可**启用 `multi-model-deliberation` 结构化审议，典型候选是：① 组合根与 `application_ports` 接线形态（新子接口 + 结构体末尾字段 vs 改 `NewServiceSet` / `ResalePort` 12 参数签名）；② `NewInspectionService` 图片归属端口的 nil 语义（构造期拒绝 vs 容忍 nil 但含图片写入拒绝）；③ 去噪「原统计与去噪后统计」是否新建第二套 `MarketStats` 口径。审议结论**必须落 §9.7 偏离表**（编号从 30 起），不得只在对话里口头决定；**审议不得替代代码事实核实**——争议点须用最便宜的判别性检查（读码带行号 / 聚焦单测）定案。
+8. **止损纪律**：子代理返回空或不可用输出时在同一会话重试一次，再失败换模型或改由主代理本地确定性检查；同一子任务失败重派上限 **1** 次；只读核实任务同样遵守并发上限 3，结论必须带文件行号证据。
+9. **未跟踪探针仍受保护**：`internal/xianyu/mtop/downshelf_live_probe_test.go` 任何执行体都不得提交、删除或触碰。
+
+**K. 门禁与验证清单（单条最终中文提交前必须全绿）**
+
+```sh
+PATH="/Users/chenlei/.local/toolchains/node24/bin:/Users/chenlei/.local/toolchains/go1.26.4/bin:/Users/chenlei/.local/toolchains/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+sh -c 'make check && make cover && make cover-frontend && make frontend && make smoke && make test-server-race && git diff --check'
+```
+
+另需 `go run ./tools/docscheck .`、`go run ./tools/migrationcheck`（新增迁移 00077 时）、`go test ./... -count=1`、新增前端后 `npm --prefix frontend run api:generate`（禁手改 `generated/schema.ts`）；有 MySQL/Postgres 时跑 `TestMultiDB`，否则明确声明三方言运行时未验证（SQLite 实测）。覆盖率声明须含命令、是否 `RUN_BROWSER_INTEGRATION=1`、Go 与前端语句百分比、外部平台例外，**不得引用上一批数字**；`make cover-browser` 不在本批全量命令内。
+
+- 必须跑完整 `make check`（含 `api-check` 的 6 项与 `comments`）；不得用逐条门禁代替。
+- 注释门禁：`.commentlint/go-baseline.json` 不存在 → 全部新/改声明接受严格中文注释检查，禁占位注释。
+- 迁移：`00077` 三方言同步编号；MySQL 不能 TEXT DEFAULT（用 `LONGTEXT NOT NULL` 仿 `00007`）；跑 `migrationcheck`。
+- 测试纪律：不得弱化/跳过/删除既有测试；`inspections_test.go:1013/:1017` 的 nil 语义保留；新端点写真实 handler 契约测试并登记 `scenarios`。
+- 暂存必须排除探针：`git add` 逐个显式路径，**排除 `internal/xianyu/mtop/downshelf_live_probe_test.go`**，不提交 `cover*.out`、`frontend/coverage/`。
+
+**K.1 本批门禁实测结果（2026-12-30 主代理实跑）**
+
+| 子任务 | 状态 | 落盘范围（已验证） | 实测 |
+| --- | --- | --- | --- |
+| **T1** 后端视觉链路 | ✅ 已落盘（随本批最终提交收口） | `internal/application/resale/vision.go`(114)、`vision_inspection.go`(231)、`vision_ocr.go`(105)、`vision_denoise.go`(27) + 3 个测试；`internal/adapter/resale_vision_config.go`(210)、`resale_vision_request.go`(350)、`resale_vision_parser.go`(249)、`resale_vision_ocr_parser.go`(157)、`resale_vision_denoise_parser.go`(343)、`resale_vision_image_source.go`(142) + 2 个测试；`internal/db/resale_ai_usage.go`（2→5 个任务类型常量 + `isResaleAIUsageTaskType`）；`internal/adapter/resale_ai_ledger.go`（+3 个记账 helper）；`internal/adapter/resale_dependencies.go`（+7 个工厂方法） | 聚焦测试通过后纳入全量门禁；`make check`（`go vet ./...`、`golangci-lint run ./...` 0 issues、`go test ./...`、Go `commentlint`）与 `go test ./... -count=1` 全部 exit 0 |
+| **T2** 行情去噪与共形定价 | ✅ 已落盘（随本批最终提交收口） | `internal/application/resale/market_conformal.go`（新建）、`market_denoise.go`（新建）、`pricing_advice.go`（新建） + 3 个测试文件 | 聚焦阶段 `go tool cover -func` 新文件语句覆盖 100%（`limit<=0` 回落分支补测后转 100%），包覆盖率 99.4%；全量 `make check` / `make cover` 通过，K.2 定价底价钳制变异被既有测试捕获 |
+| **T3** 应用层与 HTTP 接线 | ✅ 已落盘（随本批最终提交收口） | 路线图文档 §9.7 偏离 38–46 已登记；新建 `internal/server/resale_assistance_dto.go`、`resale_assistance_handlers.go`、`resale_assistance_handlers_test.go`；改 `resale_candidate_dto.go`、`resale_candidate_handlers.go`（`AddCandidateWithImages` 唯一入口 + `ErrImageNotFound`→404）、`versioned_resale_routes.go`（+4 路由）、`openapi_response_contract_test.go`（`scenarios` +`resale-assistance`）、3 个测试替身（显式补 `AddCandidateWithImages`）；`api/openapi.yaml`（+4 path、+9 schema、`ResaleRiskFlag`、`ResaleCandidate` 补两项、`POST /api/v1/resale/candidates` 补 404）；`frontend/shared/api-contract/resale.ts`（+11 别名）与 `npm run api:generate` 重生成的 `generated/schema.ts`；`00077` 三方言迁移与 `AddCandidate` 保留兼容 | `api:generate` 与 `api:check` 通过；完整 `make check` 中 `api-check` 6 项（含 `TestOpenAPISuccessContractCoverage` 44.281s 全契约场景）全部 ok；`go run ./tools/docscheck .`、`go run ./tools/migrationcheck`、`go test ./... -count=1` 全部 exit 0 |
+| **T4** 前端 | ✅ 已落盘（随本批最终提交收口） | `components/` 新增 5 面板（`ResaleCandidateEntryPanel`、`ResaleRiskFlagPanel`、`ResaleVisionPrefillPanel`、`ResaleMarketDenoisePanel`、`ResalePricingAdvicePanel`）与 `assistDisplay.ts` 及各自测试；`assistTypes.ts`/`assistApi.ts`/`assistHooks.ts` 及测试；4 个 `pages/Resale{Candidates,Inspections,Market,Ledger}.tsx` 与测试；`orders/shippingLabelOcr.ts` 与测试、`orders/api.ts`、`orders/pages/OrderList.tsx` 与测试、`types.ts`、`AuthenticatedShell.tsx`、`vite.config.ts`、`bundleBoundary.test.ts` | `npm --prefix frontend run typecheck` exit 0；`npm --prefix frontend run comments:check` → `commentlint: 通过`；聚焦 vitest（`app/features/resale`、`app/features/orders`、`AuthenticatedShell`、`featureArchitecture`、`bundleBoundary`）**32 文件 639 用例全 PASS**；`make frontend` 成功、`bundleBoundary.test.ts` 3/3 通过且既有预算零放宽 |
+
+**全量门禁与覆盖率实测明细（全部主代理亲自串行执行，未用逐条门禁代替 `make check`）**
+
+1. 契约生成与漂移校验：`npm --prefix frontend run api:generate` 与 `npm --prefix frontend run api:check` 均 exit 0（`schema.ts` 只经 `api:generate` 生成）。
+2. 完整命令链 `sh -c 'make check && make cover && make cover-frontend && make frontend && make smoke && make test-server-race && git diff --check'` **整体 exit 0**：
+   - `make check` 内 `fmt`、`architecture`（首次因 `assistApi.ts` 直接 import `shared/api-contract/*` 报 `isFeatureTransportBypass` 违规；改为经 `./api` 统一导出后 `architecturecheck: 通过`）、`api-check`（`api-check: 通过` 及 6 项契约测试全 ok）、`docs-check`、`migration-check`、`vet`、`lint`（0 issues）、`test`（`go test ./...` 全 ok）、`comments`（Go `commentlint: 通过` 与前端 `comments:check` 通过）全绿。
+   - `make cover` exit 0；`make cover-frontend` exit 0；`make frontend` exit 0（`npm ci && npm run build`，`vite build` 成功）；`make smoke` exit 0（保留 Chromium，未加 `-no-browser` 或 `SMOKE_NO_BROWSER=1`，输出「冒烟通过」）；`make test-server-race` exit 0（`internal/server` 指定生命周期与凭证并发用例 `-race` ok，6.243s）；`git diff --check` exit 0。`make fmt` 未改动任何冻结文件或无关文件。
+3. K 节点名补充命令：`go run ./tools/docscheck . && go run ./tools/migrationcheck && go test ./... -count=1 && npm --prefix frontend run api:check` **整体 exit 0**（所有包 `ok`）。
+4. 覆盖率实测与口径：
+   - Go 总语句覆盖率：**90.1%**（原输出 `total:									(statements)		90.1%`，命令 `make cover` + `go tool cover -func=cover.out`）。
+   - 前端 V8 语句覆盖率：**94.24%**（`make cover-frontend` 输出 `All files | 94.24 | 81.08 | 94.53 | 96.51`；`frontend/coverage/coverage-summary.json` 的 `total.statements.pct = 94.24`，8896 / 9439 语句；行覆盖 96.51%、函数 94.53%、分支 81.08%）。
+   - `RUN_BROWSER_INTEGRATION` **未启用（unset）**，未运行 `make cover-browser`（不在本批全量命令内）；纯 React UI 组件按前端覆盖率配置不计入业务覆盖目标。
+   - 真实账号 / 外部平台例外：本批所有单测、契约测试与冒烟均使用本地替身、`httptest`、内存或临时 SQLite 数据库及本地 Chromium，**未调用真实闲鱼平台接口，未消耗真实大模型账号额度**；真实多模态模型识图准确率与真实面单拍摄识别效果未在真实账号上做外部平台联调。
+5. 三方言迁移运行时：**仅 SQLite 实测**（含 `00077` 迁移与 CRUD）。`00077` 的 `sqlite`/`mysql`/`postgres` 三个文件编号与结构经 `migrationcheck` 静态对齐通过（MySQL 使用 `LONGTEXT NOT NULL` 而非 `TEXT DEFAULT`）；因本机无 `docker` 命令且 `TEST_MYSQL_URL`、`TEST_POSTGRES_URL` 均未设置，`TestMultiDB` 未执行，**MySQL / PostgreSQL 迁移运行时未验证**。
+6. 生产分片字节实测（口径与 `bundleBoundary.test.ts` 的 `statSync().size` 原始字节一致，`stat -f %z` 核对）：
+
+| Chunk | 实测字节 | 预算（字节） | 余量（字节） | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| `resale-assist-*.js` | 18272 | 24576（24 KiB） | 6304 | **本批新增预算**，仅产出 **1 个** chunk |
+| `ResaleLedger-*.js` | 22403 | 24576（24 KiB） | 2173 | 既有预算未改 |
+| `ResaleMarket-*.js` | 7968 | 8192（8 KiB） | 224 | 既有预算未改 |
+| `ResaleCandidates-*.js` | 12482 | 14336（14 KiB） | 1854 | 既有预算未改 |
+| `ResaleInspections-*.js` | 11059 | 11264（11 KiB） | 205 | 既有预算未改 |
+| `OrderList-*.js` | 37425 | 40960（40 KiB） | 3535 | 既有预算未改 |
+| `resale-api-*.js` | 15471 | 16384（16 KiB） | 913 | 既有预算未改（`api.ts` re-export 被 Rollup 内联至 `resale-assist`） |
+| `resale-runtime-*.js` | 21266 | 23552（23 KiB） | 2286 | 既有预算未改 |
+
+**T2 实现期校正（已验证，与定稿字面有偏差；登记为偏离 30 起）**
+
+1. `ComputeConformalPriceBand` **不修改入参切片**（先过滤非正价格到内部切片再排序），与存储层 `buildResaleMarketStats` 的原地排序不同；`TestComputeConformalPriceBandKeepsInputOrder` 锁定。原因是本函数需先剔除非正价格，原地排序会让入参顺序不可复用。
+2. **奇数样本缺 median 溢出防护已补**：初版只在偶数路径防 `middleLow/middleHigh` 求和溢出，奇数路径取单个 `valid[count/2]` 无上限检查。已改为**先校验上下界是否超出 `maxScreeningAmountCents`，超出即确定性拒答**（`market_conformal.go` 上下界校验块），覆盖奇数与偶数两条路径；测试含 `奇数样本上界超上限拒答` / `奇数样本下界超上限拒答`。
+3. **删除一处死代码**：初版有 `medianCents <= 0` 拒答分支，但 `valid` 已全部为正且有上限防护，该分支不可达；已删除并由覆盖报告确认。
+4. **共形分位取值**：下界取 10 分位、上界取 90 分位（`conformalLowerQuantilePercent`/`conformalUpperQuantilePercent`）；相对宽度门限 8000 bps；最小有效样本 8。这些是定稿「公式、分位水平与取整规则写死」的具体取值，定稿未给出具体数字。
+5. `resolveAdviceFloorCents` **已冻结底价（`FloorPriceCents > 0`）时直接采信，不再按当前成本参数重算**：否则改成本参数会静默改写历史采购单的保本线。`TestAdviceForPurchaseUsesFrozenFloor` / `已冻结底价不受无效费率影响` 锁定。
+6. 定价建议的行情关键词**取采购单标题前段**（截断到 `maxMarketKeywordRunes`），而非新增关键词字段：零迁移、零平台请求，但前提是使用者曾用该标题搜过行情；未搜过时按「无可用行情」降级并写进 `Notes`。
+7. `MarketDenoiseService` 的 `parser` 允许为 nil（模型未配置时恒走规则降级），与 `NewShippingLabelOCRService` / `NewInspectionVisionService` 的「全部端口必填」不同：去噪在定稿 D.1 中明确要求「模型不可用时确定性规则降级、不阻断」。
+8. 规则降级的噪声关键词表是**闭集**（`denoiseRules`，5 类共 37 个关键词），优先级为 壳膜 > 配件 > 坏机 > 锁机 > 求购贴；「不匹配配置」用**字符重叠率不足一半**判定（`keywordMismatch`），是确定性近似而非语义匹配，刻意偏保守（宁可漏剔不误剔）。
+
+**T3 实现期校正（决策阶段定案，尚未编码；登记为偏离 38 起，与 §9.7 本表逐条同源）**
+
+1. `NewInspectionService` 图片归属端口采用**构造期拒绝**（三参任一 nil 即构造错误），不保留容忍形态。生产 `application_services.go:441` 强制校验 `ItemDependencies != nil` 且 `NewLibraryImageRepository()` 只在接收者为 nil 时返回 nil（`adapter/item_dependencies.go:35-40`）→ 构造期拒绝**不会阻断生产启动**。代价只在测试：`buildResaleService` 的 6 个成功装配测试目前不带 `ItemDependencies`，必须补齐。↔ 偏离 38
+2. 图片归属端口落 `internal/adapter/resale_inspection_image_ownership.go`，窄接口**只声明 `GetMany`**，实现走 `dependencies.ItemDependencies.NewLibraryImageRepository()`；**不改 `internal/application/library`、不改 `buildLibraryService` / `buildCatalogAndLibrary` 签名**。`db.LibraryImages.GetMany`（`library_images.go:85-99`）逐 id 调 `Get`，`Get` 带 `WHERE id=? AND user_id=?`（`:69-70`）→ 天然按用户过滤；**输入重复 id 会返回重复行**，adapter 必须按**主键集合差集**判定缺失，不能只比长度。N+1 查询（最多 20 次 SQL/次）登记为已知特征，非 MTOP 不触风控。↔ 偏离 39
+3. 4 个新服务**不进 `ServiceSet`**：`ResalePort` 加任何 `ServiceSet` 满足不了的方法都会编译失败（`ApplicationPortsInput.Resale` 是接口、生产交付 `*resaleapp.ServiceSet`）。改用新子接口 `ResaleAssistancePort`（**不叫 `ResaleVisionPort`**：去噪与定价不涉视觉）+ `ApplicationPorts` / `ApplicationPortsInput` **末尾可选字段**（照 `readiness` 先例，**不进 `validate()` 的 required**）。聚合结构必须**具名字段 + 逐能力显式委托**，不得靠匿名嵌入的方法提升（否则内部服务为 nil 时 `vision_inspection.go:101-102` / `vision_ocr.go:70-71` 返回裸 `errors.New`，server 层无法识别「该能力不可用」）。`TransportPorts()` 照 `knowledgeResyncPort` / `readinessPort`（`application_services.go:410-420`）显式判 nil 防 typed-nil。↔ 偏离 40
+4. **视觉 / 面单 OCR 不存在「整体降级为不可用」的启动期形态**：`NewResaleAIVisionParser` 只在 `config == nil` 时失败（`adapter/resale_vision_parser.go:107-110`），`ai_vision_model` 空的拒绝在**请求期**（`adapter/resale_vision_config.go:129`）。生产 `ResaleDependencies != nil` → `NewResaleAIVisionConfigReader()` 非 nil（`resale_dependencies.go:176-181`）→ 视觉与 OCR parser **必然构造成功**。**不得在启动期探测配置后永久禁用能力**：那会让管理员补配置后仍需重启，且把本应 400/404 的请求在业务校验前就被截断。唯一未装配形态是 `ResaleDependencies` 本身为 nil。↔ 偏离 41
+5. `AddCandidateWithImages` 挂**既有 `CandidateService`** 并加进**既有 `ResaleCandidatePort`**（`application_ports_resale.go:21-29`）：`CandidateService` 加方法后 `*ServiceSet` 自动满足扩展后的 `ResalePort`，零 `NewServiceSet` 改动。其余 4 个方法挂到既有服务会让职责膨胀（`PrefillInspection` 挂 `InspectionService` 会让门禁服务承担视觉解析依赖，且该服务已有 `:128` 与 `:327` 两个生产构造点）。`AddCandidate` 签名与行为逐字不变。**治理要求**：3 个内嵌 `ResalePort` 的测试替身（`resale_adopt_handlers_test.go:26`/`:89`、`resale_reprice_handlers_test.go:900`）靠嵌入自动满足编译，但本批必须**显式补实现**，不得以「编译通过」为由跳过。↔ 偏离 42
+6. `duplicate_of` **仅创建响应填充**，列表与单条响应恒为 `[]`：`findDuplicateOf`（`candidate_duplicates.go:240-262`）需 `repo.List` 读全池（截断到 200 条），逐条调用会变成 O(n²) 全池扫描。5 项写死取值：`maxDuplicateCompareSamples = 200`、`maxDuplicateCompareRunes = 2000`、`minDuplicateSimilarityRunes = 20`、`duplicateSimilarityBps = 6000`、精确匹配**同时**比 `ParseShareToken` 线索与 `Parsed.SourceItemID` / `Parsed.SourceURL`（`candidate_duplicates.go:217-228`）。后者是偏离：定稿 B.5 只写 `source_item_id` / `source_url`，而实现把口令线索与 AI 解析结果**分开比对**，因为 AI 可能漏掉原文口令里的标识，合并会漏报真实重复。`findDuplicateOf` 恒返回非 nil 空切片。↔ 偏离 43
+7. A 节 `:3016` 的「测试 13 处」与 `inspections_test.go` 行号（`:299/:327/:379/:452`）**与代码不符**，全仓 grep 实测 **15 处 = 1 定义 + 2 生产 + 12 测试**，行号实际为 `:302/:332/:384/:457`。A 节数字与行号保持原样作为定稿记录，实现与评审一律以 grep 结果为准。同类陷阱：路线图 `:3028` 的 `vite.config.ts:130-160` 实际 manualChunks 在 `:64-178`；`:3483` 旧注写预算 19/21 条，实际 **29 条**。**改动前一律重新 grep 确认。** ↔ 偏离 44
+8. `ErrImageNotFound`（`application/resale/vision.go:26`）已由适配器映射出来（`adapter/resale_vision_image_source.go:71-74`），但 8 个 resale 错误映射函数都无对应分支，缺失会落 default 500/502。4 个新端点各自显式加 404 分支：ValidationError→400 / 图片不存在→404 / 采购单不存在→404 / 其余上游失败→502，**不得依赖 default 分支**。↔ 偏离 45
+
+**T4 实现期校正（纯前端实现细化与架构门禁适配，不构成契约偏离，不新增 §9.7 编号）**
+
+1. `applyVisionPrefillToDraft`（`assistHooks.ts`）只把 trim 后非空的 `accessories`、`serialNo`、`suspectedDefects`（映射到 `flawNote`）按各自字段上限截断后覆盖草稿；空串保留原草稿值。`appearance` 仅在面板单独展示供人工核对，**不回填瑕疵说明**；`result`、`unboxed`、`inspectedAt` 与 `imageIds`（数组复制）原样保留。
+2. `ResaleVisionPrefillPanelProps` 补充 `imageIDs`：面板本地拦截空图并提示 `请先选择实拍图再生成视觉预填建议`（不发请求）；Hook 内另有兜底提示 `请先选择验货实拍图再生成视觉预填建议`。
+3. `vite.config.ts` 新增 `resale-assist` 共享静态分片（收纳 `/app/features/resale/assist` 与 `/app/features/resale/components/`），实测仅 1 个 chunk、**18272 字节**，登记本批新增预算 **24 KiB（24576 字节）**；既有分片预算零放宽（含余量最小的 `ResaleInspections` 11059/11264、`ResaleMarket` 7968/8192）。
+4. 订单面单 OCR 非组件逻辑落 `orders/shippingLabelOcr.ts`（`buildOCRDraftPatch`、`useShippingLabelOCR` 与常量），避免 `orders/api.ts` 继续膨胀；HTTP 请求 `recognizeShippingLabelOCR` 放 `orders/api.ts` 走 `contractClient.POST`（满足 `featureArchitecture.test.ts` 的 `/(?:\/api|Api)\.ts$/` 边界与 `architecturecheck` transport 规则）。`OrderList` 同步注入 `libraryImageIDPicker`（`AuthenticatedShell.tsx`）。
+5. 5 个新增面板均不新增 `role="status"` / `role="alert"`：面板内本地校验提示以普通 `<p>` 呈现，候选录入拦截/成功/失败统一走页面既有 `StatusNotice`，避免与既有 `role="alert"` 断言冲突。
+6. 选品池录入从 `useResaleCandidates` 的 `addCandidate` 切到 `useResaleCandidateEntry`（底层 `addResaleCandidateWithImages`）；`hooks.ts` 的 `addCandidate` 保留不删以兼容既有调用方，页面测试断言旧 `addMock` 零调用。
+7. **架构门禁 transport 边界适配**：`architecturecheck` 的 `isFeatureTransportBypass`（`tools/architecturecheck/phase_policy.go:401-409`）只允许 feature 根 `api.ts` import `shared/api-contract/*`（`assistApi.ts` 不符合其正则，但符合 `featureArchitecture.test.ts` 的 `/(?:\/api|Api)\.ts$/` 白名单）。完整 `make check` 首次在 `architecture` 失败并定位该行号证据后，将 `contractClient`、`runContractRequest` 与本批传输类型由 `api.ts` 统一导出，`assistApi.ts` 只从 `./api` 导入（另保留 `shared/http/client` 的 `RequestControlOptions` 类型导入）。修改后 `architecturecheck`、typecheck 与全部聚焦测试通过，4 个页面测试与 `assistHooks.test.ts` 对 `./assistApi` 的 `vi.mock` 保持不变，`resale-api` 分片字节不变（re-export 被 Rollup 内联至 `resale-assist`）。
+8. T4 集成期由主代理修回子代理误改的 `orders/api.ts` 已送达时间取值（恢复 `(item.sold_at || item.created_at) * 1000`）及 `assistApi.test.ts` 测试类型断言，既有订单测试全部转绿。
+
+**K.2 变异测试实证（2026-12-30 主代理逐个实跑，`edit_file` 精确改坏与改回）**
+
+| # | 目标文件 | 变异内容 | 聚焦命令 | 变红证据（实测） | 恢复后复跑 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `internal/application/resale/pricing_advice.go` | 去掉底价钳制 `targetCents = maxAmountCents(targetCents, floorCents)` | `go test ./internal/application/resale -run 'TestAdviceForPurchase' -count=1` | **exit=1**：`TestAdviceForPurchaseUsesFrozenFloor`（`pricing_advice_test.go:59: 心理成交价 100000 不得低于底价 360000`）、`TestAdviceForPurchaseRecomputesFloor`（`:182` `三档不得低于底价, got floor=379112 target=0 list=379112`） | `ok`（exit=0） |
+| 2 | `internal/application/resale/vision_inspection.go` | `IsPrefillSuggestion: true` 改为采信入参 `prefill.IsPrefillSuggestion` | `go test ./internal/application/resale -run 'TestPrefillInspectionNormalizesAndForcesSuggestion\|TestNormalizeInspectionVisionPrefillUsesLocalConfidenceForDefaults' -count=1` | **exit=1**：两条用例均报 `必须强制标记为预填建议`（`vision_inspection_test.go:187`、`:304`） | `ok`（exit=0） |
+| 3 | `frontend/app/features/resale/assistHooks.ts` | `applyVisionPrefillToDraft` 返回对象注入 `result: 'pass'` | `npx vitest run app/features/resale/assistHooks.test.ts` | **exit=1**：2 用例失败（`expected 'pass' to be ''`、`expected 'pass' to be 'fail'`，Tests 2 failed / 42 passed） | **44 passed (44)**（exit=0） |
+| 4 | `frontend/app/features/resale/assistApi.ts` | `normalizeAssistConfidence` 未知/缺省分支由 `'low'` 改为 `'high'` | `npx vitest run app/features/resale/assistApi.test.ts` | **exit=1**：`视觉预填转换映射四个字段并收敛未知置信度` 失败（`AssertionError ... to deeply equal`，Tests 1 failed / 7 passed） | **8 passed (8)**（exit=0） |
+| 5 | `frontend/app/features/orders/shippingLabelOcr.ts` | `buildOCRDraftPatch` 去掉非空判断，空串也写入 `tracking_no` / `carrier` | `npx vitest run app/features/orders/shippingLabelOcr.test.ts` | **exit=1**：`仅回填非空的物流字段` 失败（`expected { tracking_no: 'SF1', carrier: ' ' } to deeply equal { tracking_no: 'SF1' }`，Tests 1 failed / 11 passed） | 合并复跑 **3 文件 64 passed (64)**（exit=0） |
+
+**补充事实与收口核对**：
+
+- **等价变异如实记录**：在选定变异 1 正式改动前，先尝试了挂牌价钳制 `advice.ListPriceCents = maxAmountCents(listCents, floorCents)` 改为 `listCents`，实测 `TestAdviceForPurchase` 保持 `ok`（exit=0）。原因是第 113 行 `targetCents` 已先被钳到 `floorCents` 且砍价缓冲为非负 bps 比例，`listCents` 在数学上恒 `>= floorCents`，属等价变异而非测试缺口；已精确恢复该行后改为对真正生效的 `targetCents` 底价钳制做变异（上表第 1 行），未为等价行新增冗余测试。
+- **5/5 有效变异全部被既有测试捕获**；所有改坏均用 `edit_file` 精确改回原字符串，恢复后分别聚焦复跑及合并复跑全部转绿（Go 目标用例 exit=0，前端 3 个测试文件 64 用例全过），`grep` 核对 5 处原代码逐字在位、无 `result: 'pass'` 等变异残留。
+
 #### 9.3.4 第十三批（v2.0-4）：工作台拆包收口、自动成交/退货对账与无偏流动性
 
 - **目标**：先把最省人工的自动成交/退货对账、清爽的工作台展示和修正 `liquidity.go` 幸存者偏差放出来，不与高风险的平台自动写操作绑在同一批里。
@@ -3043,7 +3287,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | --- | --- | --- | --- |
 | 第十批 卖货端核心 AI 客服与议价闭环 | 已完成 | 完成 v2.0 第十批：卖货端 AI 客服与议价闭环 | 见 §6.15（全门禁实测通过）；偏离登记见 §9.7；**三处未接线缺口的收口结果见 §6.16**；F 挂载仍挂起（§9.8.2） |
 | 第十一批 老商品接入、AI 底座分层记账与开卖就绪自检 | 已完成 | 完成 v2.0 第十一批：老商品接入、AI 分层路由记账与开卖就绪自检 | 实现结果见 §9.9.3；设计契约见 §9.3.2.1；7 项裁决已批准（见 §9.9）；门禁实测见 §9.3.2.1 K.1、变异测试见 K.2；偏离登记见 §9.7 偏离 14–21。前置提交 `8717e9e4`（H 节 accessor 拆分）与 `b559d4be`（OpenAPI 契约与生成类型）；方案 A 收口 `1732693e`（`make cover-browser` 转绿）。**仍存缺口见 §9.9.3 六，不得声称已收口** |
-| 第十二批 多模态选品验货、面单 OCR 与 AI 行情去噪校准 | 未开始 | — | 待设计定稿与实现 |
+| 第十二批 多模态选品验货、面单 OCR 与 AI 行情去噪校准 | 已完成 | 完成 v2.0 第十二批：多模态验货、面单 OCR 与行情去噪校准 | 门禁实测见 §9.3.3.1 K.1（`make check` 全量、`make cover`、`make cover-frontend`、`make frontend`、`make smoke`、`make test-server-race` 全绿；Go 语句覆盖 90.1%，前端 V8 语句覆盖 94.24%），变异测试 5/5 捕获见 K.2；偏离登记见 §9.7 偏离 30–46（设计定稿偏离见 22–29）。已知运行时例外：`00077` 三方言迁移静态 `migrationcheck` 对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 未验证（本机无 Docker 且 `TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 未设置）；`make cover` 未启用 `RUN_BROWSER_INTEGRATION=1` |
 | 第十三批 工作台拆包收口、自动成交/退货对账与无偏流动性 | 未开始 | — | 待设计定稿与实现 |
 | 第十四批 滞销 AI 调价/换题参谋与白名单受护栏托管降价 | 未开始 | — | 待设计定稿与实现（换题写回另须独立实测） |
 | 第十五批 每日 AI 经营简报、双平台运维收口与数据门槛飞轮 | 未开始 | — | 待设计定稿与实现（进阶飞轮须 ≥30 单数据门槛） |
@@ -3073,8 +3317,8 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 已有能力 | 代码位置 | v2.0 复用方式 |
 | --- | --- | --- |
 | 自动擦亮与自动评价 | `internal/automation/account_tasks.go`（`TaskAutoPolish`、`TaskAutoRate`） | 第十四批仅在转卖压货台账展示并联动状态，不另建刷屏擦亮器 |
-| 视觉模型调用底座 | `internal/engine/ai_image.go` | 第十二批选品多模态、验货预填与面单 OCR 直接复用受控调用与图片校验边界 |
-| AI 用量与预算计数器 | `internal/db/ai_usage.go`、`internal/db/ai_budget.go`、`internal/engine/ai_budget.go` | 第十一、十二批将所有转卖 AI 用例统一纳入同一套用量审计与预算熔断 |
+| 视觉模型调用底座（**不直接复用**） | `internal/engine/ai_image.go`（169 行，包私有） | §9.3.3.1 定稿偏离 22：该文件包私有、面向买家图片 URL 且用 `openai.ChatMessagePart`；第十二批**新建** `internal/adapter/resale_vision*` 受控视觉适配器，复用 `ai_vision_model` 配置键、`netguard` 超时/响应体上限与 `ai_api_key` 受控读取口径，**不复用 `engine/ai_image.go`**，也不改 `ai.go`/`ai_image.go` |
+| 转卖 AI 用户级用量记账 | `internal/db/resale_ai_usage.go`、`internal/adapter/resale_ai_ledger.go`（第十一批落地） | 第十二批的 `resale_vision`/`resale_ocr`/`resale_denoise` 三类任务**纳入用户级转卖账本**（常量/白名单/helper 扩展），不写账号级 `ai_usage_records`；`ResaleAIBudget` 仍无生产调用方，**不得声称已受预算熔断** |
 | 买家拍下自动改订单价 | `internal/automation/ai_pricing.go`、`internal/xianyu/mtop/adjust_price.go` | 第十批直接复用 `ClaimPendingQuote` 与 `adjustOrderPriceWithRetry` 补齐「先拍后砍」路径（加独立默认关闭开关） |
 | Linux / macOS 常驻服务模板 | `packaging/linux/ydisks-xianyu-helper.service`、`packaging/linux/install.sh`、`packaging/macos/com.ydisks.xianyu-helper.*.plist.template` | 第十五批运维文档与后续保活直接复用官方双平台模板，不手写临时守护脚本 |
 
@@ -3087,7 +3331,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 学科 | 模型与真实 arXiv 出处 | 根治的真实痛点 | 纯 Go 确定性落地方式 | 归属批次 |
 | --- | --- | --- | --- | --- |
 | 博弈论 / 计算机 | 校准递减让步议价 + 买家承诺加权 + 离线环境验证器（`arXiv:2604.16472`、`arXiv:2602.13707`、`arXiv:2605.13909`） | 不依赖历史订单；解决固定让价过早丢毛利、C2C 口嗨砍价反悔不付、LLM 议价缺确定性评测 | Go 策略规划器按标价/底价/轮次走递减让步曲线 + 已拍/承诺即付信号解锁最终底线档位；单测内置对手模拟器度量成交率/剩余毛利/0 违规 | 第十批 |
-| 统计学 | 无分布共形预测保守下分位数（COAD，`arXiv:2405.07038`） | 不依赖历史订单；单页行情去噪后仅 8–20 条偏态重尾样本，中位数易高估残值导致买贵 | 有限样本分位数构造无分布置信区间 $[\hat{v}^L,\hat{v}^U]$，选品严守下置信界 $\hat{v}^L$，过宽则确定性低置信拒答 | 第十二批 |
+| 统计学 | **单批有限样本经验分位近似**（引用 `arXiv:2405.07038`：需训练/校准切分与回归模型，本批**不采用**其原算法；`arXiv:2510.09347` 未核实，不作硬依据） | 不依赖历史订单；单页行情去噪后仅 8–20 条偏态重尾样本，中位数易高估残值导致买贵 | 仅用**单批去噪样本**的整数最近秩分位（口径对齐 `db/resale_market.go:301-304` 的 `(count-1)*p/100`，不外推不插值）给出 $[\hat{v}^L,\hat{v}^U]$，选品严守下界 $\hat{v}^L$，样本不足或区间过宽确定性拒答；**非时间序列共形、非在线共形、非 COAD 原算法**（§9.7 偏离 23） | 第十二批 |
 | 物理随机过程 / 生存分析 | 含右删失的 Kaplan-Meier 生存分析（`arXiv:2103.09763`、`arXiv:1710.07071`） | **已核实代码硬伤**：`liquidity.go:22` 仅统计已售订单，进货 5 件卖 1 件压 4 件就会严重误判周转 | 纳入右删失在售库存与下架放弃样本，用几十行纯 Go 计算无偏中位售出天数与 $t$ 日售出概率 $1-S(t)$ | 第十三批 |
 
 说明：第十四批采用的**分布鲁棒最优停时 + 分段常数阶梯降价**（`arXiv:2206.02477`、`arXiv:2012.05774`）仅需单品去噪行情与会话出价的均值/MAD，同样不依赖 30 单跨品类历史，但因绑定滞销调价与托管降价，故顺延至第十四批落地。
@@ -3140,7 +3384,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 - 偏离 3、4、7、8、9、10、13、14、17 是对正文的**精确化与执行顺序调整**，不改变能力面（偏离 17 改变了表名但不改变「统一记账与熔断」的能力）。
 - 偏离 18 是**显式不做**的登记，不缩小也不扩大能力面，作用是防止后续批次误以为它已被处理。
 - 偏离 12 的误伤率数据来自临时探针实测（已删除）；探针复现方式：把候选话术逐条传入 `matchChatTriageRules`，统计命中数。
-- 偏离 15、16、17、18、19、20、21 属**第十一批**（§9.3.2.1），其余属第十批（§9.3.1.1）。
+- 偏离 15、16、17、18、19、20、21 属**第十一批**（§9.3.2.1），偏离 22–29 属**第十二批**（§9.3.3.1），其余属第十批（§9.3.1.1）。
 - 本节只登记设计层面的偏离，不替代 §9.4 批次状态表；批次状态仍只能由「未开始」变为「已完成」。
 
 **第十一批实现期追加登记（2026-12-29，已验证）**：
@@ -3155,6 +3399,71 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 
 - 三条都是**实现期发现的事实与定稿字面不一致**，不是能力面扩大：偏离 19 是记账覆盖面**缩小**（安全方向），偏离 20 是「应用层可核对」这一承诺**不成立**（能力面缩小，必须在文档中如实声明），偏离 21 是频率声明**数字精确化**（不改变能力面）。
 - 偏离 19 已在 §9.3.2.1 C.6 的实现结果中预引用；偏离 21 与 §9.8.1 的更正同类型（都是「设计正文写 1 次、代码实际多轮」），两者不得互相替代。
+
+**第十二批设计定稿追加登记（2026-12-29，§9.3.3.1 定稿时；拆分与口径为设计层登记，实现期偏差另在 K.1 记录）**：
+
+| # | 偏离项 | §9.3.3 正文原意 | §9.3.3.1 定稿 | 偏离理由（已核实代码事实） | 补偿措施 |
+| --- | --- | --- | --- | --- | --- |
+| 22 | 视觉模型调用底座是否复用 `engine/ai_image.go` | 第 1 条写「复用 `internal/engine/ai_image.go` 的视觉模型调用与受控配置读取链路」 | B.3：**不复用**，新建 `application/resale/vision*.go` 与 `adapter/resale_vision*.go` | `internal/engine/ai_image.go`（169 行）为包私有、面向买家图片 URL（`downloadBuyerImageDataURL` 走 `openai.ChatMessagePart`，`Detail: low`），依赖买家级 `entry.store` 与 engine 配置；跨包复用必须改 engine 导出面或复制一份，会把转卖同步等待路径绑到引擎生命周期 | 新适配器沿用 `netguard.ConfiguredEndpointHTTPClient` 超时、响应体上限、`ai_api_key` 受控读取与用户级记账；不改 `ai.go`/`ai_image.go`，零新增包依赖 |
+| 23 | 共形区间的样本口径与算法名 | 第 3 条写「无分布共形预测保守下分位数（借鉴 COAD `arXiv:2405.07038`）」，并引 `arXiv:2510.09347` | D.2：**单批样本经验分位近似**，口径对齐 `db/resale_market.go:301-304`；单批 `ReplaceKeywordSamples` 整批替换，无时间序列 | `market.go:103-119` 无时间序列/在线更新语义；单批 8–20 条样本不足以支撑需训练/校准切分的共形回归模型（COAD 原算法），`arXiv:2510.09347` 未核实 | 定为「单批有限样本经验分位近似」并在 §9.6.1 与本节同步；样本不足或区间过宽确定性拒答并给中文原因；不声称时间序列/在线/COAD 原算法 |
+| 24 | 新模型配置读取器与记账任务类型 | 第 1–3 条未列配置读取器与任务类型 | B.3/C.2/D.1：视觉/OCR/去噪各自独立配置读取器（只读 `ai_vision_model`/`ai_api_url`/`ai_api_key`，独立审计资源名；`ai_vision_model` 空或失败明确报错不回退），新增任务类型 `resale_vision`/`resale_ocr`/`resale_denoise` | `resale_ai_config.go` 的读取器只覆盖解析轻/重型层且无视觉键；`resale_ai_usage.go:90` 白名单硬编码 2 个任务类型；`task_type` 列宽 `VARCHAR(16)` 足够容纳三类（12/9/14 字符） | 只改 `resale_ai_usage.go` 常量/白名单/注释与 `resale_ai_ledger.go` helper 与测试，不改列宽、不新增迁移；沿用既有 9 个受控 `error_kind` |
+| 25 | 行情去噪不落库 | 第 3 条未声明去噪结果是否持久化 | D.1：去噪端点**只读已落库样本、不落库**（零迁移），失败或未配置时确定性规则降级 | 去噪是针对单次查询结果的建议，落库会让「去噪后的统计」与 `StatsByKeyword`/`StatsByCategory` 形成两套口径；不改 `SearchMarket`/`ReplaceKeywordSamples`/`StatsByKeyword` | 响应同时给原统计与去噪后统计，不写库；降级带标注；不改既有 `/market/stats` 语义 |
+| 26 | 红旗信号持久化与迁移 `00077` | 第 1 条只写输出 `risk_flags`，未声明存储 | B.4：新增 `risk_flags_json` 列（迁移 `00077` 三方言）+ `Candidate`/DTO 字段 | `resale_candidates`（`00067`，`:49` 列清单 9 列）无红旗字段；红旗由原文确定性计算且不可变，只在 `Create` 写入、不改 `Update` SET | 三方言同步 `00077`（sqlite/postgres `TEXT NOT NULL DEFAULT '[]'`，mysql `LONGTEXT NOT NULL`）；旧数据空串在适配器层归一为空切片；跑 `migrationcheck` |
+| 27 | `AddInspection` 图片归属校验与 nil 语义 | 正文未提及验货图片归属校验 | C.3（**既有缺陷修复**）：`InspectionService` 新增图片归属端口，`NewInspectionService` 加参数并同步全部调用点 | `inspections.go:193` 注释声称「那由图片库的归属校验负责」，但本包无图片库端口，`normalizeImageIDs` 只校验形状不查存在/归属；`image_ids` 可指向任意用户或不存在的图片 | nil 端口语义写死（含图片写入必须拒绝，不得静默放行；空 ImageIDs 合法）；保留 `inspections_test.go:1013/:1017` 的 nil 拒绝语义；同步生产 2 处与测试 13 处调用点（含 `buildKnowledgeResyncService` 签名与 `application_services.go:541`） |
+| 28 | 面单 OCR 只回填草稿 | 第 2 条写「一键回填物流表单以满足 `physical_shipment_gate` 门禁（须由使用者核对单号点击提交）」 | C.2：OCR 端点**不读写订单、不改门禁、不自动确认发货**；只输出 `tracking_no`/`carrier` 建议，使用者保存时走既有 `updateOrder` | `physical_shipment_gate.go` 是「实物订单不得无单号自动确认发货」的唯一保障，门禁行为与 `ExistsByListedItem` 口径不得动；OCR 结果可能误识别，直接写入订单等于跳过确认 | 返回带 `is_suggestion: true` 与置信/核对提示；前端只回填表单草稿；`ai_vision_model` 空明确拒绝不回退；审计资源 `resale_ocr` |
+| 29 | 新增端点、DTO 与状态码 | 正文未列具体端点与 DTO | C.1/C.2/D.1/D.3：`POST /api/v1/resale/purchases/{purchase_id}/inspections/prefill-vision`、`POST /api/v1/resale/shipping-labels/ocr`、`POST /api/v1/resale/market/samples/denoise`、`POST /api/v1/resale/purchases/{purchase_id}/pricing-advice`；候选创建请求加可选 `image_ids`、响应加 `risk_flags`/`duplicate_of` | OpenAPI 是 `/api/v1/**` 唯一契约源，新增用例必须有契约与真实 handler 契约测试；`writeResaleError` 无 `ErrImageNotFound` 映射，图片专属错误须显式映射 | 新 operation 更新 `api/openapi.yaml` → `npm --prefix frontend run api:generate`（禁手改 `schema.ts`）→ 类型别名；每个 operation 声明全部状态码含 400/401 并登记 `openapi_response_contract_test.go` 的 `scenarios`；图片不存在 404、上游失败 502 |
+
+**说明（偏离 22–29）**：
+
+- 偏离 22、23、25 是**能力面或算法口径的收敛与精确化**（明确不复用、不声称原算法、不落库），不得在实现或后续批次「顺手补回」或在文案中夸大。
+- 偏离 26、27 是**补齐既有缺口**（红旗持久化 + 验货图片归属校验），偏离 27 属既有缺陷修复。
+- 偏离 28、29 是**安全边界与契约精确化**：OCR 绝不改门禁/不自动写入订单；端点与状态码在改代码前先入契约。
+- 以上 8 条为设计定稿层登记；实现期若出现与定稿字面不一致的事实，按第十一批先例在 §9.3.3.1 K.1 与本表继续追加（编号从 30 起），**不得静默改写本表**。
+
+**第十二批 T2 实现期校正登记（2026-12-30，§9.3.3.1 K.1 同源；本表与 K.1 必须逐条对应，不得只改一处）**：
+
+| # | 偏离项 | §9.3.3.1 定稿原意 | 实现实际 | 偏离理由（已核实代码事实） | 补偿措施 |
+| --- | --- | --- | --- | --- | --- |
+| 30 | `ComputeConformalPriceBand` 是否原地排序入参 | D.2 写「分位口径**对齐** `db/resale_market.go:301-304`」，而存储层是 `slices.Sort(prices)` **原地**升序 | **不修改入参切片**：先过滤非正价格到内部切片再排序 | 本函数必须先剔除非正价格（`valid`）；若原地排序，入参顺序被破坏后不可复用，而存储层无过滤需求因此不需要这个保护。两者「分位口径」相同但「入参副作用」不同 | `TestComputeConformalPriceBandKeepsInputOrder` 锁定；注释不得写「原地排序」；不改 `buildResaleMarketStats` |
+| 31 | 奇数样本 median 的溢出防护 | D.2 写「公式、分位水平与取整规则写死」，未提溢出 | 奇数与偶数两条路径**统一**先校验上下界是否超出 `maxScreeningAmountCents`，超出即确定性拒答 | 初版只在偶数路径防 `middleLow+middleHigh` 求和溢出，奇数路径取单个 `valid[count/2]` 无上限检查 → 真实溢出漏洞 | 测试含 `奇数样本上界超上限拒答` / `奇数样本下界超上限拒答`；两条路径共用同一校验块，不允许分叉 |
+| 32 | `medianCents <= 0` 拒答分支 | D.2 写「最小有效样本数门限 + 确定性低置信拒答」 | **已删除**该分支 | `valid` 已全部为正且有 31 的上限防护，该分支不可达；死代码会被覆盖率报告暴露为「测试未覆盖」进而诱发假修复 | 覆盖报告确认零残留；不得为「补覆盖率」重新加回 |
+| 33 | 共形分位水平与门限的具体取值 | D.2 只写「分位水平…写死」，未给数字 | 下界 **10 分位**、上界 **90 分位**（`conformalLowerQuantilePercent` / `conformalUpperQuantilePercent`）；相对宽度门限 **8000 bps**；最小有效样本 **8** | 定稿有意把取值留给实现期写死；这三个数字是业务判断而非代码事实，必须落文档才能被评审核对 | 三值均为包级常量并单测逐档断言；改任一值必须同步本行与 §9.6.1 |
+| 34 | 冻结底价是否按当前成本参数重算 | D.3 写「底价取 `Purchase.FloorPriceCents` **或** `FloorPriceCents(CostBreakdown{...})`」 | `resolveAdviceFloorCents` 在 `FloorPriceCents > 0` 时**直接采信，不重算** | 若按当前费率重算，改成本参数会静默改写历史采购单的保本线；定稿的「或」字把两条路径并列，实现必须明确优先级 | `TestAdviceForPurchaseUsesFrozenFloor` / `已冻结底价不受无效费率影响` 锁定；仅在底价为 0 时才按当前参数计算 |
+| 35 | 定价建议的行情关键词来源 | D.3 未规定行情关键词从哪来 | **取采购单标题前段**（截断到 `maxMarketKeywordRunes`），不新增关键词字段 | 零迁移、零平台请求；代价是**前提条件**：使用者必须曾用该标题搜过行情 | 未搜过时按「无可用行情」降级并写进 `Notes`（不是 `Reason` —— `PricingAdvice` 无 `Reason` 字段）；不得为此新增平台请求 |
+| 36 | `MarketDenoiseService` 的 parser 是否必填 | D.1 写「模型不可用时确定性规则降级、不阻断」 | `parser` **允许为 nil**（恒走规则降级），与 `NewShippingLabelOCRService` / `NewInspectionVisionService` 的「全部端口必填」不同 | 去噪的降级是定稿明确要求的不阻断路径，因此 nil 是合法生产状态；OCR/视觉无降级路径，未配置必须拒绝 | 构造期不拒 nil；`DenoiseMarketSamples` 结果带 `Degraded` + `DegradedReason`；不得把该形态套到 OCR/视觉 |
+| 37 | 规则降级的噪声判定方式 | D.1 只写「确定性规则降级」 | 噪声关键词表是**闭集**（`denoiseRules`，5 类共 37 个关键词），优先级 壳膜 > 配件 > 坏机 > 锁机 > 求购贴；「不匹配配置」用**字符重叠率不足一半**判定 | 「不匹配」没有语义模型可用，字符重叠率是确定性近似，刻意**偏保守**（宁可漏剔不误剔） | 优先级与闭集均单测锁定；扩关键词必须同步测试；不得声称是语义匹配 |
+
+**说明（偏离 30–37）**：
+
+- 这 8 条全部是**实现期校正**，与 §9.3.3.1 K.1 的「T2 实现期校正」列表**逐条同源**（K.1 编号 1–8 ↔ 本表 30–37）；改任一处必须同步另一处。
+- 偏离 30、32、34 是**能力面收窄或修正**（不入参副作用、删死代码、冻结底价不可重算），偏离 31 是**缺陷补齐**（真实溢出漏洞），偏离 33、35、36、37 是**定稿留白的具体化**。
+- 偏离 35 的降级原因写在 `Notes` 而非 `Reason`：`PricingAdvice` 结构**没有 `Reason` 字段**，实现期不得为它新增字段来「对齐」本表。
+
+**第十二批 T3 实现期校正登记（2026-12-30，J 节 §7 多模型审议结论；D2 双模型盲审 + 主代理判别性读码仲裁）**：
+
+> 审议方式：J 节 §7 列出的三个候选权衡中，**去噪「原统计与去噪后统计」是否新建第二套 `MarketStats` 口径**由判别性读码直接定案（**不构成偏离、不占编号**）：`MarketDenoiseResult`（`internal/application/resale/market_denoise.go:69-87`）已是 `Keyword`/`Results[]`/`KeptCount`/`DroppedCount`/`Degraded`/`DegradedReason`/`Band`/`Notes` 形态，包内**不存在第二套 `MarketStats`**，`StatsByKeyword` 不动即满足 D.1 的「输出原统计与去噪后统计」。
+>
+> 其余三项 + 本轮新增的两项接线权衡进入 D2 盲审（`reviewer` 与 `critic` 两个不同家族模型，各自独立读码），主代理按 P1/P2 证据（读码行号、grep 计数）仲裁，**不按多数票**。下表 8 条中的 41、44 是**主代理原工作假设被审议推翻后的修正**，必须以本表为准。
+
+| # | 偏离项 | §9.3.3.1 定稿原意 | 实现实际 | 偏离理由（已核实代码事实） | 补偿措施 |
+| --- | --- | --- | --- | --- | --- |
+| 38 | `NewInspectionService` 图片归属端口的 nil 语义 | C.3 并列两条路径：「构造期返回构造错误」**或**「保留仅含图片才需要端口的容忍形态，含图片写入必须明确拒绝」 | **构造期拒绝**：`NewInspectionService(repo, purchases, ownership)` 三参任一为 nil 即返回构造错误；不保留容忍形态 | 生产组合根 `internal/composition/application_services.go:441` 强制校验 `dependencies.ItemDependencies != nil`，而 `NewLibraryImageRepository()` 只在接收者为 nil 时返回 nil（`internal/adapter/item_dependencies.go:35-40`）→ **生产环境归属端口必然可用，构造期拒绝不会阻断启动**。容忍形态会让「既有缺陷修复」在端口缺失时退化为可选，与本批「修复 `image_ids` 归属校验缺口」的定稿前置 ④ 相悖；包内既有构造器（`inspections.go:87`、`library/images.go:113`、`adapter/resale_vision_image_source.go:56`）对必需端口一律 nil 拒绝，口径一致 | `AddInspection` 在 `normalizeInspection` 成功且 `len(ImageIDs) > 0` 时才调用端口（空图片不产生多余查询）；错误原样上抛以保留 `ErrImageNotFound` / `ValidationError` 哨兵；`inspections_test.go:1013/:1017` 的两条 nil 拒绝断言保留并**新增第三条**（ownership 为 nil 拒绝）；`buildResaleService` 的 6 个成功装配测试（`application_services_resale_test.go:62/:98/:230/:541/:646/:755`）的 `Dependencies` 目前都不带 `ItemDependencies`，必须补齐；`:178` 传 `Dependencies{}` 期望失败，不受影响 |
+| 39 | 图片归属端口的实现位置 | C.3 只写「增加图片归属窄端口（如 `ImageOwnership.OwnsImages(ctx, userID int64, ids []int64) error`）」，未规定实现位置；路线图 A 节只列 `application/library` 的 `ImageContent`（读全量字节） | 落 `internal/adapter/resale_inspection_image_ownership.go`：窄接口**只声明 `GetMany(ctx, userID, ids) ([]libraryapp.Image, error)`**，实现走 `dependencies.ItemDependencies.NewLibraryImageRepository()`；**不改 `internal/application/library`、不改 `buildLibraryService` / `buildCatalogAndLibrary` 签名** | `internal/application/library` **不在 T3 独占写入范围**（J 节表格），改它扩大评审面。`internal/db/library_images.go:85-99` 的 `GetMany` 逐 id 调 `Get`，而 `Get`（`:69-70`）是 `WHERE id=? AND user_id=?` → **天然按用户过滤**，缺失主键 `continue`；只声明 `GetMany` 的窄接口在结构上**不可能读字节**（不触碰 `blobs`）。组合根可直取该工厂（`item_dependencies.go:35`），无需把局部变量 `imageRepository`（`application_services_library.go:28`）传出 `buildLibraryService` | **`GetMany` 输入重复 id 会返回重复行**（逐 id 循环，`library_images.go:88-97`）→ adapter 必须按**主键集合差集**判定缺失，不能只比 `len(owned) != len(unique)`；生产路径已由 `normalizeImageIDs`（`inspections.go:194-213`）去重，adapter 仍须防御性去重并单测锁死。沿用既有归属判定约定（`library/templates.go:254-261`、`library/publish.go:159-165`）。**N+1 查询**（单次 `AddInspection` 最多 20 次 SQL 往返）登记为已知性能特征，非 MTOP、不触风控，本批不优化 |
+| 40 | 4 个新服务的组合根挂载形态 | A 节 `:3022`：「若不进 `ServiceSet` 则不改签名；若必须新增服务成员，须同步全部调用方并更新注释『十二个』口径」 | **不进 `ServiceSet`**：新增子接口（见下）+ `ApplicationPorts` / `ApplicationPortsInput` **末尾可选字段**（照 `readiness` 先例，`application_ports.go:532`/`:588`），**不进 `validate()` 的 required 列表**；`Services` 侧用 composition 自有聚合结构装 4 个服务 | `ApplicationPortsInput.Resale`（`application_ports.go:580`）与 `ApplicationPorts.resale`（`:521`）是接口 `ResalePort`，而生产交付的是具体类型 `*resaleapp.ServiceSet`（`composition/application_services.go:140`、`:370`）→ **给 `ResalePort` 加任何 `ServiceSet` 满足不了的方法都会编译失败**。4 个新服务的 nil 语义各不相同（`vision_inspection.go:89` 与 `vision_ocr.go:59` 全必填、`market_denoise.go:104` 的 parser 可 nil、`pricing_advice.go:59` 的 samples 可 nil），单一聚合 nil 判断表达不了「哪一项不可用」。`NewServiceSet` 只有 3 个直接调用点（`service.go:28` 定义、`floor_lookup_test.go:155/:215`、`application_services_resale.go:165`），扩到 16 参数的迁移成本低于预期，**否决 B 的依据是依赖语义而非成本** | 聚合结构必须用**具名字段 + 逐能力显式委托方法**，**不得**靠匿名嵌入指针的方法提升：否则 `resaleAssistanceApplication() != nil` 恒成立，而内部服务为 nil 时 `vision_inspection.go:101-102` / `vision_ocr.go:70-71` 返回裸 `errors.New(...)`，server 层无法识别「该能力不可用」并映射状态码。`TransportPorts()` 必须照 `knowledgeResyncPort` / `readinessPort`（`application_services.go:410-420`）**显式判 nil 再装接口**防 typed-nil；`composition/runtime/server_dependencies.go:221` 附近接线。子接口命名不叫 `ResaleVisionPort`：去噪与定价不涉视觉，用 `ResaleAssistancePort` 表达「AI 辅助能力」更准确 |
+| 41 | 视觉 / 面单 OCR 的降级边界（**主代理原工作假设被审议推翻**） | B.3 / C.1 / C.2：「`ai_vision_model` 为空或读取失败必须明确报错，绝不回退 `ai_model`/`ai_light_model`」；T1 工厂注释「组合根拿到错误后必须传 nil 给应用层而不是阻断启动」 | **该拒绝发生在请求期，不在构造期**：`NewResaleAIVisionParser` 只在 `config == nil` 时返回错误（`adapter/resale_vision_parser.go:107-110`），`ai_vision_model` 为空的拒绝在 `AIConfig` 内（`adapter/resale_vision_config.go:129`）。因此生产环境（`ResaleDependencies != nil` → `NewResaleAIVisionConfigReader()` 非 nil，`resale_dependencies.go:176-181`）视觉与 OCR parser **必然构造成功**，**不存在「视觉 / OCR 服务整体降级为不可用」的启动期形态** | 主代理原假设「parser 工厂会因未配置视觉模型而构造失败 → 2 个服务整体降级」与代码不符。构造期只校验结构性依赖（配置读取端口、记账端口），模型名与端点地址一律在请求期按 `userID` 受控读取并审计 | **不得**在启动期探测配置后永久禁用服务：那会让管理员补配置后仍需重启，且把本应返回 400（参数非法）/ 404（图片不存在）的请求在业务校验之前就被「能力不可用」截断。视觉 / OCR 只有一种未装配形态：`ResaleDependencies` 本身为 nil（组合根未接入转卖），此时扩展端口整体为真正的 nil 接口。`ai_vision_model` 未配置时请求期明确拒绝（不回退文本模型），与 C.1 / C.2 的「明确拒绝不回退」逐字一致 |
+| 42 | `AddCandidateWithImages` 的端口归属 | B.1：「保留 `AddCandidate(ctx, userID, rawText)` 旧签名为纯文本路径；新增 `AddCandidateWithImages(ctx, userID, rawText, imageIDs)`（或等价）承载多模态」 | 挂在**既有 `CandidateService`** 上并加进**既有 `ResaleCandidatePort`**（`application_ports_resale.go:21-29`），**不进**偏离 40 的新子接口 | `CandidateService`（`candidates.go:120`）加方法后，`*resaleapp.ServiceSet` 通过嵌入自动满足扩展后的 `ResalePort`，**零 `NewServiceSet` 改动**；候选录入是生产必需能力（`POST /api/v1/resale/candidates` 是既有端点），不该走可选端口。其余 4 个方法挂到既有服务会让职责膨胀：`PrefillInspection` 挂 `InspectionService` 会让门禁服务承担视觉解析依赖（且 `InspectionService` 已有 `application_services_resale.go:128` 与 `:327` 两个生产构造点）；`RecognizeShippingLabel` 无自然归属；`DenoiseMarketSamples` 挂 `MarketService` 会让行情服务额外持有模型端口；`AdviceForPurchase` 挂 `Service` 会让台账感知行情样本 | `AddCandidate(ctx, userID, rawText)` 签名与行为逐字不变；旧请求（不带 `image_ids` 或空数组）仍返回 201 且行为逐字不变。**项目治理要求**（A 节 `:3111`「nil 嵌入 `ResalePort` 的测试替身须同步实现新方法」）：3 个内嵌替身（`resale_adopt_handlers_test.go:26`、`:89`、`resale_reprice_handlers_test.go:900`）靠嵌入在 Go 层面自动满足编译，但本批必须**显式补实现**，不得以「编译通过」为由跳过 |
+| 43 | `duplicate_of` 的填充范围与 5 项写死取值 | B.5：「响应带 `duplicate_of`（候选 ID 列表，空为 `[]`）；不阻断录入、不返回 409、不跨用户」；「同用户内按 `source_item_id` / `source_url` 精确匹配，叠加规范化原文的 bigram Jaccard 相似度 ≥ 写死阈值」；「样本上限写死」 | **仅创建响应填充 `duplicate_of`**；列表与单条响应恒为 `[]`。5 项取值写死：`maxDuplicateCompareSamples = 200`、`maxDuplicateCompareRunes = 2000`、`minDuplicateSimilarityRunes = 20`、`duplicateSimilarityBps = 6000`、精确匹配**同时**比 `ParseShareToken` 线索与 `Parsed.SourceItemID` / `Parsed.SourceURL` | `findDuplicateOf`（`candidate_duplicates.go:240-262`）需 `repo.List` 读用户名下全池（截断到 200 条），若在列表 / 单条响应里逐条调用会变成 O(n²) 全池扫描；「仅创建时提示」符合 B.5 的「不阻断录入、仅强提醒」意图。**定稿 B.5 只写「按 `source_item_id` / `source_url` 精确匹配」，而实现同时比口令线索与 AI 解析结果**（`candidate_duplicates.go:217-228`）——这是偏离：两者分开比对而不是合并成单值，因为 AI 解析可能漏掉原文口令里的商品标识，合并会让「原文口令与他人解析结果一致」这种真实重复被漏报 | `findDuplicateOf` **恒返回非 nil 空切片**（无重复序列化为 `[]` 而不是 `null`）；样本上限截断是**刻意接受的漏报**（更早的候选即使重复也不提示），代价是提醒可能不完整而不是每次录入变慢；取值口径与红旗一致为「宁可漏报不误报」，极短原文（规范化后 < 20 字符）不参与相似度判定。5 项取值均单测逐档断言，改任一值必须同步本行 |
+| 44 | A 节 `:3016` 调用点计数与行号的**事实校正** | A 节：「`NewInspectionService` 调用点：生产 2 处……测试 **13 处**（`drafts_delist_test.go:88`、`drafts_error_paths_test.go:326/:353`、`floor_lookup_test.go:120`、`inspections_test.go:299/:327/:379/:452/:529/:1013/:1017`、`knowledge_sync_test.go:101`）」 | 全仓 grep 实测 **15 处 = 1 定义 + 2 生产 + 12 测试**（A 节写「13 处」多算 1 处）；`inspections_test.go` 的行号整体偏移 3~5 行，实际为 `:302/:332/:384/:457/:529/:1013/:1017` | A 节是「定稿依据」表，但该行的计数与行号与代码不符；实现期按文档行号 grep 会漏改调用点导致编译失败。A 节其余行号已逐条核对无误，仅此行需要校正 | **不静默改写 A 节**（它是定稿依据）：A 节 `:3016` 的数字与行号保持原样作为定稿记录，实现与评审一律以本条 grep 结果为准。同类陷阱另有两处：路线图 `:3028` 的 `vite.config.ts:130-160` 实际 manualChunks 在 `:64-178`（resale 段 `:133-152`）；路线图 `:3483` 旧注写预算 19/21 条，实际 **29 条**。**改动前一律重新 grep 确认，不信文档行号** |
+| 45 | `ErrImageNotFound` 的 HTTP 映射 | 偏离 29 已登记「`writeResaleError` 无 `ErrImageNotFound` 映射，图片专属错误须显式映射」 | 本条**不新增偏离**，只补充落地范围：`ErrImageNotFound`（`application/resale/vision.go:26`）已由适配器映射出来（`adapter/resale_vision_image_source.go:71-74`），但 8 个 resale 错误映射函数都无对应分支，缺失会落 default 500/502 | 8 个映射函数：`writeResaleError`（`resale_handlers.go:24-55`，default 500）、`writeResaleCandidateError`（`resale_candidate_handlers.go:19-30`，500）、`writeResaleMarketSearchError`（`resale_market_handlers.go:18-26`，502）、`writeResaleMarketReadError`（`:32-43`，500）、`writeResaleAdoptionError`（`resale_adopt_handlers.go:57-76`，500）、`writeResaleListedRepriceError`（`:88-122`，502）、`writeResaleDraftDelistError`（`resale_draft_handlers.go:22-37`，502）、`writeResaleRepriceError`（`resale_reprice_handlers.go:45-79`，502） | 4 个新端点各自显式加 404 分支：ValidationError→400 / 图片不存在→404 / 采购单不存在→404 / 其余上游失败→502。**不得**依赖 default 分支；`ErrImageNotFound` 的错误信息不含图片字节、base64 或凭证 |
+| 46 | 4 个新端点**端口 nil** 的状态码 | D.1 / D.3 只列了去噪与定价的 200 / 400 / 401 / 404（定价）或 200 / 400 / 401（去噪），**均未列端口 nil 的落点**；C.1 / C.2 明写视觉与 OCR 的上游失败归 502 | 端口 nil 时**两个视觉端点落 502**，**去噪与定价落 500**：<br>`prefill-vision` → 502；`shipping-labels/ocr` → 502；`market/samples/denoise` → 500；`pricing-advice` → 500。<br>另：`denoise` 与 `pricing-advice` 的 **502** 分支（读库失败）仍保留，YAML 同时声明 500 与 502 | **状态码必须反映端口缺失的真实原因，而不是机械沿用 readiness 的 502**：<br>• `NewInspectionVisionService`（`vision_inspection.go:89-93`）三参全必填、`NewShippingLabelOCRService`（`vision_ocr.go:59-63`）二参全必填 → 端口 nil 意味着视觉链路整体未接入，**必然依赖管理员配置的上游视觉模型**，与「上游没给出可用结果」同属一种前端状态，故归 502。<br>• `NewMarketDenoiseService`（`market_denoise.go:104-109`）**只拒 `samples == nil`，parser 允许 nil**；`NewPricingAdviceService`（`pricing_advice.go:59-65`）**只拒 `ledger == nil`** → 端口 nil 的真实原因是**本地样本仓储 / 本地台账未装配**，零上游依赖，报成「上游网关错误」会误导排查方向，故归 500。<br>把 readiness「必然依赖上游模型」的 502 理由机械迁移到去噪 / 定价会与实际依赖语义矛盾 | 4 个端口 nil 状态码由 `TestResaleAssistancePortsMissing` 逐个断言锁定（502 / 502 / 500 / 500），**不得合并成同一状态码**；端口判空**必须先于**任何采购单与图片读取（`resale_assistance_handlers.go` 四个 handler 的处理顺序），因此能力未接入时**不泄露任何归属事实**；`testServerDependencies`（`server_test.go:383-403`）刻意不传 `ResaleAssistance`，使自动覆盖测试里 4 个端点的状态码完全可预测 |
+
+**说明（偏离 38–46）**：
+
+- 这 9 条与 §9.3.3.1 K.1 的「T3 实现期校正」列表**逐条同源**（K.1 编号 1–8 ↔ 本表 38–45；偏离 46 对应 K.1 的「端口 nil 状态码定案」补充项）；改任一处必须同步另一处。
+- 偏离 38、39、40、42 是**定稿留白的具体化**（nil 语义、实现位置、挂载形态、端口归属）；偏离 41 是**主代理工作假设被 D2 审议推翻后的修正**（降级边界在请求期而非构造期），偏离 43 是**口径收窄**（`duplicate_of` 仅创建响应填充，代价是列表页不提示重复）；偏离 44 是**文档事实校正**，偏离 45 是**已登记偏离的落地范围补充**；偏离 46 是**定稿未列状态码的补齐**（端口 nil 落点）。
+- 偏离 39 与偏离 41 的补偿措施**不得互相抵消**：39 要求 adapter 按主键集合差集判定（不能只比长度），41 要求不得在启动期探测配置后永久禁用能力。
+- 去噪「原统计与去噪后统计」不新建第二套 `MarketStats` 口径由判别性读码直接定案，**不构成偏离、不占编号**（见本节开头的审议方式说明）。
+- **本批新增决策（不占编号）**：4 个新 DTO 的**金额字段一律用分单位的 `integer, format: int64`，而不是 `FormatCents` 的元字符串**。理由：定价建议的「任何一档不低于冻结底价」与共形区间的「非 ok 状态三个金额恒为 0」都是前端必须能逐字核对的不变式，经元字符串换算会失去可核对性；`api/openapi.yaml` 相应不得写 `type: string`。
 
 ### 9.8 第十批实现期实测校正与待裁决项（2026-12-27）
 

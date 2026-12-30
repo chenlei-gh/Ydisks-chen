@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { LibraryImageIDPickerComponent } from '../../../../shared/ui/imageSource';
 import {
   addResaleCandidate,
   createPurchaseFromCandidate,
@@ -11,6 +12,7 @@ import {
   updateResaleCandidateDecision,
   updateResaleCandidateResaleFloor,
 } from '../api';
+import { addResaleCandidateWithImages } from '../assistApi';
 import type { ResaleCandidate, ResalePurchase, ResaleScreeningEntry, ResaleScreeningResult } from '../types';
 import ResaleCandidates from './ResaleCandidates';
 
@@ -25,10 +27,19 @@ vi.mock('../api', /* resaleCandidatesApiMockFactory 提供选品池页面所需�
   updateResaleCandidateResaleFloor: vi.fn(),
 }));
 
+vi.mock('../assistApi', /* assistApiMockFactory 提供第十二批候选带图录入接口替身。 */ () => ({
+  addResaleCandidateWithImages: vi.fn(),
+  adviseResalePricing: vi.fn(),
+  denoiseResaleMarketSamples: vi.fn(),
+  prefillResaleInspectionVision: vi.fn(),
+}));
+
 // listMock 是候选列表请求的可控替身。
 const listMock = vi.mocked(listResaleCandidates);
-// addMock 是候选录入请求的可控替身。
+// addMock 是旧版纯文本录入接口替身；录入面板切到带图接口后必须保持零调用。
 const addMock = vi.mocked(addResaleCandidate);
+// addWithImagesMock 是新版带图候选录入请求的可控替身。
+const addWithImagesMock = vi.mocked(addResaleCandidateWithImages);
 // decisionMock 是结论保存请求的可控替身。
 const decisionMock = vi.mocked(updateResaleCandidateDecision);
 // removeMock 是候选删除请求的可控替身。
@@ -50,7 +61,7 @@ const parsedCandidate: ResaleCandidate = {
     freeShipping: true, askPrice: '1200.00', askShipping: '0.00', sourceItemId: 'src-9', sourceUrl: 'https://example.invalid/item/9',
     confidence: { brand: 'high', askPriceYuan: 'medium' }, notes: ['需人工核对成色'],
   },
-  decision: '', resaleFloorCents: 88000, resaleFloorSource: '转转询价', createdAt: 1, updatedAt: 2,
+  decision: '', resaleFloorCents: 88000, resaleFloorSource: '转转询价', riskFlags: [], duplicateOf: [], createdAt: 1, updatedAt: 2,
 };
 
 // degradedCandidate 是解析降级的候选：要价无法识别、置信为空、notes 标注降级原因；回收底价未录入。
@@ -61,7 +72,7 @@ const degradedCandidate: ResaleCandidate = {
     freeShipping: false, askPrice: '0.00', askShipping: '0.00', sourceItemId: '', sourceUrl: '',
     confidence: {}, notes: ['AI 解析失败：模型不可用', '未配置 AI，需人工填写字段'],
   },
-  decision: '', resaleFloorCents: 0, resaleFloorSource: '', createdAt: 1, updatedAt: 2,
+  decision: '', resaleFloorCents: 0, resaleFloorSource: '', riskFlags: [], duplicateOf: [], createdAt: 1, updatedAt: 2,
 };
 
 // screening 是校准成功且结论为建议买的四层留痕。
@@ -97,6 +108,24 @@ const createdPurchase: ResalePurchase = {
   listedCookieId: '', listedItemId: '', boughtAt: 0, listedAt: 0, createdAt: 5, updatedAt: 6,
 };
 
+// flaggedCandidate 是命中高运费红旗的候选，用于验证卡片内嵌风险提醒渲染。
+const flaggedCandidate: ResaleCandidate = {
+  ...parsedCandidate,
+  id: 21,
+  rawText: 'iPad Pro 11 裸机出 运费800到付',
+  riskFlags: [{ ruleId: 'high_shipping', name: '高运费陷阱', excerpt: '运费800' }],
+};
+
+// LibraryImageIDPickerStub 是注入选品池的多选图片库选择器替身，回传两张固定主键的实拍图。
+const LibraryImageIDPickerStub: LibraryImageIDPickerComponent = ({ open, onClose, onSelect }) => (
+  open ? (
+    <div>
+      <button type="button" onClick={/* callback 向页面回传两张候选实拍图主键。 */ () => onSelect([101, 102])}>回传候选实拍图</button>
+      <button type="button" onClick={onClose}>关闭选图器</button>
+    </div>
+  ) : null
+);
+
 // alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。
 let alertSpy: ReturnType<typeof vi.spyOn>;
 // confirmSpy 在页面仍调用原生确认框时直接抛错，让回归立刻失败；删除确认已改为 role="alertdialog"。
@@ -106,6 +135,7 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
   beforeEach(/* 当前回调重置接口替身与浏览器提示拦截。 */ () => {
     listMock.mockResolvedValue([parsedCandidate, degradedCandidate]);
     addMock.mockResolvedValue(parsedCandidate);
+    addWithImagesMock.mockResolvedValue({ candidate: parsedCandidate, duplicateOf: [] });
     decisionMock.mockResolvedValue();
     removeMock.mockResolvedValue();
     screenMock.mockResolvedValue(screening);
@@ -152,11 +182,13 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
     expect(screen.getByRole('status').textContent).toContain('请粘贴卖家的标题、描述或聊天记录');
     expect(addMock).not.toHaveBeenCalled();
+    expect(addWithImagesMock).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('卖家原文'), { target: { value: 'a'.repeat(20001) } });
     fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
-    expect(screen.getByRole('status').textContent).toContain('原文超过 20000 字符上限，请删减后再提交');
+    expect(screen.getByRole('status').textContent).toContain('候选原文超过 20000 字符上限');
     expect(addMock).not.toHaveBeenCalled();
+    expect(addWithImagesMock).not.toHaveBeenCalled();
   });
 
   test('录入成功后提交去除首尾空白的原文并清空输入', /* 当前回调验证原文按服务端口径归一且不重复提交。 */ async () => {
@@ -166,14 +198,15 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     fireEvent.change(screen.getByLabelText('卖家原文'), { target: { value: '  iPad Pro 11 几乎全新  ' } });
     fireEvent.click(screen.getByRole('button', { name: '录入并解析' }));
 
-    await waitFor(/* addAssertion 等待录入请求完成。 */ () => expect(addMock).toHaveBeenCalledTimes(1));
-    expect(addMock).toHaveBeenCalledWith('iPad Pro 11 几乎全新', expect.anything());
+    await waitFor(/* addAssertion 等待录入请求完成。 */ () => expect(addWithImagesMock).toHaveBeenCalledTimes(1));
+    expect(addWithImagesMock).toHaveBeenCalledWith('iPad Pro 11 几乎全新', [], expect.anything());
+    expect(addMock).not.toHaveBeenCalled();
     await waitFor(/* clearAssertion 等待输入框清空。 */ () => expect((screen.getByLabelText('卖家原文') as HTMLTextAreaElement).value).toBe(''));
-    expect(listMock).toHaveBeenCalledTimes(2);
+    await waitFor(/* refreshAssertion 等待录入后候选列表刷新完成。 */ () => expect(listMock).toHaveBeenCalledTimes(2));
   });
 
   test('录入失败时保留原文并提示原因', /* 当前回调验证服务端校验错误不会静默清空用户输入。 */ async () => {
-    addMock.mockRejectedValueOnce(new Error('原文不能为空'));
+    addWithImagesMock.mockRejectedValueOnce(new Error('原文不能为空'));
     render(<ResaleCandidates />);
     await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
 
@@ -182,6 +215,59 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
 
     await waitFor(/* noticeAssertion 等待录入失败提示出现。 */ () => expect(screen.getByRole('status').textContent).toContain('录入候选失败：原文不能为空'));
     expect((screen.getByLabelText('卖家原文') as HTMLTextAreaElement).value).toBe('iPad Pro 11');
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  test('带图录入遇到疑似重复只强提醒不阻断，并在候选卡片展示红旗信号', /* 当前回调验证带图提交参数、重复提醒文案与风险面板透传。 */ async () => {
+    listMock
+      .mockResolvedValueOnce([parsedCandidate, degradedCandidate])
+      .mockResolvedValue([parsedCandidate, flaggedCandidate]);
+    addWithImagesMock.mockResolvedValueOnce({ candidate: flaggedCandidate, duplicateOf: [3, 5] });
+    render(<ResaleCandidates libraryImageIDPicker={LibraryImageIDPickerStub} />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    // entryPanel 是页面内嵌的候选录入面板区块，用于把按钮点击限定在录入区域内。
+    const entryPanel = screen.getByLabelText('录入候选');
+    fireEvent.change(within(entryPanel).getByLabelText('卖家原文'), { target: { value: '  iPad Pro 11 裸机出 运费800到付  ' } });
+    fireEvent.click(within(entryPanel).getByRole('button', { name: '选择实拍图' }));
+    fireEvent.click(screen.getByRole('button', { name: '回传候选实拍图' }));
+    expect(within(entryPanel).getByText('已选主键：101、102')).toBeTruthy();
+    fireEvent.click(within(entryPanel).getByRole('button', { name: '录入并解析' }));
+
+    await waitFor(/* noticeAssertion 等待疑似重复提醒出现。 */ () => {
+      expect(screen.getByRole('status').textContent).toContain('已录入候选 #21，疑似与候选 #3、#5 重复（仅提醒，未阻断录入）');
+    });
+    expect(addWithImagesMock).toHaveBeenCalledWith('iPad Pro 11 裸机出 运费800到付', [101, 102], expect.anything());
+    expect(addMock).not.toHaveBeenCalled();
+    await waitFor(/* refreshAssertion 等待录入后候选列表刷新完成。 */ () => expect(listMock).toHaveBeenCalledTimes(2));
+
+    await waitFor(/* riskPanelAssertion 等待新候选卡片上的风险提醒渲染。 */ () => {
+      expect(screen.getByLabelText('候选风险提醒').textContent).toContain('高运费陷阱');
+    });
+    // riskPanel 是刷新后候选卡片内嵌的风险提醒区块。
+    const riskPanel = screen.getByLabelText('候选风险提醒');
+    expect(riskPanel.textContent).toContain('「运费800」');
+    expect(riskPanel.textContent).toContain('不构成真伪结论');
+  });
+
+  test('仅选实拍图也可录入并在失败时同时保留原文与图片选择', /* 当前回调验证纯图录入路径与失败草稿保留。 */ async () => {
+    addWithImagesMock.mockRejectedValueOnce(new Error('图片不存在或不属于当前账号'));
+    render(<ResaleCandidates libraryImageIDPicker={LibraryImageIDPickerStub} />);
+    await waitFor(/* loadAssertion 等待候选列表首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    // entryPanel 是页面内嵌的候选录入面板区块，用于核对失败后草稿是否完整保留。
+    const entryPanel = screen.getByLabelText('录入候选');
+    fireEvent.change(within(entryPanel).getByLabelText('卖家原文'), { target: { value: '背面序列号截图' } });
+    fireEvent.click(within(entryPanel).getByRole('button', { name: '选择实拍图' }));
+    fireEvent.click(screen.getByRole('button', { name: '回传候选实拍图' }));
+    fireEvent.click(within(entryPanel).getByRole('button', { name: '录入并解析' }));
+
+    await waitFor(/* noticeAssertion 等待图片归属失败提示出现。 */ () => {
+      expect(screen.getByRole('status').textContent).toContain('录入候选失败：图片不存在或不属于当前账号');
+    });
+    expect(addWithImagesMock).toHaveBeenCalledWith('背面序列号截图', [101, 102], expect.anything());
+    expect((within(entryPanel).getByLabelText('卖家原文') as HTMLTextAreaElement).value).toBe('背面序列号截图');
+    expect(within(entryPanel).getByText('已选主键：101、102')).toBeTruthy();
   });
 
   test('筛选成功后展示四层留痕、负值金额与校准来源警示', /* 当前回调验证留痕完整可核对且负值保留符号。 */ async () => {

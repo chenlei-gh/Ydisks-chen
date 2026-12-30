@@ -102,8 +102,8 @@ func (f *fakeCandidateRepository) Update(_ context.Context, candidate Candidate)
 	if !ok || existing.UserID != candidate.UserID {
 		return ErrCandidateNotFound
 	}
-	// 回收底价两列刻意不从入参覆盖，与 db 层 Update 的 SQL 保持一致：
-	// 整结构覆盖写回必须无法清空底价，否则替身会给出比真实实现更宽松的假象。
+	// 回收底价两列与红旗刻意不从入参覆盖，与 db 层 Update 的 SQL 保持一致：
+	// 整结构覆盖写回必须无法清空底价与红旗，否则替身会给出比真实实现更宽松的假象。
 	existing.RawText = candidate.RawText
 	existing.Parsed = candidate.Parsed
 	existing.Decision = candidate.Decision

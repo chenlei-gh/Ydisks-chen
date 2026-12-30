@@ -299,7 +299,7 @@ func newDraftFixture(t *testing.T, writer DraftWriter, publisher DraftPublisher)
 		t.Fatalf("创建夹具采购单: %v", createErr)
 	}
 	// inspectionService、inspectionErr 是验货服务及其构造错误。
-	inspectionService, inspectionErr := NewInspectionService(inspections, purchases)
+	inspectionService, inspectionErr := NewInspectionService(inspections, purchases, newFakeInspectionImageOwnershipWith(1))
 	if inspectionErr != nil {
 		t.Fatalf("NewInspectionService: %v", inspectionErr)
 	}
@@ -329,7 +329,7 @@ func TestAddInspectionNormalizesAndAppends(t *testing.T) {
 		t.Fatalf("创建采购单: %v", createErr)
 	}
 	// service、serviceErr 是验货服务及其构造错误。
-	service, serviceErr := NewInspectionService(repo, purchases)
+	service, serviceErr := NewInspectionService(repo, purchases, newFakeInspectionImageOwnershipWith(3, 5))
 	if serviceErr != nil {
 		t.Fatalf("NewInspectionService: %v", serviceErr)
 	}
@@ -381,7 +381,7 @@ func TestAddInspectionRejectsInvalidInput(t *testing.T) {
 		t.Fatalf("创建采购单: %v", createErr)
 	}
 	// service、serviceErr 是验货服务及其构造错误。
-	service, serviceErr := NewInspectionService(repo, purchases)
+	service, serviceErr := NewInspectionService(repo, purchases, newFakeInspectionImageOwnership())
 	if serviceErr != nil {
 		t.Fatalf("NewInspectionService: %v", serviceErr)
 	}
@@ -454,7 +454,7 @@ func TestLatestInspectionWithoutRecord(t *testing.T) {
 		t.Fatalf("创建采购单: %v", createErr)
 	}
 	// service、serviceErr 是验货服务及其构造错误。
-	service, serviceErr := NewInspectionService(repo, purchases)
+	service, serviceErr := NewInspectionService(repo, purchases, newFakeInspectionImageOwnership())
 	if serviceErr != nil {
 		t.Fatalf("NewInspectionService: %v", serviceErr)
 	}
@@ -525,8 +525,8 @@ func TestCreateDraftRequiresPassedInspection(t *testing.T) {
 // mustInspectionService 构造验货服务并在失败时终止测试，用于夹具里装配不同验货仓储。
 func mustInspectionService(t *testing.T, repo InspectionRepository, purchases PurchaseRepository) *InspectionService {
 	t.Helper()
-	// service、err 保存验货服务及其构造错误。
-	service, err := NewInspectionService(repo, purchases)
+	// service、err 保存验货服务及其构造错误；归属端口默认放行，本夹具不关心附图归属。
+	service, err := NewInspectionService(repo, purchases, newFakeInspectionImageOwnership())
 	if err != nil {
 		t.Fatalf("NewInspectionService: %v", err)
 	}
@@ -1010,12 +1010,16 @@ func TestDraftServiceValidatesPorts(t *testing.T) {
 	// t.Run 以「验货服务构造器拒绝空端口」为子测试名。
 	t.Run("验货服务构造器拒绝空端口", func(t *testing.T) {
 		// _, err 保存构造失败原因。
-		if _, err := NewInspectionService(nil, purchases); err == nil {
+		if _, err := NewInspectionService(nil, purchases, newFakeInspectionImageOwnership()); err == nil {
 			t.Fatal("空验货仓储必须被拒绝")
 		}
 		// _, err2 保存另一组空端口的构造失败原因。
-		if _, err2 := NewInspectionService(repo, nil); err2 == nil {
+		if _, err2 := NewInspectionService(repo, nil, newFakeInspectionImageOwnership()); err2 == nil {
 			t.Fatal("空采购台账仓储必须被拒绝")
+		}
+		// _, err3 保存归属端口为空时的构造失败原因；归属端口缺失会让验货记录接受他人的图片主键。
+		if _, err3 := NewInspectionService(repo, purchases, nil); err3 == nil {
+			t.Fatal("空图片归属端口必须被拒绝")
 		}
 	})
 }

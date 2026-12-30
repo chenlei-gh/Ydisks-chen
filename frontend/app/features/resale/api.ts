@@ -40,6 +40,7 @@ import type {
   ResaleRepriceResponseTransport,
   ResaleReturnRequestTransport,
   ResaleReturnTransport,
+  ResaleRiskFlagTransport,
   ResaleSaleCandidateTransport,
   ResaleSaleRequestTransport,
   ResaleSaleTransport,
@@ -47,6 +48,19 @@ import type {
   ResaleScreeningResultTransport,
 } from '../../../shared/api-contract/resale';
 import { ApiError, type RequestControlOptions } from '../../../shared/http/client';
+
+// 转发契约请求执行器与辅助链路传输类型，供同 feature 的 assistApi.ts 统一经本适配器出口访问，满足 architecturecheck 的 transport 边界。
+export { contractClient, runContractRequest };
+export type {
+  ResaleCandidateCreateRequestTransport,
+  ResaleConformalPriceBandTransport,
+  ResaleDenoiseSampleResultTransport,
+  ResaleMarketDenoiseRequestTransport,
+  ResaleMarketDenoiseResponseTransport,
+  ResalePricingAdviceResponseTransport,
+  ResaleVisionPrefillRequestTransport,
+  ResaleVisionPrefillResponseTransport,
+} from '../../../shared/api-contract/resale';
 import type {
   ResaleAccountOption,
   ResaleCandidate,
@@ -81,6 +95,7 @@ import type {
   ResaleRepriceResult,
   ResaleReturn,
   ResaleReturnDraft,
+  ResaleRiskFlag,
   ResaleSale,
   ResaleSaleCandidate,
   ResaleSaleDraft,
@@ -277,7 +292,20 @@ export const toParsedCandidate = (dto: ResaleParsedCandidateTransport): ResalePa
 /** toCandidateDecision 把服务端结论字符串收敛为 UI 允许的取值；未知取值按未筛选处理，避免页面展示无法对应的结论。 */
 const toCandidateDecision = (value: string): ResaleCandidateDecision => (value === 'buy' || value === 'watch' || value === 'pass' ? value : '');
 
-/** toCandidate 把候选传输对象转换为 UI 模型；原文是唯一事实来源，解析结果只是辅助。 */
+/**
+ * toRiskFlag 把单条红旗信号传输对象转换为 UI 模型。
+ * 摘录原样透传不做任何截断或改写：它是原文的连续子串，改动会让使用者在原文里找不到对应片段。
+ */
+export const toRiskFlag = (dto: ResaleRiskFlagTransport): ResaleRiskFlag => ({
+  ruleId: dto.rule_id,
+  name: dto.name,
+  excerpt: dto.excerpt,
+});
+
+/**
+ * toCandidate 把候选传输对象转换为 UI 模型；原文是唯一事实来源，解析结果只是辅助。
+ * 红旗与重复提示都归一为非 nil 数组：列表与单条响应的 duplicate_of 恒为空数组，录入响应才会填充。
+ */
 export const toCandidate = (dto: ResaleCandidateTransport): ResaleCandidate => ({
   id: dto.id,
   rawText: dto.raw_text,
@@ -285,6 +313,8 @@ export const toCandidate = (dto: ResaleCandidateTransport): ResaleCandidate => (
   decision: toCandidateDecision(dto.decision),
   resaleFloorCents: dto.resale_floor_cents,
   resaleFloorSource: dto.resale_floor_source,
+  riskFlags: (Array.isArray(dto.risk_flags) ? dto.risk_flags : []).map(toRiskFlag),
+  duplicateOf: Array.isArray(dto.duplicate_of) ? [...dto.duplicate_of] : [],
   createdAt: dto.created_at,
   updatedAt: dto.updated_at,
 });

@@ -9,6 +9,8 @@ import {
   saveResaleCostSettings,
   updateResalePurchase,
 } from '../api';
+import { adviseResalePricing } from '../assistApi';
+import type { ResalePricingAdvice } from '../assistTypes';
 import type { ResaleCostSettings, ResalePurchase } from '../types';
 import ResaleLedger from './ResaleLedger';
 
@@ -19,6 +21,13 @@ vi.mock('../api', /* resaleApiMockFactory 提供采购台账页面所需的全�
   listResalePurchases: vi.fn(),
   saveResaleCostSettings: vi.fn(),
   updateResalePurchase: vi.fn(),
+}));
+
+vi.mock('../assistApi', /* assistApiMockFactory 提供第十二批定价建议接口替身。 */ () => ({
+  addResaleCandidateWithImages: vi.fn(),
+  adviseResalePricing: vi.fn(),
+  denoiseResaleMarketSamples: vi.fn(),
+  prefillResaleInspectionVision: vi.fn(),
 }));
 
 // listMock 是台账列表请求的可控替身。
@@ -33,6 +42,8 @@ const deleteMock = vi.mocked(deleteResalePurchase);
 const getSettingsMock = vi.mocked(getResaleCostSettings);
 // saveSettingsMock 是成本参数保存请求的可控替身。
 const saveSettingsMock = vi.mocked(saveResaleCostSettings);
+// advisePricingMock 是三档定价建议请求的可控替身。
+const advisePricingMock = vi.mocked(adviseResalePricing);
 
 // listedPurchase 是已上架且已校准预期售价的采购单，用于验证列表展示与编辑回填；candidateId 为 0 表示手工建立。
 const listedPurchase: ResalePurchase = {
@@ -60,6 +71,30 @@ const savedSettings: ResaleCostSettings = {
 // emptyPurchases 是空台账请求返回的稳定数据。
 const emptyPurchases: ResalePurchase[] = [];
 
+// advice7 是 7 号采购单的三档定价建议，行情区间不足时金额仍不低于冻结底价。
+const advice7: ResalePricingAdvice = {
+  purchaseId: 7,
+  floorCents: 144330,
+  listPriceCents: 159000,
+  targetPriceCents: 150000,
+  marketLowerCents: 0,
+  marketUpperCents: 0,
+  bandStatus: 'insufficient',
+  notes: ['行情样本不足，仅按成本底价测算'],
+};
+
+// advice8 是 8 号采购单的三档定价建议，金额与 7 号明显不同以便验证按单隔离。
+const advice8: ResalePricingAdvice = {
+  purchaseId: 8,
+  floorCents: 240000,
+  listPriceCents: 260000,
+  targetPriceCents: 255000,
+  marketLowerCents: 230000,
+  marketUpperCents: 280000,
+  bandStatus: 'ok',
+  notes: [],
+};
+
 // alertSpy 在页面仍调用原生弹窗时直接抛错，让回归立刻失败；页面提示已全部改为页内 role="status"。
 let alertSpy: ReturnType<typeof vi.spyOn>;
 // confirmSpy 在页面仍调用原生确认框时直接抛错，让回归立刻失败；删除确认已改为 role="alertdialog"。
@@ -73,6 +108,7 @@ describe('ResaleLedger 页面组合行为', /* 当前测试组验证台账首屏
     createMock.mockResolvedValue(listedPurchase);
     updateMock.mockResolvedValue(listedPurchase);
     deleteMock.mockResolvedValue();
+    advisePricingMock.mockImplementation(/* adviseByPurchase 按采购单主键返回对应的三档建议。 */ async purchaseId => (purchaseId === 8 ? advice8 : advice7));
     alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
     confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(/* confirmStub 禁止页面使用原生确认框，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生确认框'); });
   });
@@ -326,5 +362,59 @@ describe('ResaleLedger 页面组合行为', /* 当前测试组验证台账首屏
     render(<ResaleLedger />);
 
     await waitFor(/* errorAssertion 等待成本参数错误横幅出现。 */ () => expect(screen.getByRole('alert').textContent).toContain('成本参数读取失败'));
+  });
+
+  test('三档定价建议按采购单隔离展示，不会串卡或覆盖成本数据', /* 当前回调验证不同采购单的建议状态按主键隔离且不改变台账列表。 */ async () => {
+    render(<ResaleLedger />);
+    await waitFor(/* loadAssertion 等待台账与成本参数首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    // panel7 是 7 号采购单卡片内的三档定价建议面板，用于限定第一张卡的查询范围。
+    const panel7 = screen.getByLabelText('三档定价建议 7');
+    // panel8 是 8 号采购单卡片内的三档定价建议面板，用于限定第二张卡的查询范围。
+    const panel8 = screen.getByLabelText('三档定价建议 8');
+    fireEvent.click(within(panel7).getByRole('button', { name: '三档定价建议' }));
+    await waitFor(/* advice7Assertion 等待 7 号建议渲染。 */ () => {
+      expect(panel7.textContent).toContain('冻结底价：¥1443.30');
+    });
+    expect(panel7.textContent).toContain('挂牌价建议：¥1590.00');
+    expect(panel7.textContent).toContain('心理成交价建议：¥1500.00');
+    expect(panel7.textContent).not.toContain('¥2400.00');
+    expect(panel8.textContent).not.toContain('冻结底价：¥1443.30');
+
+    fireEvent.click(within(panel8).getByRole('button', { name: '三档定价建议' }));
+    await waitFor(/* advice8Assertion 等待 8 号建议渲染。 */ () => {
+      expect(panel8.textContent).toContain('冻结底价：¥2400.00');
+    });
+    expect(panel8.textContent).toContain('挂牌价建议：¥2600.00');
+    expect(panel8.textContent).toContain('行情保守区间：¥2300.00 ~ ¥2800.00');
+    expect(panel7.textContent).toContain('冻结底价：¥1443.30');
+    expect(panel7.textContent).not.toContain('¥2400.00');
+    expect(advisePricingMock.mock.calls.map(/* call 是一次定价建议调用参数列表。 */ call => call[0])).toEqual([7, 8]);
+    expect(listMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('单张采购单定价建议失败只显示在该单面板内，不影响其他采购单', /* 当前回调验证错误状态按采购单主键隔离。 */ async () => {
+    advisePricingMock
+      .mockRejectedValueOnce(new Error('成本参数缺失'))
+      .mockResolvedValueOnce(advice8);
+    render(<ResaleLedger />);
+    await waitFor(/* loadAssertion 等待台账与成本参数首屏请求完成。 */ () => expect(listMock).toHaveBeenCalledTimes(1));
+
+    // panel7 是先发起失败请求的采购单建议面板，用于核对错误只落在该面板内。
+    const panel7 = screen.getByLabelText('三档定价建议 7');
+    // panel8 是随后发起成功请求的采购单建议面板，用于核对它不受 7 号失败影响。
+    const panel8 = screen.getByLabelText('三档定价建议 8');
+    fireEvent.click(within(panel7).getByRole('button', { name: '三档定价建议' }));
+    await waitFor(/* error7Assertion 等待 7 号失败原因出现。 */ () => {
+      expect(panel7.textContent).toContain('成本参数缺失');
+    });
+
+    fireEvent.click(within(panel8).getByRole('button', { name: '三档定价建议' }));
+    await waitFor(/* advice8Assertion 等待 8 号建议正常渲染。 */ () => {
+      expect(panel8.textContent).toContain('挂牌价建议：¥2600.00');
+    });
+    expect(panel7.textContent).toContain('成本参数缺失');
+    expect(panel8.textContent).not.toContain('成本参数缺失');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

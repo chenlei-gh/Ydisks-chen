@@ -909,6 +909,14 @@ func (p repriceFallbackPort) RepriceDraft(_ context.Context, _, _, _ int64) (res
 	return p.result, nil
 }
 
+// AddCandidateWithImages 显式拒绝附图录入：本替身只替换改价调用，候选录入必须由真实端口承担。
+//
+// 项目治理要求 nil 嵌入的替身必须显式补实现：值接收者也不会靠方法提升获得该方法，
+// 一旦被调用就说明被测路径越界，必须立刻失败而不是静默通过。
+func (p repriceFallbackPort) AddCandidateWithImages(_ context.Context, _ int64, _ string, _ []int64) (resaleapp.CandidateWithDuplicates, error) {
+	panic("repriceFallbackPort 不得被调用附图候选录入")
+}
+
 // TestResaleRepriceFallbackWhenNoAppliedPrice 验证改价既没报错也没确认生效价时兜底返回 502。
 //
 // 兜底按失败处理而不是成功：把「没确认生效」翻成成功会让使用者以为价格已经降下来，

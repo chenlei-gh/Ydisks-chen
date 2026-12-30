@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom';
 import ConfirmDialog from '../../../../shared/ui/ConfirmDialog';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
 import StatusNotice, { type StatusNoticeState, type StatusNoticeTone } from '../../../../shared/ui/StatusNotice';
+import { useResalePricingAdvice } from '../assistHooks';
+import ResalePricingAdvicePanel from '../components/ResalePricingAdvicePanel';
 import { useResaleCostSettings, useResaleLedger } from '../hooks';
 import {
   formatBasisPoints,
@@ -81,6 +83,8 @@ const ResaleLedger: React.FC = () => {
   // repricePurchaseId 保存当前打开老商品改价面板的那张采购单主键；null 表示没有任何改价面板被打开。
   // 同一时刻最多一张：服务端刻意不提供批量改价，页面也不得用循环把多张单扇出成多次平台请求。
   const [repricePurchaseId, setRepricePurchaseId] = useState<number | null>(null);
+  // adviceState 按采购单隔离保存三档定价建议与请求状态；只由用户点击触发，绝不自动改价。
+  const adviceState = useResalePricingAdvice();
 
   // handleAdopted 在接入成功后重新读取台账，让新建的已上架采购单出现在列表里。
   // 面板必须保持打开：接入结论里的三个能力标记与全部 notices 只有被使用者读到才算送达，
@@ -226,6 +230,11 @@ const ResaleLedger: React.FC = () => {
     }
   };
 
+  // requestPricingAdvice 为指定采购单请求一次三档定价建议；失败原因写入该采购单的面板错误位。
+  const requestPricingAdvice = (targetPurchaseId: number): void => {
+    void adviceState.request(targetPurchaseId);
+  };
+
   // changeFilter 切换状态筛选并重新加载台账。
   const changeFilter = (status: /* status 是用户选择的状态筛选值，空串表示全部。 */ ResalePurchaseStatus | ''): void => {
     void changeStatusFilter(status).catch(/* filterError 是筛选刷新失败原因，Hook 已保存用户可见错误。 */ () => undefined);
@@ -353,6 +362,7 @@ const ResaleLedger: React.FC = () => {
             {repricePurchaseId === purchase.id && (
               <ResaleListedItemRepricePanel purchaseId={purchase.id} onClose={/* closeReprice 关闭改价面板并丢弃未提交的目标价。 */ () => setRepricePurchaseId(null)} />
             )}
+            <ResalePricingAdvicePanel purchaseId={purchase.id} advice={adviceState.adviceByPurchase[purchase.id] ?? null} loading={Boolean(adviceState.loadingByPurchase[purchase.id])} error={adviceState.errorByPurchase[purchase.id] ?? ''} onRequest={requestPricingAdvice} />
           </article>
         ))}
         {!loading && purchases.length === 0 && <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500 md:col-span-2">还没有采购记录，先新建一条吧。</div>}

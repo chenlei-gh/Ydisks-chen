@@ -12,6 +12,9 @@ import {
   fromDateTimeLocal,
   toDateTimeLocal,
 } from '../format';
+import { applyVisionPrefillToDraft, useResaleVisionPrefill } from '../assistHooks';
+import type { ResaleVisionPrefill } from '../assistTypes';
+import ResaleVisionPrefillPanel from '../components/ResaleVisionPrefillPanel';
 import { useResaleInspections } from '../hooks';
 import {
   emptyResaleInspectionDraft,
@@ -81,6 +84,8 @@ const ResaleInspections: React.FC<ResaleInspectionsProps> = ({ libraryImageIDPic
   const [pickerOpen, setPickerOpen] = useState(false);
   // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与验货记录混存。
   const [notice, setNotice] = useState<StatusNoticeState | null>(null);
+  // vision 管理视觉预填建议的独立请求状态；切换采购单时 Hook 自动清空旧建议。
+  const vision = useResaleVisionPrefill(purchaseId);
 
   // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡记录列表。
   const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
@@ -102,12 +107,14 @@ const ResaleInspections: React.FC<ResaleInspectionsProps> = ({ libraryImageIDPic
       showNotice('请先选择要验货的采购单', 'warning');
       return;
     }
+    vision.reset();
     setDraft(emptyResaleInspectionDraft());
     setEditorOpen(true);
   };
 
   // closeEditor 关闭验货浮窗并丢弃尚未提交的表单修改；编辑器内产生的提示随编辑器一起作废，避免关闭后仍在页面顶部显示过期的失败原因。
   const closeEditor = (): void => {
+    vision.reset();
     setDraft(emptyResaleInspectionDraft());
     setNotice(null);
     setEditorOpen(false);
@@ -142,9 +149,21 @@ const ResaleInspections: React.FC<ResaleInspectionsProps> = ({ libraryImageIDPic
 
   // changePurchase 切换被验货的采购单并触发一次受代次保护的验货记录读取；该读取只读本地数据。
   const changePurchase = (event: /* event 是采购单下拉框的最新选择事件。 */ React.ChangeEvent<HTMLSelectElement>): void => {
+    vision.reset();
     // nextID 是本次选择的采购单主键；空串表示清空选择。
     const nextID = event.target.value === '' ? null : Number(event.target.value);
     void changePurchaseId(nextID).catch(/* changeError 是切换采购单后的记录读取失败原因，Hook 已保存用户可见错误。 */ () => undefined);
+  };
+
+  // requestVisionPrefill 按草稿实拍图请求一次视觉预填建议；失败原因由 Hook 写入面板错误位。
+  const requestVisionPrefill = (imageIDs: number[]): void => {
+    void vision.request(imageIDs);
+  };
+
+  // applyVisionSuggestion 只把非空建议字段回填到本地草稿，绝不改写验货结论，也不自动提交。
+  const applyVisionSuggestion = (suggestion: ResaleVisionPrefill): void => {
+    setDraft(/* current 是回填前的验货草稿。 */ current => applyVisionPrefillToDraft(current, suggestion));
+    showNotice('已回填视觉预填建议，请核对后再手动提交', 'info');
   };
 
   // saveInspection 校验草稿后追加一条验货记录；全部校验在发起请求前完成，避免产生必然被拒绝的请求。
@@ -258,6 +277,7 @@ const ResaleInspections: React.FC<ResaleInspectionsProps> = ({ libraryImageIDPic
                   {LibraryImageIDPicker && (
                     <button type="button" onClick={/* callback 打开实拍图选择器。 */ () => setPickerOpen(true)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700"><ImagePlus className="h-3.5 w-3.5" />选择实拍图</button>
                   )}
+                  <ResaleVisionPrefillPanel imageIDs={draft.imageIds} prefill={vision.prefill} loading={vision.loading} error={vision.error} onRequest={requestVisionPrefill} onApply={applyVisionSuggestion} />
                 </div>
               </div>
             </div>

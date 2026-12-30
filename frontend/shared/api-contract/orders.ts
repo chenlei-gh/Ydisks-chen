@@ -8,3 +8,14 @@ export type OrderRefreshTransport = components['schemas']['OrderRefreshResponse'
 
 /** OrderDeliveredCardsTransport 表示生成的订单已发卡密响应。 */
 export type OrderDeliveredCardsTransport = components['schemas']['OrderDeliveredCardsResponse'];
+
+/**
+ * ShippingLabelOCRRequestTransport 表示生成的面单识别请求。
+ * 只接受图片库主键，不接收运单号或承运商；至少一张，具体上限与去重由应用层校验。
+ */
+export type ShippingLabelOCRRequestTransport = components['schemas']['ResaleShippingLabelOCRRequest'];
+/**
+ * ShippingLabelOCRResponseTransport 表示生成的面单识别建议响应。
+ * is_suggestion 恒为 true：识别结果只回填前端表单草稿，提交仍走既有订单更新端点。
+ */
+export type ShippingLabelOCRResponseTransport = components['schemas']['ResaleShippingLabelOCRResponse'];

@@ -267,8 +267,13 @@ const parsedCandidateTransport = {
   confidence: { brand: 'high' }, notes: ['需人工核对成色'],
 };
 
-// candidateTransport 是候选转换测试使用的完整传输对象；回收底价两列是契约必填字段，未录入时为 0 与空串。
-const candidateTransport = { id: 8, raw_text: 'iPad Pro 11 几乎全新 120 包邮', parsed: parsedCandidateTransport, decision: 'buy', resale_floor_cents: 0, resale_floor_source: '', created_at: 7, updated_at: 8 };
+// candidateTransport 是候选转换测试使用的完整传输对象；回收底价两列与红旗、重复列表都是契约必填字段。
+const candidateTransport = {
+  id: 8, raw_text: 'iPad Pro 11 几乎全新 120 包邮', parsed: parsedCandidateTransport, decision: 'buy',
+  resale_floor_cents: 0, resale_floor_source: '',
+  risk_flags: [{ rule_id: 'high_shipping', name: '高运费陷阱', excerpt: '120 不包邮' }], duplicate_of: [3],
+  created_at: 7, updated_at: 8,
+};
 
 // screeningLayerTransport 是单层留痕转换测试使用的传输对象，金额为负表示无法覆盖成本。
 const screeningLayerTransport = { layer: 'max_bid', passed: false, reason: '最高可出价无法覆盖成本', value: '-12.50' };
@@ -368,12 +373,18 @@ describe('行情搜索与选品池 API 适配器', /* 行情与候选测试覆�
   test('候选回收底价两列原样映射为 UI 字段', /* 当前回调验证响应字段名与 UI 字段名的映射不丢不换算。 */ () => {
     expect(toCandidate(candidateTransport)).toEqual({
       id: 8, rawText: 'iPad Pro 11 几乎全新 120 包邮', parsed: toParsedCandidate(parsedCandidateTransport), decision: 'buy',
-      resaleFloorCents: 0, resaleFloorSource: '', createdAt: 7, updatedAt: 8,
+      resaleFloorCents: 0, resaleFloorSource: '',
+      riskFlags: [{ ruleId: 'high_shipping', name: '高运费陷阱', excerpt: '120 不包邮' }], duplicateOf: [3],
+      createdAt: 7, updatedAt: 8,
     });
     // flooredCandidate 是已录入底价的传输对象；分值与来源说明必须原样带入，不做元分换算。
     const flooredCandidate = toCandidate({ ...candidateTransport, resale_floor_cents: 88000, resale_floor_source: '转转询价' });
     expect(flooredCandidate.resaleFloorCents).toBe(88000);
     expect(flooredCandidate.resaleFloorSource).toBe('转转询价');
+    // defensiveCandidate 验证非数组的红旗与重复载荷会被防御性归一为空数组。
+    const defensiveCandidate = toCandidate({ ...candidateTransport, risk_flags: null as never, duplicate_of: null as never });
+    expect(defensiveCandidate.riskFlags).toEqual([]);
+    expect(defensiveCandidate.duplicateOf).toEqual([]);
   });
 
   test('回收底价按候选主键提交分值与来源说明并返回读回的候选', /* 当前回调验证请求字段名与响应字段名不同但适配层各自映射正确。 */ async () => {

@@ -406,3 +406,88 @@ func TestMultiDB_ResaleAIUserTablesCascadeOnUserDelete(t *testing.T) {
 		})
 	}
 }
+
+// TestResaleAIUsageVisionOcrDenoiseTaskTypes 验证第十二批新增的视觉、OCR 与去噪任务类型可记账、可聚合，且列宽不越界。
+// 三类任务必须各自独立成组，便于分别核算多模态选品/预填、面单识别与行情去噪的模型成本；
+// 同时账号级的 text 等取值仍必须被拒绝，常量写进 CHAR/VARCHAR(16) 列前必须先校验字符数。
+func TestResaleAIUsageVisionOcrDenoiseTaskTypes(t *testing.T) {
+	// s、cleanup 是已完成全量迁移的临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是当前用量测试使用的请求上下文。
+	ctx := context.Background()
+	// userID 是产生本组转卖任务调用的使用者主键。
+	userID := seedResaleUser(t, s, "resale-usage-vision-ocr-denoise")
+	// ledger 是直接指向临时库连接池的转卖用量账本。
+	ledger := &ResaleAIUsage{DB: s.DB}
+
+	// newTasks 是本测试覆盖的三种新任务类型，顺序固定用于按序断言聚合分组。
+	newTasks := []string{ResaleAIUsageTaskVision, ResaleAIUsageTaskOcr, ResaleAIUsageTaskDenoise}
+	// taskType 是当前循环正在核对的任务类型常量。
+	for _, taskType := range newTasks {
+		if len(taskType) > 16 {
+			t.Fatalf("任务类型超出 16 字符列宽: %q (%d)", taskType, len(taskType))
+		}
+		if !isResaleAIUsageTaskType(taskType) {
+			t.Fatalf("任务类型应在白名单内: %q", taskType)
+		}
+	}
+	// 三个新常量两两不等且均不同于既有取值，避免聚合时被合并到同一分组。
+	if ResaleAIUsageTaskVision == ResaleAIUsageTaskOcr || ResaleAIUsageTaskVision == ResaleAIUsageTaskDenoise || ResaleAIUsageTaskOcr == ResaleAIUsageTaskDenoise {
+		t.Fatalf("新增任务类型常量必须互不相同: vision=%q ocr=%q denoise=%q", ResaleAIUsageTaskVision, ResaleAIUsageTaskOcr, ResaleAIUsageTaskDenoise)
+	}
+	// rejectedTasks 是不得进入转卖账本的取值：账号级任务类型、空串与未知取值都必须拒绝。
+	rejectedTasks := []string{"text", "", "unknown_task"}
+	// taskType 是当前循环正在核对是否被拒绝的任务类型。
+	for _, taskType := range rejectedTasks {
+		if isResaleAIUsageTaskType(taskType) {
+			t.Fatalf("非法任务类型不应通过白名单: %q", taskType)
+		}
+		// err 是写入非法任务类型时账本返回的校验错误。
+		if err := ledger.Record(ctx, ResaleAIUsageRecord{
+			UserID: userID, Provider: "ai.example.test", Model: "vision-model", TaskType: taskType, Status: "success",
+		}); err == nil {
+			t.Fatalf("非法任务类型必须被拒绝写入: %q", taskType)
+		}
+	}
+
+	// taskType 是本次循环写入并随后核对的任务类型。
+	for _, taskType := range newTasks {
+		// err 是写入该任务类型的一条成功用量记录时的数据库错误。
+		if err := ledger.Record(ctx, ResaleAIUsageRecord{
+			UserID: userID, Provider: "ai.example.test", Model: "vision-model", TaskType: taskType,
+			PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, DurationMS: 20, Status: "success",
+		}); err != nil {
+			t.Fatalf("记录 %s 用量: %v", taskType, err)
+		}
+	}
+
+	// today 是按 UTC 生成的用量日期，查询边界与账本日期采用同一时区。
+	today := time.Now().UTC().Format("2006-01-02")
+	// summaries、summaryErr 分别保存日用量汇总及查询错误。
+	summaries, summaryErr := ledger.DailySummaryForUser(ctx, userID, today, today)
+	if summaryErr != nil {
+		t.Fatalf("查询日用量: %v", summaryErr)
+	}
+	if len(summaries) != len(newTasks) {
+		t.Fatalf("应得到 %d 个任务分组: %+v", len(newTasks), summaries)
+	}
+	// seen 记录聚合结果中已经出现的任务类型，用于确认三类任务都各自成组且不串组。
+	seen := map[string]bool{}
+	// summary 是当前正在核对的任务分组用量。
+	for _, summary := range summaries {
+		if summary.Model != "vision-model" || summary.Calls != 1 || summary.FailedCalls != 0 || summary.TotalTokens != 15 {
+			t.Fatalf("用量聚合不符: %+v", summary)
+		}
+		if summary.TaskType != ResaleAIUsageTaskVision && summary.TaskType != ResaleAIUsageTaskOcr && summary.TaskType != ResaleAIUsageTaskDenoise {
+			t.Fatalf("出现非预期任务类型分组: %+v", summary)
+		}
+		seen[summary.TaskType] = true
+	}
+	// taskType 是当前核对是否出现在聚合结果中的新任务类型。
+	for _, taskType := range newTasks {
+		if !seen[taskType] {
+			t.Fatalf("聚合结果缺少任务分组 %s: %+v", taskType, summaries)
+		}
+	}
+}

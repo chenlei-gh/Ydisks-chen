@@ -170,3 +170,76 @@ func (d *ResaleDependencies) NewResaleDraftPublisher(images resaleDraftImageSour
 	}
 	return NewResaleDraftPublisher(images, publisher)
 }
+
+// NewResaleAIVisionConfigReader 创建视觉链路的 AI 配置读取适配器；nil 接收者返回 nil 以便组合根统一判空。
+// 视觉链路只读 ai_vision_model，审计资源名为 resale_vision，与选品解析的配置读取器分开构造。
+func (d *ResaleDependencies) NewResaleAIVisionConfigReader() *ResaleAIVisionConfigReader {
+	if d == nil {
+		return nil
+	}
+	return NewResaleAIVisionConfigReader(NewSettingsRepository(d.store))
+}
+
+// NewResaleAIOcrConfigReader 创建面单 OCR 的 AI 配置读取适配器；nil 接收者返回 nil 以便组合根统一判空。
+// 面单识别与视觉预填共用同一视觉模型，但审计资源名为 resale_ocr，必须能分辨用途。
+func (d *ResaleDependencies) NewResaleAIOcrConfigReader() *ResaleAIOcrConfigReader {
+	if d == nil {
+		return nil
+	}
+	return NewResaleAIOcrConfigReader(NewSettingsRepository(d.store))
+}
+
+// NewResaleAIDenoiseConfigReader 创建行情样本去噪的 AI 配置读取适配器；nil 接收者返回 nil 以便组合根统一判空。
+// 去噪按轻量层口径读模型名，审计资源名为 resale_market_denoise，与选品解析、视觉链路互相独立。
+func (d *ResaleDependencies) NewResaleAIDenoiseConfigReader() *ResaleAIDenoiseConfigReader {
+	if d == nil {
+		return nil
+	}
+	return NewResaleAIDenoiseConfigReader(NewSettingsRepository(d.store))
+}
+
+// NewResaleAIVisionParser 创建视觉链路解析适配器；nil 接收者或配置端口缺失时返回错误。
+// 视觉链路是可降级能力：组合根拿到错误后必须传 nil 给应用层而不是阻断启动。
+func (d *ResaleDependencies) NewResaleAIVisionParser(config AIConfigReader) (*ResaleAIVisionParser, error) {
+	if d == nil {
+		return nil, errors.New("转卖依赖未初始化")
+	}
+	return NewResaleAIVisionParser(config)
+}
+
+// NewResaleAIOcrParser 创建面单识别适配器；nil 接收者或配置端口缺失时返回错误。
+// 面单识别是可降级能力：组合根拿到错误后必须传 nil 给应用层而不是阻断启动。
+func (d *ResaleDependencies) NewResaleAIOcrParser(config AIConfigReader) (*ResaleAIOcrParser, error) {
+	if d == nil {
+		return nil, errors.New("转卖依赖未初始化")
+	}
+	return NewResaleAIOcrParser(config)
+}
+
+// NewResaleAIDenoiseParser 创建行情去噪适配器；nil 接收者或配置端口缺失时返回错误。
+// 行情去噪是可降级能力：模型不可用时应用层走确定性规则降级，组合根不得因此阻断启动。
+func (d *ResaleDependencies) NewResaleAIDenoiseParser(config AIConfigReader) (*ResaleAIDenoiseParser, error) {
+	if d == nil {
+		return nil, errors.New("转卖依赖未初始化")
+	}
+	return NewResaleAIDenoiseParser(config)
+}
+
+// NewResaleVisionImageSource 创建视觉链路图片读取适配器；nil 接收者或图片库端口缺失时返回错误。
+// library 由组合根传入图片库服务：适配器内部不得自行构造图片库，也不得绕过用户归属校验。
+func (d *ResaleDependencies) NewResaleVisionImageSource(library resaleVisionLibraryImageSource) (*ResaleVisionImageSource, error) {
+	if d == nil {
+		return nil, errors.New("转卖依赖未初始化")
+	}
+	return NewResaleVisionImageSource(library)
+}
+
+// NewResaleInspectionImageOwnership 创建验货图片归属判定适配器；nil 接收者或图片库端口缺失时返回错误。
+// images 由组合根传入图片元数据仓储：适配器内部不得自行构造图片库，也不得绕过用户归属校验。
+// 归属判定是验货写入的安全前置，构造失败必须阻断装配而不是降级为「不校验」。
+func (d *ResaleDependencies) NewResaleInspectionImageOwnership(images resaleInspectionLibraryImageReader) (*ResaleInspectionImageOwnership, error) {
+	if d == nil {
+		return nil, errors.New("转卖依赖未初始化")
+	}
+	return NewResaleInspectionImageOwnership(images)
+}

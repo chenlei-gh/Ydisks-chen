@@ -150,6 +150,9 @@ type Services struct {
 	runtimeLogs *logsapp.Service
 	// readiness 是开卖就绪自检与店铺话术草拟应用服务；nil 表示自检能力未装配，快照与草拟端点落固定文案。
 	readiness *readinessapp.Service
+	// resaleAssistance 是转卖辅助能力（验货视觉预填、面单 OCR、行情去噪校准、三档定价建议）聚合；
+	// nil 表示四个能力都未接入，四个端点各自返回「能力未接入」。
+	resaleAssistance *ResaleAssistanceServices
 }
 
 // LifecycleContext 返回已启动协调器拥有的进程生命周期 Context，供组合层 transport adapter 注册后台 worker。
@@ -380,6 +383,23 @@ type TransportPorts struct {
 	// 字段类型刻意声明为接口而非具体指针，理由与 KnowledgeResync 相同：nil 指针装进接口会形成 typed-nil，
 	// 而传输层靠 == nil 识别「能力未接入」并落固定文案。
 	Readiness ReadinessPort
+	// ResaleAssistance 是转卖辅助能力端口；同样追加在末尾以保持上方字段的列对齐段完整。
+	// 字段类型刻意声明为接口而非具体指针，理由与 Readiness 相同。
+	ResaleAssistance ResaleAssistancePort
+}
+
+// ResaleAssistancePort 是组合层向 transport 投影的转卖辅助能力窄端口。
+// 它只声明 transport 真正调用的那四个方法，避免 composition 核心反向依赖 internal/server；
+// Server 侧另有自己的消费者接口，两者按结构化子类型互相满足。
+type ResaleAssistancePort interface {
+	// PrefillInspection 为指定采购单生成验货视觉预填建议；只返回建议，不写库、不改验货门禁。
+	PrefillInspection(ctx context.Context, userID, purchaseID int64, imageIDs []int64) (resaleapp.InspectionVisionPrefill, error)
+	// RecognizeShippingLabel 识别面单图片中的运单号与承运商建议；只返回表单建议，不读写订单、不改发货门禁。
+	RecognizeShippingLabel(ctx context.Context, userID int64, imageIDs []int64) (resaleapp.ShippingLabelOCR, error)
+	// DenoiseMarketSamples 读取已落库样本并给出逐条保留/剔除结论与保守区间；零平台请求、不落库。
+	DenoiseMarketSamples(ctx context.Context, userID int64, keyword string, limit int) (resaleapp.MarketDenoiseResult, error)
+	// AdviceForPurchase 返回单张采购单的三档定价建议；零平台请求、不改价、不落库。
+	AdviceForPurchase(ctx context.Context, userID, purchaseID int64) (resaleapp.PricingAdvice, error)
 }
 
 // ReadinessPort 是组合层向 transport 投影的开卖就绪自检与店铺话术草拟窄端口。
@@ -418,6 +438,11 @@ func (services *Services) TransportPorts() TransportPorts {
 	if services.readiness != nil {
 		readinessPort = services.readiness
 	}
+	// resaleAssistancePort 是投影后的转卖辅助能力端口；底层聚合为 nil 时必须保持 nil 接口，理由与 readinessPort 相同。
+	var resaleAssistancePort ResaleAssistancePort
+	if services.resaleAssistance != nil {
+		resaleAssistancePort = services.resaleAssistance
+	}
 	return TransportPorts{
 		Orders: services.orders, OrderRefreshJobs: services.orderRefreshJobs, ItemSinglePublish: services.itemSinglePublish,
 		ItemBatchPreview: services.itemBatchPreview, ItemBatchManagement: services.itemBatchManagement,
@@ -432,7 +457,7 @@ func (services *Services) TransportPorts() TransportPorts {
 		Analytics: services.analytics, AutomationIssues: services.automationIssues, AutomationAudit: services.automationAudit, AutomationRules: services.automationRules, DeliveryTemplates: services.deliveryTemplates,
 		Cards: services.cards, APICardTester: services.apiCardTester, PublishAutomationRules: services.publishAutomationRules, DefaultReplies: services.defaultReplies, ItemGreetings: services.itemGreetings, Library: services.library,
 		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale, KnowledgeResync: knowledgeResyncPort,
-		Readiness: readinessPort,
+		Readiness: readinessPort, ResaleAssistance: resaleAssistancePort,
 	}
 }
 
@@ -548,6 +573,9 @@ func New(dependencies Dependencies) (*Services, error) {
 	// 自检是可选增强：装配失败只让自检端点落固定文案，不阻断进程启动。
 	readinessService := buildReadinessService(dependencies)
 	services.readiness = readinessService
+	// resaleAssistance 是转卖辅助能力聚合；它按同一组依赖工厂重新构造适配器，不复用 buildResaleService 的局部实例。
+	// 四个能力都是可选增强：装配失败只让对应端点返回「能力未接入」，不阻断进程启动。
+	services.resaleAssistance = buildResaleAssistanceService(dependencies, libraryService)
 	return services, nil
 }
 

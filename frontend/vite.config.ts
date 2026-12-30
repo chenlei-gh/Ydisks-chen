@@ -150,6 +150,14 @@ export default defineConfig({
           if (modulePath.includes('/app/features/resale/pages/ResaleListedItem')) {
             return 'resale-listed-item';
           }
+          // 第十二批新增的候选带图录入、视觉预填、去噪与三档建议的适配器、Hook、类型与面板共用独立静态分片；
+          // 选品池、行情、验货与接口适配器分片余量均已不足 1.2 KiB，独立成块避免挤爆既有预算。
+          if (
+            modulePath.includes('/app/features/resale/assist') ||
+            modulePath.includes('/app/features/resale/components/')
+          ) {
+            return 'resale-assist';
+          }
           if (!modulePath.includes('/node_modules/')) {
             return undefined;
           }
