@@ -83,6 +83,8 @@ const ResaleLedger: React.FC = () => {
   // repricePurchaseId 保存当前打开老商品改价面板的那张采购单主键；null 表示没有任何改价面板被打开。
   // 同一时刻最多一张：服务端刻意不提供批量改价，页面也不得用循环把多张单扇出成多次平台请求。
   const [repricePurchaseId, setRepricePurchaseId] = useState<number | null>(null);
+  // showAbandoned 表示是否在已有服务端筛选结果中额外展示已放弃采购单；默认隐藏以减少已结案记录干扰。
+  const [showAbandoned, setShowAbandoned] = useState(false);
   // adviceState 按采购单隔离保存三档定价建议与请求状态；只由用户点击触发，绝不自动改价。
   const adviceState = useResalePricingAdvice();
 
@@ -332,10 +334,12 @@ const ResaleLedger: React.FC = () => {
         {RESALE_STATUS_OPTIONS.map(/* status 是筛选条中的单个状态选项。 */ status => (
           <button key={status} type="button" onClick={/* callback 切换到当前状态筛选。 */ () => changeFilter(status)} className={`rounded-full px-3 py-1.5 text-xs font-bold ${statusFilter === status ? 'bg-slate-950 text-white' : 'bg-slate-100 text-slate-600'}`}>{RESALE_STATUS_LABELS[status]}</button>
         ))}
+        <input id="resale-ledger-show-abandoned" type="checkbox" checked={showAbandoned} onChange={/* abandonedVisibilityChange 只切换本地归档可见性，不发起列表请求。 */ event => setShowAbandoned(event.target.checked)} />
+        <label htmlFor="resale-ledger-show-abandoned" className="text-xs text-slate-600">显示已放弃采购单</label>
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
-        {purchases.map(/* purchase 是当前列表中的采购单。 */ purchase => (
+        {purchases.filter(/* purchase 是当前服务端筛选结果中的采购单；未勾选时仅隐藏已放弃记录。 */ purchase => showAbandoned || purchase.status !== 'abandoned').map(/* purchase 是通过归档可见性过滤后待渲染的采购单。 */ purchase => (
           <article key={purchase.id} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0">

@@ -6064,6 +6064,192 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/reconcile/settings":
+    get:
+      operationId: getApiV1ResaleReconcileSettings
+      summary: 读取自动成交与退款对账开关
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleReconcileSettingsResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    put:
+      operationId: putApiV1ResaleReconcileSettings
+      summary: 设置自动成交与退款对账开关（不回溯历史订单）
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleReconcileSettingsRequest'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleReconcileSettingsResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/reconcile/cases":
+    get:
+      operationId: getApiV1ResaleReconcileCases
+      summary: 列出当前用户的对账待办
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, resolved, dismissed, all]
+            default: pending
+      responses:
+        '200':
+          description: 成功（裸数组，空为 []）
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleReconcileCaseResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/reconcile/cases/{case_id}/status":
+    put:
+      operationId: putApiV1ResaleReconcileCasesBycase_idStatus
+      summary: 人工结案或忽略一条对账待办
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: case_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleReconcileCaseStatusRequest'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleReconcileCaseResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/drafts/pricing-summary":
+    get:
+      operationId: getApiV1ResaleDraftsPricingSummary
+      summary: 读取草稿当前平台生效价与改价次数汇总
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功（裸数组，空为 []）
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleDraftPricingSummaryResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   "/api/v1/resale/drafts/{draft_id}":
     get:
       operationId: getApiV1ResaleDraftsBydraft_id
@@ -13711,7 +13897,7 @@ components:
         cookie_id: {type: string, description: 执行改价的账号标识；前置事实未确认时为空串}
         item_id: {type: string, description: 平台商品标识；前置事实未确认时为空串}
         before_price: {type: string, description: 改价前平台实际售价，元，两位小数；"0.00" 表示未取得可信快照}
-        after_price: {type: string, description: 改价目标价，元，两位小数；价格未生效时为 "0.00"}
+        after_price: {type: string, description: '改价后平台实际生效售价，元，两位小数；applied 为确认生效价，uncertain 可能为未确认回读价，skipped/rejected 或未生效时为 "0.00"'}
         floor_price: {type: string, description: 当时生效的冻结底价，元，两位小数；底价未确认时为 "0.00"}
         status: {type: string, enum: [applied, rejected, uncertain, skipped], description: applied 已生效；rejected 平台明确拒绝或零写请求；uncertain 结果不确定，永久禁止自动重放；skipped 被本地闸门拦下，零平台请求}
         platform_contacted: {type: boolean, description: 本次尝试是否真的向平台发出了请求；本地闸门拦下时为 false}
@@ -13841,6 +14027,52 @@ components:
         shop_rules: {type: string, description: 草拟的店铺规则内容，对应 AI 回复设置里的自定义提示词}
         existing_shop_rules: {type: string, description: 当前已配置的店铺规则；未配置时为空串。写入是整行覆盖，会冲掉同行的其它字段，非空时前端必须强制显式确认}
         notices: {type: array, description: 必须展示给使用者的中文声明, items: {type: string}}
+    ResaleReconcileSettingsResponse:
+      type: object
+      description: 自动成交与退款对账开关状态；默认关闭。
+      required: [enabled]
+      properties:
+        enabled: {type: boolean, description: 是否开启唯一匹配自动成交与退款对账, example: false}
+    ResaleReconcileSettingsRequest:
+      type: object
+      description: 设置自动成交与退款对账开关；只写用户设置，不回溯历史订单。
+      required: [enabled]
+      properties:
+        enabled: {type: boolean, description: 目标开关状态；必须显式提供布尔值，缺失返回 400, example: false}
+    ResaleReconcileCaseStatusRequest:
+      type: object
+      description: 人工结案或忽略对账待办的请求；只允许 resolved 或 dismissed。
+      required: [status]
+      properties:
+        status: {type: string, enum: [resolved, dismissed], description: 目标终态, example: "resolved"}
+    ResaleReconcileCaseResponse:
+      type: object
+      description: 对账待办响应；金额单位为元字符串，不含内部去重键 active_key。
+      required: [id, case_type, order_id, cookie_id, item_id, purchase_id, sale_id, order_status, amount, reason, status, created_at, updated_at]
+      properties:
+        id: {type: integer, format: int64, description: 待办主键, example: 1}
+        case_type: {type: string, enum: [auto_sale_review, return_reconcile], description: 待办类别, example: "auto_sale_review"}
+        order_id: {type: string, description: 关联订单标识, example: "ORDER123"}
+        cookie_id: {type: string, description: 关联账号标识（非凭证）, example: "acc1"}
+        item_id: {type: string, description: 关联商品标识, example: "ITEM123"}
+        purchase_id: {type: integer, format: int64, description: 关联采购单主键；歧义时仅作线索，未知为 0, example: 10}
+        sale_id: {type: integer, format: int64, description: 关联销售单主键；未登记销售单时为 0, example: 0}
+        order_status: {type: string, description: 触发待办时的归一订单状态, example: "pending_ship"}
+        amount: {type: string, description: 成交金额，元，两位小数, example: "128.00"}
+        reason: {type: string, description: 中文原因摘要，可直接展示给使用者, example: "同账号同商品存在多条在售采购单，无法唯一匹配"}
+        status: {type: string, enum: [pending, resolved, dismissed], description: 待办状态, example: "pending"}
+        created_at: {type: integer, format: int64, description: 创建时间，Unix 秒, example: 1798600000}
+        updated_at: {type: integer, format: int64, description: 最近更新时间，Unix 秒, example: 1798600000}
+    ResaleDraftPricingSummaryResponse:
+      type: object
+      description: 单条草稿的当前平台生效价与改价次数汇总；金额单位为元字符串。
+      required: [draft_id, original_price, effective_price, reprice_count, uncertain_count]
+      properties:
+        draft_id: {type: integer, format: int64, description: 上架草稿主键, example: 7}
+        original_price: {type: string, description: 草稿原发布价，元，两位小数, example: "199.00"}
+        effective_price: {type: string, description: 当前平台生效参考价（最新一条确认生效价，无则回落原价），元，两位小数, example: "189.00"}
+        reprice_count: {type: integer, format: int32, description: 已确认生效（applied）的改价次数, example: 2}
+        uncertain_count: {type: integer, format: int32, description: 结果不确定（uncertain）的改价次数, example: 0}
     ErrorResponse:
       type: object
       required: [code, message]

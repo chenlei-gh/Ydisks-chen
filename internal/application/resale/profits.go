@@ -145,17 +145,32 @@ func NewProfitService(purchases PurchaseRepository, sales SaleRepository, return
 // ProfitService 必须满足筛选服务依赖的类目流动性端口；编译期断言防止签名漂移。
 var _ LiquidityStatsReader = (*ProfitService)(nil)
 
-// LiquidityStatsByCategory 按类目返回已售采购单的流动性参照。
-//
-// 读取失败必须报错而不是静默降级为「流动性未知」：静默降级会让使用者以为没有历史成交。
-// 没有任何有效明细时返回零值，调用方据此走「流动性未知」路径，行为与没有数据源时完全一致。
-func (s *ProfitService) LiquidityStatsByCategory(ctx context.Context, userID int64, category string) (LiquidityStats, error) {
-	// rows、rowsErr 保存耗时明细与读取失败原因。
-	rows, rowsErr := s.liquidity.ListLiquidityElapsedSeconds(ctx, userID)
+// LiquiditySurvivalByCategory 按类目返回含右删失的 Kaplan-Meier 流动性估计。
+// nowUnix 由服务注入时钟提供并传给读取端口，由端口物化统计截止时的右删失观测；读取失败原样上抛。
+func (s *ProfitService) LiquiditySurvivalByCategory(ctx context.Context, userID int64, category string) (LiquiditySurvivalStats, error) {
+	// rows、rowsErr 保存截至当前时刻的售出与右删失观测及读取失败原因。
+	rows, rowsErr := s.liquidity.ListLiquidityObservations(ctx, userID, s.now())
 	if rowsErr != nil {
-		return LiquidityStats{}, rowsErr
+		return LiquiditySurvivalStats{}, rowsErr
 	}
-	return liquidityStatsByCategory(rows, category), nil
+	return liquiditySurvivalByCategory(rows, category), nil
+}
+
+// LiquidityStatsByCategory 按类目返回筛选所需的流动性参照。
+// 右删失不计入成交笔数；只有 Kaplan-Meier 生存率达到中位数时才返回中位天数，否则保持 0 表示未知。
+// 读取失败必须报错而不是静默降级为「流动性未知」：静默降级会让使用者以为没有历史成交。
+func (s *ProfitService) LiquidityStatsByCategory(ctx context.Context, userID int64, category string) (LiquidityStats, error) {
+	// survival、err 保存含右删失的流动性估计与读取失败原因。
+	survival, err := s.LiquiditySurvivalByCategory(ctx, userID, category)
+	if err != nil {
+		return LiquidityStats{}, err
+	}
+	// medianDays 仅在生存率达到中位数时保留，未达到时不能用 0 天伪装成当天成交。
+	medianDays := 0
+	if survival.MedianReached {
+		medianDays = survival.MedianDaysToSell
+	}
+	return LiquidityStats{SoldCount: survival.SoldCount, MedianDaysToSell: medianDays}, nil
 }
 
 // SummarizeProfits 读取明细并按类目、批次与成交月份聚合毛利。

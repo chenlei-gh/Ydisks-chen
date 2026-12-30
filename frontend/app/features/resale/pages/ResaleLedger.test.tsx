@@ -393,6 +393,37 @@ describe('ResaleLedger 页面组合行为', /* 当前测试组验证台账首屏
     expect(listMock).toHaveBeenCalledTimes(1);
   });
 
+  test('默认隐藏已放弃采购单且本地开关切换不新增列表请求', /* 当前回调验证归档过滤不改变其他状态，也不会把可见性切换变成服务端查询。 */ async () => {
+    // soldPurchase 是已成交采购单，任何归档开关状态下都必须保留。
+    const soldPurchase: ResalePurchase = { ...listedPurchase, id: 71, title: '已成交采购单', status: 'sold' };
+    // returnedPurchase 是已退货采购单，不属于默认隐藏的已放弃归档。
+    const returnedPurchase: ResalePurchase = { ...listedPurchase, id: 72, title: '已退货采购单', status: 'returned' };
+    // abandonedPurchase 是默认隐藏的已放弃采购单，用于验证开关的显示与再次隐藏。
+    const abandonedPurchase: ResalePurchase = { ...listedPurchase, id: 73, title: '已放弃采购单标题', status: 'abandoned' };
+    listMock.mockResolvedValue([soldPurchase, returnedPurchase, abandonedPurchase]);
+    render(<ResaleLedger />);
+    await waitFor(/* loadAssertion 等待三种状态的采购单完成首屏读取。 */ () => expect(screen.getByText('已成交采购单')).toBeTruthy());
+
+    // abandonedVisibility 是已放弃采购单的本地可见性开关，初始必须未勾选。
+    const abandonedVisibility = screen.getByLabelText('显示已放弃采购单') as HTMLInputElement;
+    expect(abandonedVisibility.checked).toBe(false);
+    expect(screen.getByText('已退货采购单')).toBeTruthy();
+    expect(screen.queryByText('已放弃采购单标题')).toBeNull();
+    expect(listMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(abandonedVisibility);
+    expect(abandonedVisibility.checked).toBe(true);
+    expect(screen.getByText('已放弃采购单标题')).toBeTruthy();
+    expect(listMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(abandonedVisibility);
+    expect(abandonedVisibility.checked).toBe(false);
+    expect(screen.queryByText('已放弃采购单标题')).toBeNull();
+    expect(screen.getByText('已成交采购单')).toBeTruthy();
+    expect(screen.getByText('已退货采购单')).toBeTruthy();
+    expect(listMock).toHaveBeenCalledTimes(1);
+  });
+
   test('单张采购单定价建议失败只显示在该单面板内，不影响其他采购单', /* 当前回调验证错误状态按采购单主键隔离。 */ async () => {
     advisePricingMock
       .mockRejectedValueOnce(new Error('成本参数缺失'))

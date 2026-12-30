@@ -154,6 +154,16 @@ func (server *Server) resaleAssistanceApplication() ResaleAssistancePort {
 	return server.applicationServiceSet().resaleAssistance
 }
 
+// resaleReconcileApplication 返回自动成交与退款对账用例；返回值可能为 nil 接口，调用方必须先判空再使用。
+func (server *Server) resaleReconcileApplication() ResaleReconcilePort {
+	return server.applicationServiceSet().resaleReconcile
+}
+
+// draftPricingSummaryApplication 返回草稿生效价汇总用例；返回值可能为 nil 接口，调用方必须先判空再使用。
+func (server *Server) draftPricingSummaryApplication() ResaleDraftPricingSummaryPort {
+	return server.applicationServiceSet().draftPricingSummary
+}
+
 // applicationServiceSet 返回构造期注入的不可变 Port 快照；零值 Server 不会隐式装配业务服务。
 func (server *Server) applicationServiceSet() *ApplicationPorts {
 	if server == nil || server.applications == nil {

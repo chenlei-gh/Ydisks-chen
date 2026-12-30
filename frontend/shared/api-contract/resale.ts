@@ -111,3 +111,13 @@ export type ResaleDenoiseSampleResultTransport = components['schemas']['ResaleDe
 export type ResaleMarketDenoiseResponseTransport = components['schemas']['ResaleMarketDenoiseResponse'];
 /** ResalePricingAdviceResponseTransport 表示生成的三档定价建议响应；金额单位是分，任何一档都不低于 floor_cents。 */
 export type ResalePricingAdviceResponseTransport = components['schemas']['ResalePricingAdviceResponse'];
+/** ResaleReconcileSettingsResponseTransport 表示生成的自动成交对账开关响应；enabled 为 true 才表示开启。 */
+export type ResaleReconcileSettingsResponseTransport = components['schemas']['ResaleReconcileSettingsResponse'];
+/** ResaleReconcileSettingsRequestTransport 表示生成的自动成交对账开关写入请求；enabled 必填且只写设置不回溯历史。 */
+export type ResaleReconcileSettingsRequestTransport = components['schemas']['ResaleReconcileSettingsRequest'];
+/** ResaleReconcileCaseStatusRequestTransport 表示生成的对账待办状态更新请求；只允许 resolved 或 dismissed。 */
+export type ResaleReconcileCaseStatusRequestTransport = components['schemas']['ResaleReconcileCaseStatusRequest'];
+/** ResaleReconcileCaseResponseTransport 表示生成的对账待办响应；金额为元字符串，不含内部去重键。 */
+export type ResaleReconcileCaseResponseTransport = components['schemas']['ResaleReconcileCaseResponse'];
+/** ResaleDraftPricingSummaryResponseTransport 表示生成的草稿生效价汇总响应；金额单位为元字符串。 */
+export type ResaleDraftPricingSummaryResponseTransport = components['schemas']['ResaleDraftPricingSummaryResponse'];

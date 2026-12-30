@@ -58,6 +58,11 @@ export type {
   ResaleMarketDenoiseRequestTransport,
   ResaleMarketDenoiseResponseTransport,
   ResalePricingAdviceResponseTransport,
+  ResaleDraftPricingSummaryResponseTransport,
+  ResaleReconcileCaseResponseTransport,
+  ResaleReconcileCaseStatusRequestTransport,
+  ResaleReconcileSettingsRequestTransport,
+  ResaleReconcileSettingsResponseTransport,
   ResaleVisionPrefillRequestTransport,
   ResaleVisionPrefillResponseTransport,
 } from '../../../shared/api-contract/resale';

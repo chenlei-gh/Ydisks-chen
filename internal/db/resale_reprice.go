@@ -26,7 +26,7 @@ type ResaleRepriceEvent struct {
 	ItemID string
 	// BeforePriceCents 是改价前平台实际售价，单位为分；没有可信平台快照时为 0（不等于零元）。
 	BeforePriceCents int64
-	// AfterPriceCents 是改价目标价，单位为分；价格未生效时为 0（不等于零元）。
+	// AfterPriceCents 是改价后平台实际生效售价（分）：`applied` 为确认生效价；`skipped`/`rejected` 为 0；`uncertain` 可能带未确认回读价或 0。
 	AfterPriceCents int64
 	// FloorPriceCents 是当时生效的冻结底价，单位为分；底价未确认时为 0。
 	FloorPriceCents int64
@@ -61,7 +61,7 @@ const resaleRepriceEventColumns = `id,user_id,purchase_id,draft_id,cookie_id,ite
 const resaleRepriceEventDefaultLimit = 200
 
 // resaleRepriceEventMaxLimit 是单次列表查询允许返回的硬上限，防止一次拉取过多记录撑爆内存。
-// 超出时直接截断为该上限而不是报错；被截断的部分由应用层在响应里显式标记，不允许静默丢数据。
+// 超出 `limit` 或该硬上限的部分直接截断不返回；接口响应为裸数组，不携带 `truncated`/`has_more` 标记，调用方不得假定已取全量。
 const resaleRepriceEventMaxLimit = 1000
 
 // scanResaleRepriceEvent 把一行查询结果读入改价事件模型。

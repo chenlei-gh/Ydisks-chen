@@ -87,6 +87,12 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   // resale-assist 是第十二批新增的带图录入、视觉预填、行情去噪与三档建议适配器、Hook、常量与面板共享分片；
   // 独立成块后避免挤占选品池、行情、验货与接口适配器分片余量；预算 24 KiB，本批实测 18272 字节、仅 1 个 chunk。
   'resale-assist': 24 * 1024,
+  // resale-draft-panels 是第十三批从草稿页拆出的编辑弹窗、改价面板、改价审计与格式化共享分片；只追加新 key，不改任何既有预算。
+  // 设计初值 24 KiB，D.5 允许按实测收紧；本批生产构建实测 16999 字节，收紧为 20 KiB（余量 3481 字节）。
+  'resale-draft-panels': 20 * 1024,
+  // resale-reconcile 是第十三批新增的自动成交/退款对账与草稿生效价汇总共享分片，供草稿页与成交页共同复用。
+  // 设计初值 20 KiB，D.5 允许按实测收紧；本批生产构建实测 8853 字节，收紧为 12 KiB（余量 3435 字节）。
+  'resale-reconcile': 12 * 1024,
   Notifications: 45 * 1024,
   Chat: 50 * 1024,
   // RuntimeLogs 页面承载运行日志过滤与日志流展示。

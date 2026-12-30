@@ -1749,6 +1749,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/reconcile/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取自动成交与退款对账开关 */
+        get: operations["getApiV1ResaleReconcileSettings"];
+        /** 设置自动成交与退款对账开关（不回溯历史订单） */
+        put: operations["putApiV1ResaleReconcileSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/reconcile/cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出当前用户的对账待办 */
+        get: operations["getApiV1ResaleReconcileCases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/reconcile/cases/{case_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** 人工结案或忽略一条对账待办 */
+        put: operations["putApiV1ResaleReconcileCasesBycase_idStatus"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/drafts/pricing-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取草稿当前平台生效价与改价次数汇总 */
+        get: operations["getApiV1ResaleDraftsPricingSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/resale/drafts/{draft_id}": {
         parameters: {
             query?: never;
@@ -5955,7 +6024,7 @@ export interface components {
             item_id: string;
             /** @description 改价前平台实际售价，元，两位小数；"0.00" 表示未取得可信快照 */
             before_price: string;
-            /** @description 改价目标价，元，两位小数；价格未生效时为 "0.00" */
+            /** @description 改价后平台实际生效售价，元，两位小数；applied 为确认生效价，uncertain 可能为未确认回读价，skipped/rejected 或未生效时为 "0.00" */
             after_price: string;
             /** @description 当时生效的冻结底价，元，两位小数；底价未确认时为 "0.00" */
             floor_price: string;
@@ -6169,6 +6238,137 @@ export interface components {
             existing_shop_rules: string;
             /** @description 必须展示给使用者的中文声明 */
             notices: string[];
+        };
+        /** @description 自动成交与退款对账开关状态；默认关闭。 */
+        ResaleReconcileSettingsResponse: {
+            /**
+             * @description 是否开启唯一匹配自动成交与退款对账
+             * @example false
+             */
+            enabled: boolean;
+        };
+        /** @description 设置自动成交与退款对账开关；只写用户设置，不回溯历史订单。 */
+        ResaleReconcileSettingsRequest: {
+            /**
+             * @description 目标开关状态；必须显式提供布尔值，缺失返回 400
+             * @example false
+             */
+            enabled: boolean;
+        };
+        /** @description 人工结案或忽略对账待办的请求；只允许 resolved 或 dismissed。 */
+        ResaleReconcileCaseStatusRequest: {
+            /**
+             * @description 目标终态
+             * @example resolved
+             * @enum {string}
+             */
+            status: "resolved" | "dismissed";
+        };
+        /** @description 对账待办响应；金额单位为元字符串，不含内部去重键 active_key。 */
+        ResaleReconcileCaseResponse: {
+            /**
+             * Format: int64
+             * @description 待办主键
+             * @example 1
+             */
+            id: number;
+            /**
+             * @description 待办类别
+             * @example auto_sale_review
+             * @enum {string}
+             */
+            case_type: "auto_sale_review" | "return_reconcile";
+            /**
+             * @description 关联订单标识
+             * @example ORDER123
+             */
+            order_id: string;
+            /**
+             * @description 关联账号标识（非凭证）
+             * @example acc1
+             */
+            cookie_id: string;
+            /**
+             * @description 关联商品标识
+             * @example ITEM123
+             */
+            item_id: string;
+            /**
+             * Format: int64
+             * @description 关联采购单主键；歧义时仅作线索，未知为 0
+             * @example 10
+             */
+            purchase_id: number;
+            /**
+             * Format: int64
+             * @description 关联销售单主键；未登记销售单时为 0
+             * @example 0
+             */
+            sale_id: number;
+            /**
+             * @description 触发待办时的归一订单状态
+             * @example pending_ship
+             */
+            order_status: string;
+            /**
+             * @description 成交金额，元，两位小数
+             * @example 128.00
+             */
+            amount: string;
+            /**
+             * @description 中文原因摘要，可直接展示给使用者
+             * @example 同账号同商品存在多条在售采购单，无法唯一匹配
+             */
+            reason: string;
+            /**
+             * @description 待办状态
+             * @example pending
+             * @enum {string}
+             */
+            status: "pending" | "resolved" | "dismissed";
+            /**
+             * Format: int64
+             * @description 创建时间，Unix 秒
+             * @example 1798600000
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description 最近更新时间，Unix 秒
+             * @example 1798600000
+             */
+            updated_at: number;
+        };
+        /** @description 单条草稿的当前平台生效价与改价次数汇总；金额单位为元字符串。 */
+        ResaleDraftPricingSummaryResponse: {
+            /**
+             * Format: int64
+             * @description 上架草稿主键
+             * @example 7
+             */
+            draft_id: number;
+            /**
+             * @description 草稿原发布价，元，两位小数
+             * @example 199.00
+             */
+            original_price: string;
+            /**
+             * @description 当前平台生效参考价（最新一条确认生效价，无则回落原价），元，两位小数
+             * @example 189.00
+             */
+            effective_price: string;
+            /**
+             * Format: int32
+             * @description 已确认生效（applied）的改价次数
+             * @example 2
+             */
+            reprice_count: number;
+            /**
+             * Format: int32
+             * @description 结果不确定（uncertain）的改价次数
+             * @example 0
+             */
+            uncertain_count: number;
         };
         ErrorResponse: {
             code: string;
@@ -14913,6 +15113,262 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResaleDraft"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleReconcileSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleReconcileSettingsResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ResaleReconcileSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleReconcileSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleReconcileSettingsResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleReconcileCases: {
+        parameters: {
+            query?: {
+                status?: "pending" | "resolved" | "dismissed" | "all";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功（裸数组，空为 []） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleReconcileCaseResponse"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ResaleReconcileCasesBycase_idStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleReconcileCaseStatusRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleReconcileCaseResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleDraftsPricingSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功（裸数组，空为 []） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDraftPricingSummaryResponse"][];
                 };
             };
             /** @description 统一错误响应 */

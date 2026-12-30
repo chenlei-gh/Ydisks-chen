@@ -159,7 +159,7 @@ func (s *Server) repriceResaleDraft(w http.ResponseWriter, r *http.Request) {
 //
 // 本端点只读本地审计事实，不发起任何平台请求，也不读取或解密任何账号凭证。
 // limit 查询参数非法时返回 400；未指定时使用默认值，超过硬上限时压到硬上限而不是报错：
-// 静默丢数据会让使用者以为某次改价从未发生过，而截断是可以在响应里被感知到的。
+// 超出 `limit` 或硬上限的记录直接截断；响应是裸数组，不携带 `truncated`/`has_more`，前端不得假定返回已覆盖全部历史。
 func (s *Server) listResaleRepriceEvents(w http.ResponseWriter, r *http.Request) {
 	// userID、ok 保存认证会话中的当前用户。
 	userID, ok := defaultReplyUserID(w, r)

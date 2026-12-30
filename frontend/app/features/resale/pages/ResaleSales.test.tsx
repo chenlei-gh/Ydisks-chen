@@ -9,7 +9,10 @@ import {
   listResaleSales,
   registerResaleSale,
 } from '../api';
+import { fetchResaleReconcileCases, fetchResaleReconcileSettings } from '../reconcileApi';
 import type { ResalePurchase, ResaleReturn, ResaleSale, ResaleSaleCandidate } from '../types';
+import { updateResaleReconcileCaseStatus } from '../reconcileApi';
+import type { ResaleReconcileCase } from '../reconcileTypes';
 import ResaleSales from './ResaleSales';
 
 vi.mock('../api', /* resaleSalesApiMockFactory 提供成交与退货页面所需的全部接口替身。 */ () => ({
@@ -20,6 +23,27 @@ vi.mock('../api', /* resaleSalesApiMockFactory 提供成交与退货页面所需
   listResaleSales: vi.fn(),
   registerResaleSale: vi.fn(),
 }));
+
+vi.mock('../reconcileApi', /* reconcileApiMockFactory 提供对账面板所需的开关、待办与状态更新替身。 */ () => ({
+  fetchResaleDraftPricingSummaries: vi.fn(),
+  fetchResaleReconcileCases: vi.fn(),
+  fetchResaleReconcileSettings: vi.fn(),
+  updateResaleReconcileCaseStatus: vi.fn(),
+  updateResaleReconcileSettings: vi.fn(),
+}));
+
+// settingsMock 是自动对账开关读取替身。
+const settingsMock = vi.mocked(fetchResaleReconcileSettings);
+// reconcileCasesMock 是对账待办列表读取替身。
+const reconcileCasesMock = vi.mocked(fetchResaleReconcileCases);
+// updateCaseStatusMock 是对账待办结案替身。
+const updateCaseStatusMock = vi.mocked(updateResaleReconcileCaseStatus);
+
+// returnReconcileCase 是退款退货待核对样本，关联采购单 7 与销售单 41。
+const returnReconcileCase: ResaleReconcileCase = {
+  id: 3, caseType: 'return_reconcile', orderId: 'ord-3', cookieId: 'cookie-1', itemId: 'item-1', purchaseId: 7, saleId: 41,
+  orderStatus: 'refund_success', amount: '180.00', reason: '退款成功但未找到对应退货记录', status: 'pending', createdAt: 1700000000, updatedAt: 1700000100,
+};
 
 // purchasesMock 是采购台账读取请求的可控替身；首屏只读它与销售单。
 const purchasesMock = vi.mocked(listResalePurchases);
@@ -86,6 +110,9 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
     returnsMock.mockResolvedValue([returnRecord]);
     registerSaleMock.mockResolvedValue(sale);
     addReturnMock.mockResolvedValue(returnRecord);
+    settingsMock.mockResolvedValue(false);
+    reconcileCasesMock.mockResolvedValue([]);
+    updateCaseStatusMock.mockResolvedValue({ ...returnReconcileCase, status: 'resolved' });
     alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
   });
 
@@ -395,5 +422,74 @@ describe('ResaleSales 页面组合行为', /* 当前测试组验证成交与退�
     render(<ResaleSales />);
 
     await waitFor(/* errorAssertion 等待错误横幅出现。 */ () => expect(screen.getByRole('alert').textContent).toContain('台账读取失败'));
+  });
+
+  test('对账项按单预填退货后保存只登记一次并以 resolved 结案', /* 当前回调验证预填、登记与结案的完整链路。 */ async () => {
+    reconcileCasesMock.mockResolvedValue([returnReconcileCase]);
+    render(<ResaleSales />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    await waitFor(/* reconcileAssertion 等待对账待办渲染。 */ () => expect(screen.getByText('退款退货待核对')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '按此单预填退货' }));
+    await waitFor(/* dialogAssertion 等待退货浮窗打开。 */ () => expect(screen.getByRole('dialog')).toBeTruthy());
+    // dialog 是预填后的退货登记浮窗。
+    const dialog = screen.getByRole('dialog');
+    expect(candidatesMock).toHaveBeenCalledWith(7, expect.anything());
+    expect((within(dialog).getByLabelText('退款金额（元）') as HTMLInputElement).value).toBe('0.00');
+    expect((within(dialog).getByLabelText('退货说明') as HTMLTextAreaElement).value).toContain('ord-3');
+    expect((within(dialog).getByLabelText('退货类型') as HTMLSelectElement).value).toBe('sell_return');
+    expect((within(dialog).getByLabelText('退货指向的销售单') as HTMLSelectElement).value).toBe('41');
+
+    fireEvent.change(within(dialog).getByLabelText('责任方'), { target: { value: 'buyer' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '提交退货记录' }));
+
+    await waitFor(/* settleAssertion 等待退货登记与对账结案完成。 */ () => expect(updateCaseStatusMock).toHaveBeenCalledWith(3, 'resolved'));
+    expect(addReturnMock).toHaveBeenCalledTimes(1);
+    expect(addReturnMock).toHaveBeenCalledWith(7, expect.objectContaining({ saleId: 41, kind: 'sell_return', refund: '0.00', note: '关联订单 ord-3 退款对账' }), expect.anything());
+    await waitFor(/* closedAssertion 等待浮窗收起。 */ () => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(/* refreshAssertion 等待对账面板刷新。 */ () => expect(reconcileCasesMock).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('退货已登记，但对账项结案失败，请手动结案')).toBeNull();
+  });
+
+  test('结案失败时提示手动结案、浮窗保持关闭且不重复登记退货', /* 当前回调验证结案失败不推翻已成功的退货登记。 */ async () => {
+    reconcileCasesMock.mockResolvedValue([returnReconcileCase]);
+    updateCaseStatusMock.mockRejectedValue(new Error('结案失败'));
+    render(<ResaleSales />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    await waitFor(/* reconcileAssertion 等待对账待办渲染。 */ () => expect(screen.getByText('退款退货待核对')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '按此单预填退货' }));
+    // dialog 是预填后的退货登记浮窗。
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('责任方'), { target: { value: 'buyer' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '提交退货记录' }));
+
+    await waitFor(/* failAssertion 等待结案失败提示出现。 */ () => expect(screen.getByText('退货已登记，但对账项结案失败，请手动结案')).toBeTruthy());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(addReturnMock).toHaveBeenCalledTimes(1);
+    expect(updateCaseStatusMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status').textContent).toContain('已登记退货记录');
+  });
+
+  test('手工新增退货并保存时不调用对账结案', /* 当前回调验证手工登记与对账待办解除关联。 */ async () => {
+    reconcileCasesMock.mockResolvedValue([returnReconcileCase]);
+    render(<ResaleSales />);
+    await waitFor(/* loadAssertion 等待采购台账首屏请求完成。 */ () => expect(purchasesMock).toHaveBeenCalledTimes(1));
+    await waitFor(/* reconcileAssertion 等待对账待办渲染。 */ () => expect(screen.getByText('退款退货待核对')).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText('采购单'), { target: { value: '7' } });
+    await waitFor(/* returnsAssertion 等待退货记录读取完成。 */ () => expect(returnsMock).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: '新增退货记录' }));
+    // dialog 是手工打开的退货登记浮窗。
+    const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('退货类型'), { target: { value: 'sell_return' } });
+    fireEvent.change(within(dialog).getByLabelText('责任方'), { target: { value: 'buyer' } });
+    fireEvent.change(within(dialog).getByLabelText('退货指向的销售单'), { target: { value: '41' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '提交退货记录' }));
+
+    await waitFor(/* addAssertion 等待退货登记完成。 */ () => expect(addReturnMock).toHaveBeenCalledTimes(1));
+    await waitFor(/* closedAssertion 等待浮窗收起。 */ () => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(updateCaseStatusMock).not.toHaveBeenCalled();
+    expect(screen.getByRole('status').textContent).toContain('已登记退货记录');
   });
 });

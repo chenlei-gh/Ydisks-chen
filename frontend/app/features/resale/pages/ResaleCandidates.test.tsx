@@ -650,6 +650,41 @@ describe('ResaleCandidates 页面组合行为', /* 当前测试组验证选品�
     expect((screen.getByRole('button', { name: '一键筛选全部候选' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  test('默认隐藏已放弃候选且本地开关切换不新增列表请求', /* 当前回调验证建议买、观察与未筛选候选始终保留，放弃候选只在勾选后渲染。 */ async () => {
+    // buyCandidate 是建议买候选，用于验证非归档结论不被隐藏。
+    const buyCandidate: ResaleCandidate = { ...parsedCandidate, id: 81, decision: 'buy', parsed: { ...parsedCandidate.parsed, model: '建议买型号' } };
+    // watchCandidate 是观察候选，用于验证非归档结论不被隐藏。
+    const watchCandidate: ResaleCandidate = { ...parsedCandidate, id: 82, decision: 'watch', parsed: { ...parsedCandidate.parsed, model: '观察型号' } };
+    // undecidedCandidate 是尚未记录筛选结论的候选，空串决策必须继续展示。
+    const undecidedCandidate: ResaleCandidate = { ...parsedCandidate, id: 83, decision: '', parsed: { ...parsedCandidate.parsed, model: '未筛选型号' } };
+    // passedCandidate 是结论为放弃的候选，默认隐藏且勾选后显示。
+    const passedCandidate: ResaleCandidate = { ...parsedCandidate, id: 84, decision: 'pass', parsed: { ...parsedCandidate.parsed, model: '已放弃型号' } };
+    listMock.mockResolvedValue([buyCandidate, watchCandidate, undecidedCandidate, passedCandidate]);
+    render(<ResaleCandidates />);
+    await waitFor(/* loadAssertion 等待四类候选完成首屏读取。 */ () => expect(screen.getByText('Apple 建议买型号')).toBeTruthy());
+
+    // passedVisibility 是放弃候选的本地可见性开关，初始必须未勾选。
+    const passedVisibility = screen.getByLabelText('显示已放弃候选') as HTMLInputElement;
+    expect(passedVisibility.checked).toBe(false);
+    expect(screen.getByText('Apple 观察型号')).toBeTruthy();
+    expect(screen.getByText('Apple 未筛选型号')).toBeTruthy();
+    expect(screen.queryByText('Apple 已放弃型号')).toBeNull();
+    expect(listMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(passedVisibility);
+    expect(passedVisibility.checked).toBe(true);
+    expect(screen.getByText('Apple 已放弃型号')).toBeTruthy();
+    expect(listMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(passedVisibility);
+    expect(passedVisibility.checked).toBe(false);
+    expect(screen.queryByText('Apple 已放弃型号')).toBeNull();
+    expect(screen.getByText('Apple 建议买型号')).toBeTruthy();
+    expect(screen.getByText('Apple 观察型号')).toBeTruthy();
+    expect(screen.getByText('Apple 未筛选型号')).toBeTruthy();
+    expect(listMock).toHaveBeenCalledTimes(1);
+  });
+
   test('再次批量筛选覆盖上一次排序结果而不是叠加', /* 当前回调验证面板只呈现最近一次批量结论，否则新旧排序会混在一起无法判读。 */ async () => {
     screenBatchMock.mockResolvedValueOnce(batchEntries).mockResolvedValueOnce([{ candidateId: 9, result: uncalibratedScreening }]);
     render(<ResaleCandidates />);

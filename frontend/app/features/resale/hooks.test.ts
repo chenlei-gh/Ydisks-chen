@@ -2612,3 +2612,95 @@ describe('useResaleListedItemReprice', /* 当前测试组验证老商品改价�
     expect(hook.result.current.repriceError).toBe('');
   });
 });
+
+describe('isAbortError 精确匹配回归', /* 当前测试组验证成交与退货业务拒绝不会被取消文案子串误判并吞掉。 */ () => {
+  beforeEach(/* 当前回调彻底重置成交与退货替身，保证每个错误分支都从未受污染的列表读取开始。 */ () => {
+    vi.resetAllMocks();
+    listMock.mockResolvedValue([purchase]);
+    saleCandidateListMock.mockResolvedValue([saleCandidate]);
+    saleListMock.mockResolvedValue([sale]);
+    returnListMock.mockResolvedValue([saleReturn]);
+    registerSaleMock.mockResolvedValue(sale);
+    addReturnMock.mockResolvedValue(saleReturn);
+  });
+
+  test('登记成交的含取消业务拒绝原样写入错误并继续抛出', /* 当前回调验证订单已取消这类业务拒绝不能触发假成功，也不能刷新列表掩盖失败。 */ async () => {
+    // businessError 是包含「已取消」子串的服务端业务拒绝，与共享契约层取消文案不同。
+    const businessError = new Error('订单未付款或已取消，不能登记成交');
+    registerSaleMock.mockRejectedValueOnce(businessError);
+    // hook 保存成交与退货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交与退货 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定采购单并完成候选与退货首读。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* registerAction 执行业务拒绝的成交登记并断言原始错误继续抛出。 */ async () => {
+      await expect(hook.result.current.registerSale(saleDraft)).rejects.toBe(businessError);
+    });
+    expect(hook.result.current.error).toBe('订单未付款或已取消，不能登记成交');
+    expect(hook.result.current.sales).toEqual([]);
+    expect(hook.result.current.saving).toBe(false);
+    expect(saleCandidateListMock).toHaveBeenCalledTimes(1);
+    expect(returnListMock).toHaveBeenCalledTimes(1);
+    expect(saleListMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  test('登记退货的含取消业务拒绝原样写入错误并继续抛出', /* 当前回调验证退货业务错误也不会因包含取消子串而被静默。 */ async () => {
+    // businessError 是退货场景下包含「已取消」子串的服务端业务拒绝。
+    const businessError = new Error('该订单已取消关联的退货');
+    addReturnMock.mockRejectedValueOnce(businessError);
+    // hook 保存成交与退货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交与退货 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定采购单并完成候选与退货首读。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* returnAction 执行业务拒绝的退货登记并断言原始错误继续抛出。 */ async () => {
+      await expect(hook.result.current.addReturn(returnDraft)).rejects.toBe(businessError);
+    });
+    expect(hook.result.current.error).toBe('该订单已取消关联的退货');
+    expect(hook.result.current.saving).toBe(false);
+    expect(saleCandidateListMock).toHaveBeenCalledTimes(1);
+    expect(returnListMock).toHaveBeenCalledTimes(1);
+    expect(saleListMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  test('精确共享契约取消文案保持静默且不触发成功刷新', /* 当前回调验证真正的用户取消仍被吞掉，不会显示取消噪音或执行成功后的三表刷新。 */ async () => {
+    registerSaleMock.mockRejectedValueOnce(new Error('请求已取消'));
+    // hook 保存成交与退货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交与退货 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定采购单并完成候选与退货首读。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* registerAction 执行被取消的成交登记，该 Promise 应按取消语义正常结束。 */ async () => {
+      await hook.result.current.registerSale(saleDraft);
+    });
+    expect(hook.result.current.error).toBe('');
+    expect(hook.result.current.sales).toEqual([]);
+    expect(hook.result.current.saving).toBe(false);
+    expect(saleCandidateListMock).toHaveBeenCalledTimes(1);
+    expect(returnListMock).toHaveBeenCalledTimes(1);
+    expect(saleListMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  test('仅包含请求已取消子串的业务错误不得被吞掉', /* 当前回调验证精确等值而非子串匹配，前后带业务上下文的真实错误必须可见并继续抛出。 */ async () => {
+    // businessError 包含完整取消文案但仍属于业务校验失败，不能被当作用户主动取消。
+    const businessError = new Error('前置校验失败：请求已取消订单不可操作');
+    registerSaleMock.mockRejectedValueOnce(businessError);
+    // hook 保存成交与退货 Hook 的当前测试状态。
+    const hook = renderHook(/* hookFactory 创建成交与退货 Hook 测试实例。 */ () => useResaleSales());
+    await act(/* selectAction 先选定采购单并完成候选与退货首读。 */ async () => {
+      await hook.result.current.changePurchaseId(1);
+    });
+    await act(/* registerAction 执行包含取消子串的业务失败并断言原始错误继续抛出。 */ async () => {
+      await expect(hook.result.current.registerSale(saleDraft)).rejects.toBe(businessError);
+    });
+    expect(hook.result.current.error).toBe('前置校验失败：请求已取消订单不可操作');
+    expect(hook.result.current.saving).toBe(false);
+    expect(saleCandidateListMock).toHaveBeenCalledTimes(1);
+    expect(returnListMock).toHaveBeenCalledTimes(1);
+    expect(saleListMock).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+});

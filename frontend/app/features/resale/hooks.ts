@@ -117,8 +117,8 @@ export type ResaleCostSettingsHookResult = {
   persistSettings: (draft: ResaleCostSettingsDraft) => Promise<void>;
 };
 
-// isAbortError 判断取消请求错误，避免用户主动取消或切换筛选时弹出失败提示。
-const isAbortError = (error: unknown): boolean => error instanceof Error && error.message.includes('取消');
+// isAbortError 只精确匹配共享契约层取消文案「请求已取消」，避免把「订单未付款或已取消，不能登记成交」等业务拒绝误判为用户取消而吞掉错误。
+const isAbortError = (error: unknown): boolean => error instanceof Error && error.message === '请求已取消';
 
 // ResaleMarketHookResult 描述手动行情搜索页面需要的账号选项、关键词输入、搜索结果与竞态状态。
 export type ResaleMarketHookResult = {

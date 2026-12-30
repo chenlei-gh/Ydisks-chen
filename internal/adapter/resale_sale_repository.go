@@ -315,6 +315,31 @@ func (r *ResaleSaleRepository) ListLiquidityElapsedSeconds(ctx context.Context, 
 	return liquidityRows, nil
 }
 
+// ListLiquidityObservations 返回该用户截至 nowUnix 的售出与右删失耗时明细，单位是秒。
+// 本适配器只透传已物化的秒差与右删失标记，不在此处计算生存率或中位数。
+func (r *ResaleSaleRepository) ListLiquidityObservations(ctx context.Context, userID int64, nowUnix int64) ([]resaleapp.LiquidityRow, error) {
+	// err 保存装配校验的失败原因。
+	if err := r.validate(); err != nil {
+		return nil, err
+	}
+	// rows、queryErr 保存数据库层合并后的售出与右删失观测及其读取错误。
+	rows, queryErr := r.store.ResaleSales.ListLiquidityObservations(ctx, userID, nowUnix)
+	if queryErr != nil {
+		return nil, queryErr
+	}
+	// observations 保存转换后的应用层耗时观测；初始化为空切片，保证无数据时返回空列表而非 nil。
+	observations := make([]resaleapp.LiquidityRow, 0, len(rows))
+	// row 是当前待转换的数据库观测行。
+	for _, row := range rows {
+		observations = append(observations, resaleapp.LiquidityRow{
+			Category:       row.Category,
+			ElapsedSeconds: row.ElapsedSeconds,
+			Censored:       row.Censored,
+		})
+	}
+	return observations, nil
+}
+
 // 编译期确认适配器同时满足销售单读取端口与流动性明细读取端口。
 var (
 	_ resaleapp.SaleRepository  = (*ResaleSaleRepository)(nil)

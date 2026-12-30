@@ -26,6 +26,10 @@ type OrderWriteTransaction struct {
 	orders *Orders
 	// items 保存商品写入仓储。
 	items *Items
+	// changes 累积本次事务内真正推进状态的订单变化，供提交成功后一次性通知下游。
+	// 事务对象只在持有它的单线程回调内使用，因此本切片不需要额外加锁；
+	// 提交前累积的内容在回滚时整体丢弃，不向调用方暴露未落库的事实。
+	changes []OrderStatusChange
 }
 
 // newOrderWriteUnitOfWork 使用同一数据库连接池和两个窄仓储构造订单写入事务实现。
@@ -66,6 +70,8 @@ func (unit *OrderWriteUnitOfWork) WithTransaction(ctx context.Context, work func
 		return commitErr
 	}
 	committed = true
+	// 提交成功后同步通知下游；回滚或提交失败都不触发，通知只在事实真正落库后发生。
+	unit.orders.notifyAfterCommit(ctx, writeTransaction.changes)
 	return nil
 }
 
@@ -89,18 +95,34 @@ func (transaction *OrderWriteTransaction) UpsertItemBasic(ctx context.Context, r
 
 // UpsertOrder 在当前事务中创建或更新一条订单。
 // ctx 用于取消 SQL；orderID 和 options 的数据校验、乐观锁及方言语义委托给 Orders。
+// 状态真正被推进时把变化追加到事务对象，提交成功后由 WithTransaction 一次性通知下游。
 func (transaction *OrderWriteTransaction) UpsertOrder(ctx context.Context, orderID string, options OrderUpsertOpts) error {
 	if transaction == nil || transaction.transaction == nil || transaction.orders == nil {
 		return errors.New("订单写入事务未初始化")
 	}
-	return transaction.orders.UpsertTx(ctx, transaction.transaction, orderID, options)
+	// change、changed、err 保存本次写入的状态变化事实、状态是否真的被推进以及写入错误。
+	change, changed, err := upsertOrderChange(ctx, transaction.transaction, transaction.orders.Dialect, orderID, options)
+	if err != nil {
+		return err
+	}
+	if changed {
+		transaction.changes = append(transaction.changes, change)
+	}
+	return nil
 }
 
 // UpsertOrders 在当前事务中以最多两条多值 UPSERT 写入订单详情分片。
 // ctx 用于取消 SQL；rows 为空时不产生写入，重复订单和跨账号冲突仍由 Orders 校验。
+// 本批真正推进状态的变化同样追加到事务对象，由 WithTransaction 在提交成功后统一通知。
 func (transaction *OrderWriteTransaction) UpsertOrders(ctx context.Context, rows []BatchOrderUpsert) error {
 	if transaction == nil || transaction.transaction == nil || transaction.orders == nil {
 		return errors.New("订单写入事务未初始化")
 	}
-	return transaction.orders.UpsertManyTx(ctx, transaction.transaction, rows)
+	// changes、err 保存本批真正推进状态的变化集合与写入错误。
+	changes, err := upsertManyOrdersChanges(ctx, transaction.transaction, transaction.orders.Dialect, rows)
+	if err != nil {
+		return err
+	}
+	transaction.changes = append(transaction.changes, changes...)
+	return nil
 }

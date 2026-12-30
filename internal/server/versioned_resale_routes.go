@@ -55,6 +55,8 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		// 上架草稿：草稿本身不发起平台请求，只有 publish 与 delist 会各自发起一次平台请求。
 		r.Get("/api/v1/resale/drafts", s.listResaleDrafts)
 		r.Post("/api/v1/resale/purchases/{purchase_id}/drafts", s.createResaleDraft)
+		// 草稿生效价汇总：静态路由必须注册在 /drafts/{draft_id} 之前，避免被路径参数吞掉；只读本地改价审计。
+		r.Get("/api/v1/resale/drafts/pricing-summary", s.getResaleDraftPricingSummary)
 		r.Get("/api/v1/resale/drafts/{draft_id}", s.getResaleDraft)
 		r.Put("/api/v1/resale/drafts/{draft_id}", s.updateResaleDraft)
 		r.Delete("/api/v1/resale/drafts/{draft_id}", s.deleteResaleDraft)
@@ -92,5 +94,11 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Post("/api/v1/resale/purchases/{purchase_id}/pricing-advice", s.adviseResalePricing)
 		// 面单 OCR：只回填表单草稿，不读写订单、不改发货门禁、不自动确认发货。
 		r.Post("/api/v1/resale/shipping-labels/ocr", s.recognizeResaleShippingLabel)
+
+		// 自动成交与退款对账：全部只读写本地数据库与 user_settings，默认关闭，绝不发起平台请求。
+		r.Get("/api/v1/resale/reconcile/settings", s.getResaleReconcileSettings)
+		r.Put("/api/v1/resale/reconcile/settings", s.putResaleReconcileSettings)
+		r.Get("/api/v1/resale/reconcile/cases", s.listResaleReconcileCases)
+		r.Put("/api/v1/resale/reconcile/cases/{case_id}/status", s.putResaleReconcileCaseStatus)
 	})
 }

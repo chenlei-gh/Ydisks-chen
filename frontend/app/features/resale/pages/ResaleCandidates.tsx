@@ -235,6 +235,8 @@ const ResaleCandidates: React.FC<ResaleCandidatesProps> = ({ libraryImageIDPicke
   const [pendingRemovalId, setPendingRemovalId] = useState<number | null>(null);
   // batchRanking 保存最近一次批量筛选的排序结果；null 表示尚未批量筛选，面板因此不渲染。
   const [batchRanking, setBatchRanking] = useState<ResaleScreeningEntry[] | null>(null);
+  // showPassed 表示是否在候选列表中展示已放弃候选；默认隐藏，但不影响批量筛选使用完整候选集合。
+  const [showPassed, setShowPassed] = useState(false);
 
   // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡候选列表。
   const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
@@ -359,8 +361,12 @@ const ResaleCandidates: React.FC<ResaleCandidatesProps> = ({ libraryImageIDPicke
 
       {batchRanking && <BatchRankingPanel entries={batchRanking} />}
 
+      <div className="flex items-center gap-2">
+        <input id="resale-candidates-show-passed" type="checkbox" checked={showPassed} onChange={/* passedVisibilityChange 只切换本地放弃候选可见性，不发起列表请求。 */ event => setShowPassed(event.target.checked)} />
+        <label htmlFor="resale-candidates-show-passed" className="text-xs text-slate-600">显示已放弃候选</label>
+      </div>
       <div className="grid gap-4">
-        {candidates.map(/* candidate 是当前候选列表中的单条候选。 */ candidate => (
+        {candidates.filter(/* candidate 是当前候选；未勾选时仅隐藏结论为放弃的条目。 */ candidate => showPassed || candidate.decision !== 'pass').map(/* candidate 是通过归档可见性过滤后待渲染的候选。 */ candidate => (
           <CandidateCard
             key={candidate.id}
             candidate={candidate}

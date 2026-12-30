@@ -150,6 +150,26 @@ export default defineConfig({
           if (modulePath.includes('/app/features/resale/pages/ResaleListedItem')) {
             return 'resale-listed-item';
           }
+          // 第十三批从草稿页拆出的编辑弹窗、改价面板、改价审计与共享格式化归入独立静态分片；
+          // 规则必须写在通用 components/ 之前，且精确匹配这四个前缀，避免误伤其他转卖面板或撞 resale-types 规则。
+          if (
+            modulePath.includes('/app/features/resale/components/ResaleDraftEditorModal.') ||
+            modulePath.includes('/app/features/resale/components/ResaleRepricePanel.') ||
+            modulePath.includes('/app/features/resale/components/ResaleRepriceAudit.') ||
+            modulePath.includes('/app/features/resale/components/resaleDraftRepriceFormat.')
+          ) {
+            return 'resale-draft-panels';
+          }
+          // 第十三批新增的自动成交/退款对账适配器、Hook、类型、面板与草稿生效价汇总 Hook 共用独立静态分片；
+          // 草稿页与成交页同时引用这些模块，独立成块避免挤占余量极小的 ResaleDrafts 与 ResaleSales 主分片。
+          if (
+            modulePath.includes('/app/features/resale/reconcileApi.') ||
+            modulePath.includes('/app/features/resale/reconcileHooks.') ||
+            modulePath.includes('/app/features/resale/reconcileTypes.') ||
+            modulePath.includes('/app/features/resale/components/ResaleReconcilePanel.')
+          ) {
+            return 'resale-reconcile';
+          }
           // 第十二批新增的候选带图录入、视觉预填、去噪与三档建议的适配器、Hook、类型与面板共用独立静态分片；
           // 选品池、行情、验货与接口适配器分片余量均已不足 1.2 KiB，独立成块避免挤爆既有预算。
           if (

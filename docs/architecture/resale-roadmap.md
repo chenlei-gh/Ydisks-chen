@@ -3253,7 +3253,322 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
      - 升级 `internal/application/resale/liquidity.go`，将「仍在售未卖出（右删失）」与「滞销下架放弃」纳入统计，用几十行纯 Go Kaplan-Meier 生存曲线无偏计算品类真实中位售出天数与未来 $t$ 天售出概率 $1-S(t)$，消除仅看已售订单导致的周转虚高错觉（无任何在售/已售数据时仍按原口径退化为流动性未知）。
 - **护栏与验收要点**：零新增平台请求；`bundleBoundary.test.ts` 全绿；完整覆盖唯一匹配自动入账、多单歧义拒配、退款联动预警与 KM 右删失边界单测。
 
-#### 9.3.5 第十四批（v2.0-5）：滞销 AI 调价/换题参谋与白名单受护栏托管降价
+##### 9.3.4.1 第十三批设计定稿（2026-12-30 读代码核实后定稿，编码前不可变更的接口与护栏）
+
+**A. 现状与代码事实（已核实，定稿依据）**
+
+1. **冻结基线**：六阶段重构已全部完成，所有永久门禁生效；`docs/architecture/refactoring-master-plan.md` 不改。生产 Go 单文件 **>800 行失败**；`.commentlint/go-baseline.json` 不存在 → Go/TS/TSX 全部新增与修改声明接受严格中文注释检查（每个 `const`/`let` 紧邻上一行独立中文注释，回调参数内联 `/* 参数名 说明 */`，函数/接口方法/字段/参数/返回值/局部变量/循环变量写业务语义，禁「表示错误/表示数量」占位模板）。
+2. **关键文件行数与余量（2026-12-30 实测）**：
+   - `internal/server/application_ports.go` = **655 行**：`ApplicationPorts` 私有字段末尾 `resaleAssistance` 在 `:536`，`ApplicationPortsInput` 末尾 `ResaleAssistance` 在 `:595`，`NewApplicationPorts` 在 `:599-617`。本批只在**末尾**追加可选字段 `resaleReconcile` / `draftPricingSummary` 与对应 Input 字段并赋值，**不进 `validate()` required 列表**。
+   - `internal/server/application_ports_accessors.go`：在 `resaleAssistanceApplication()` 之后、`applicationServiceSet()` 之前追加 accessor。
+   - `internal/server/application_ports_resale.go` = 192 行：**不改 `ResalePort`**（生产交付 `*resaleapp.ServiceSet`，加它不满足的方法会编译失败）；新建 `application_ports_resale_reconcile.go` 定义独立窄端口。
+   - `internal/composition/application_services.go` = **721 行**：`TransportPorts` 在 `:385-405`、`Services` 私有字段同构、`TransportPorts()` 在 `:439` 起（已用 `if services.x != nil { port = services.x }` 防 typed-nil）、`New(dependencies)` 在 `:465-582`。只追加少量字段与末尾装配分支，总行数必须 <800；新 builder 放新文件 `application_services_resale_reconcile.go`（不放 620 行的 `application_services_resale.go`）。
+   - `internal/composition/runtime/server_dependencies.go:204-223`：`server.NewApplicationPorts(server.ApplicationPortsInput{...})` 末尾传入新端口。
+   - `internal/db/orders.go` = **648 行**（余 152 行）：新增回调字段与小 helper 可以，大逻辑放新文件 `internal/db/order_after_commit.go`。
+3. **订单写入路径与 `AfterCommit` 覆盖范围（读码核实）**：
+   - 主流程全部收口到三条 `Upsert` 路径：`Orders.Upsert`（`orders.go:155`）、`Orders.UpsertMany`（`:173`，内部自开 `BeginTx`+`Commit`）与 `OrderWriteUnitOfWork.WithTransaction`（`internal/db/order_write_uow.go:39-70`，内部走 `OrderWriteTransaction.UpsertOrder`/`UpsertOrders`）。调用方包括 WebSocket `event_pipeline.go`、自动化 `center.go`/`action_executor.go`、对账 `reconciliation/service.go`、订单刷新 `refresh_service.go`、导入 `import_service.go`、人工发货 `manual_ship_service.go`、售出恢复 `sold_recovery.go`。
+   - `upsertOrder`（`orders.go:254-328`）CAS 循环内 `:284` 已读出 `existingCookie` 与 `existingStatus`（零额外 SQL）；`len(set)==0` 在 `:302` 提前返回，`n==1` 在 `:321` 返回。抽内部 `upsertOrderChange(...) (OrderStatusChange, bool, error)` 承载原函数体，原 `upsertOrder` 保留原签名包一层丢弃前两返回值；`upsertManyOrdersChanges` 收集 `changed==true` 的变更，原 `upsertManyOrders` 保留签名包一层。
+   - `UpsertTx` / `UpsertManyTx` 在调用方事务内 → **方法内不触发**；`UpsertManyTx` 除 `order_write_uow.go` 外包生产直接调用点仅归属修复低频路径，由下次常规订单同步兜底。`Orders.Patch` / `PatchTx` 与 `OrderWriteTransaction.PatchOrder` 绕过版本 CAS 且生产无业务调用方 → **不在本批 `AfterCommit` 覆盖范围**（登记偏离 50 的补充说明）。
+4. **金额、状态与既有端口事实**：
+   - `GetCandidateOrder`（`db/resale_sales.go:283-306` → `adapter/resale_sale_repository.go:213`）SQL `JOIN cookies c ON c.id=o.cookie_id WHERE c.user_id=? AND o.deleted_at IS NULL AND o.order_id=?` 天然校验归属，未找到映射 `ErrOrderNotFound`；`resaleSaleCandidateModel`（`resale_sale_repository.go:109-130`）已归一 `AmountCents`/`AmountValid`（无效金额 `AmountCents=0`）与 `OrderStatus`，但 SQL 不查 `already_registered` → 判断已登记必须查 `SaleRepository.GetByOrderID`（不存在返回 `ErrSaleNotFound`）。
+   - `SaleService.RegisterSale`（`sales.go:175-252`）要求 `purchase.Status == "listed"`、订单 `CookieID == purchase.ListedCookieID` 且 `ItemID == purchase.ListedItemID`、状态白名单 `pending_ship / shipped / completed / refunding`（`processing/cancelled` 返回 `ErrOrderNotPaid`，其他非白名单返回 `ValidationError`）；**忽略传入 `Sale` 的金额/数量/状态**，用候选订单解析值，`SoldAtUnix == 0` 时用 `s.now()`；事务内 `CreateSale` + `UpdatePurchaseStatus(..., "sold", now)`（`resale_write_uow.go:134` 同步刷新 `updated_at_unix`）。因此自动成交前应用层**必须自己先核** `candidate.AmountValid && candidate.AmountCents > 0` 与 `strings.TrimSpace(candidate.Quantity) == "1"`。
+   - `reprice.go:10-21` 已定义 `RepriceStatusApplied = "applied"`、`RepriceStatusRejected = "rejected"`、`RepriceStatusUncertain = "uncertain"`、`RepriceStatusSkipped = "skipped"`，新代码直接复用，**禁止重复声明同名常量**。
+   - `resale_reprice_events`（`00073`）列：`id, user_id, purchase_id, draft_id, cookie_id, item_id, before_price_cents, after_price_cents, floor_price_cents, status, platform_contacted, reason, created_at_unix`（**无 `updated_at_unix`**，排序用 `ORDER BY created_at_unix DESC, id DESC`）。
+   - `user_settings` 的 `GetForUser`（`internal/db/user_settings.go:39-50`）不存在时返回 `"", nil`，`SetForUser` upsert。`resale_purchases` 有 `updated_at_unix`（`00065` 第 27 行），状态更新会刷新它。
+5. **流动性现状与测试耦合**：
+   - `liquidity.go` 仅 84 行，`LiquidityRow` 现只有 `Category`、`ElapsedSeconds`；`LiquidityReader` 现只有 `ListLiquidityElapsedSeconds(ctx, userID)`；`ProfitService.LiquidityStatsByCategory`（`profits.go:152-159`）调它后走 `liquidityStatsByCategory` → `medianInt64`（偶数均值 floor）。
+   - `medianInt64` 仅被 `liquidity.go:60` 与 `liquidity_test.go:168/:186` 引用，无其他生产调用方。
+   - `LiquidityReader` 生产实现仅 `adapter.ResaleSaleRepository`（`resale_sale_repository.go:296`，编译期断言在 `:321`），测试替身仅 `fakeLiquidityReader`（`fakes_test.go:595-620`）。
+   - `screening.go:475-490` 的 `evaluateLiquidity` 是冻结红线：先看 `SoldCount <= 0` 返回「本账号无同类历史成交，流动性未知」，再看 `MedianDaysToSell <= 0` 返回「成交天数中位数未知」，不得改 `screening.go`。
+6. **HTTP 与契约门禁事实**：
+   - `api/openapi.yaml` 是 YAML（`openapi: 3.1.0`），路径 key 带引号（如 `  "/api/v1/resale/sales":`）；`tools/apicheck` 强制 `operationId` 非空、成功响应、`400` 与 `401`、`security` 非 nil、`document.Validate`；治理另要求 `500` 用 `$ref: '#/components/schemas/ErrorResponse'` 且每个 property 带 `example`（内联 `example: "..."`）。
+   - `operationId` 命名惯例：列表 `getApiV1Resale...`、更新 `putApiV1Resale...`，路径参数拼接为 `By` + 原参数名（首字母保持原样小写，如 `{draft_id}` → `getApiV1ResaleDraftsBydraft_id`）。
+   - `TestOpenAPIRoutesMatchRouter` 要求 YAML 与 `versioned_resale_routes.go` 一一对应（全部挂在 `s.Auth.Middleware` + `auth.RequireAuth` Group 内）；`TestOpenAPISuccessContractCoverage` 要求新场景函数加进 `openapi_response_contract_test.go` 的 `scenarios` 并调 `assertOpenAPISuccessResponse`（或 `assertOpenAPIExpectedStatusResponse`）；`TestOpenAPIOperationsHaveContractScenarios` 用 `newTestServer` 自动打每个 operation 校验响应符合 YAML → 必须保证端口 nil 时的 500 与正常 200/400/404 都在 YAML 声明且成功状态在 `scenarios` 有真实断言。
+   - 会话用 `resaleAssistanceUserID(w, r)`（`resale_assistance_handlers.go:50`）；错误用 `writeErrRequest`；金额转元字符串用 `resaleapp.FormatCents(cents)`。
+7. **前端分片与架构硬门禁（实测）**：
+   - 动态 `import()` / `React.lazy` **只允许在 `app/shell/AuthenticatedShell.tsx`** → 本批「独立分片」用**模块顶层子组件 + 静态 import + `vite.config.ts` `manualChunks`** 实现（偏离 48）。
+   - `vite.config.ts:155-160` 把所有 `/app/features/resale/components/` 归入 `'resale-assist'` → 新组件的 `manualChunks` 规则**必须写在该段之前**并匹配完整文件名，避免误伤 `pages/ResaleListedItemRepricePanel.tsx`。
+   - 页面文件都在 `frontend/app/features/resale/pages/` 下；**禁止在 `pages/` 新增文件**（撞 `featureArchitecture.test.ts` 的 `canonicalPageEntrypoints` 严格集合断言）。新子组件放 `frontend/app/features/resale/components/`。
+   - 只有 `frontend/app/features/resale/api.ts` 允许 import `shared/api-contract/*`；其他适配器从 `./api` 导入 `contractClient`、`runContractRequest` 与 `*Transport` 类型（`api.ts` 只加 type-only import 和 `export type { ... }` re-export，零运行时增量）。禁直接 `fetch(`。
+   - `runContractRequest`（参照 `assistApi.ts:117-122`）：`runContractRequest(signal => contractClient.GET(path, { params: { query }, signal }), options)`；外部 signal 中止抛 `Error('请求已取消')`，超时抛 `'请求超时，请稍后重试'`，非 2xx 抛 `ApiError`。
+   - 既有 chunk 字节实测（预算单位字节，预算值一律不改不放宽）：
+
+| Chunk | 实测字节 | 预算 | 余量 | 本批约束 |
+| --- | ---: | ---: | ---: | --- |
+| `ResaleDrafts` | 28540 | 29696 | **1156** | 拆出弹窗/改价/审计子组件后必须显著下降（正文写的 1,386 余量已过时，登偏离 47） |
+| `ResaleSales` | 18475 | 19456 | **981** | 对账 UI 全放 `'resale-reconcile'` 独立 chunk，`ResaleSales.tsx` 自身增量尽量小 |
+| `ResaleLedger` | 22403 | 24576 | 2173 | 只加默认隐藏开关 |
+| `ResaleInspections` | 11059 | 11264 | 205 | 本批不动 |
+| `ResaleCandidates` | 12482 | 14336 | 1854 | 只加默认隐藏开关 |
+| `Settings` | 32734 | 32768 | **34** | 严禁往 Settings 放任何开关或面板 |
+| `resale-api` | 15471 | 16384 | 913 | `api.ts` 仅 type-only re-export |
+| `resale-runtime` | 21266 | 23552 | 2286 | 仅改 `hooks.ts` 的 `isAbortError`；新 Hook 归新 chunk |
+| `resale-types` / `resale-format` / `resale-assist` | 6029 / 5317 / 18272 | 8192 / 8192 / 24576 | 2163 / 2875 / 6304 | 既有预算不改 |
+
+**B. 自动成交与退货对账（默认关闭，零新增平台请求）**
+
+1. **迁移 `00078_resale_reconcile_cases.sql`**（SQLite / MySQL / PostgreSQL 三方言编号与最终结构一致）：
+   - 列：`id`（SQLite `INTEGER PRIMARY KEY AUTOINCREMENT` / MySQL `BIGINT AUTO_INCREMENT PRIMARY KEY` / PG `BIGSERIAL PRIMARY KEY`）、`user_id BIGINT NOT NULL`、`case_type VARCHAR(32) NOT NULL`、`order_id VARCHAR(128) NOT NULL`、`cookie_id VARCHAR(128) NOT NULL DEFAULT ''`、`item_id VARCHAR(128) NOT NULL DEFAULT ''`、`purchase_id BIGINT NOT NULL DEFAULT 0`、`sale_id BIGINT NOT NULL DEFAULT 0`、`order_status VARCHAR(32) NOT NULL DEFAULT ''`、`amount_cents BIGINT NOT NULL DEFAULT 0`、`reason VARCHAR(255) NOT NULL DEFAULT ''`、`status VARCHAR(16) NOT NULL DEFAULT 'pending'`、`active_key VARCHAR(191) NULL`（**可空、无 DEFAULT**；pending 时为 `"<user_id>:<case_type>:<order_id>"`，结案置 `NULL`；三方言唯一索引均允许多个 NULL）、`created_at_unix BIGINT NOT NULL`、`updated_at_unix BIGINT NOT NULL`。不加外键与 CHECK（与 `00073` 口径一致，状态白名单由应用层校验）。
+   - 索引：唯一索引 `uk_resale_reconcile_active (active_key)` 与普通索引 `idx_resale_reconcile_user_status (user_id, status, updated_at_unix)`。**MySQL 索引写表内** `UNIQUE KEY` / `KEY`，Down 段**只写** `DROP TABLE resale_reconcile_cases`（`tools/migrationcheck` 对表内索引单独 `DROP INDEX` 即使同段有 `DROP TABLE` 也不豁免）；SQLite / PG 索引写表外 `CREATE UNIQUE INDEX` / `CREATE INDEX`，Down 先 `DROP INDEX`（PG 带 `IF EXISTS`）再 `DROP TABLE`，格式对齐 `00073`。
+2. **开关与存储**：KV key 常量 `reconcileSettingsKey = "resale_auto_reconcile_enabled"`，值为 `"true"` 才开启（不存在或 `"false"` 均关闭）。PUT 开关只写 KV，**不回溯扫描历史订单**。HTTP GET 开关时存储查询报错返回 500（让用户感知读取失败）；后台订单观测路径读取开关报错时 **fail-closed 记 Warn 跳过且不向订单写入方抛错**。
+3. **`AfterCommit` 链路（不阻塞平台、不丢当次回调）**：
+   - `internal/db` 新增 `OrderStatusChange{OrderID, CookieID, FromStatus, ToStatus string}` 与 `Orders.AfterCommit func(ctx context.Context, changes []OrderStatusChange)`（只 import 标准库，绝不 import `resaleapp`）。`FromStatus`/`ToStatus` 经 `NormalizeOrderStatus` 归一；`statusChanged = current.OrderStatus != "" && NormalizeOrderStatus(existingStatus.String) != NormalizeOrderStatus(current.OrderStatus)`；`CookieID` 取 `opts.CookieID` 非空优先、否则 `existingCookie.String`。`OrderWriteTransaction` 加私有字段 `changes []OrderStatusChange`（注释写明事务对象仅在回调单线程内使用），`UpsertOrder`/`UpsertOrders` 追加 `changed==true` 的项；`WithTransaction` 在 `Commit()` 成功且 `committed = true` 之后调用 `notifyAfterCommit`。
+   - `notifyAfterCommit`（`internal/db/order_after_commit.go`）：`o == nil || o.AfterCommit == nil || len(changes) == 0` 直接返回；按 `OrderID` 去重保留最后一条、硬截断到 200 条；`defer func() { _ = recover() }()` 保护；若 `ctx.Err() != nil` 跳过（留给下次同步）；同步调用回调。`store.Orders` 与 `OrderWriteUnitOfWork.orders` 共享同一 `*Orders` 指针，启动期赋值一次后只读安全。
+   - 桥接放新文件 `internal/adapter/resale_order_observer.go`，给 `ResaleDependencies` 加方法 `InstallOrderStatusObserver(observer func(ctx context.Context, userID int64, changes []resaleapp.OrderStatusObservation))`（`d == nil || d.store == nil || d.store.Orders == nil || observer == nil` 直接返回）：设置 `d.store.Orders.AfterCommit`，闭包内 `defer recover()`、`context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)`（`ctx == nil` 时用 `context.Background()`）；用本批次内 `map[string]int64` 缓存 `cookieID → userID`（通过窄端口 `ResolveOwnerID(ctx, cookieID)` 调 `store.Cookies.GetOwnerID`），`cookieID == ""` 或查不到归属直接跳过该单（**绝不跨用户匹配**）；按 `userID` 分组调用 `observer`，错误只 `slog.Warn` 不外抛。
+4. **应用层模型与窄端口**（新文件 `internal/application/resale/reconcile.go`，必要时拆 `reconcile_cases.go`，每文件 <800 行；不 import `internal/db`、`net/http`）：
+   - 常量：`ReconcileCaseTypeAutoSale = "auto_sale_review"`、`ReconcileCaseTypeReturn = "return_reconcile"`、`ReconcileCaseStatusPending = "pending"`、`ReconcileCaseStatusResolved = "resolved"`、`ReconcileCaseStatusDismissed = "dismissed"`、`MaxReconcileOrdersPerBatch = 200`、`maxReconcileReasonRunes = 255`。哨兵错误 `ErrReconcileCaseNotFound = errors.New("对账待办不存在")` 定义在 `reconcile.go`（不改 `errors.go`）。
+   - `OrderStatusObservation{OrderID, FromStatus, ToStatus string}`；`ReconcileCase` 字段与表列对应（`ID, UserID int64`、`CaseType, OrderID, CookieID, ItemID string`、`PurchaseID, SaleID int64`、`OrderStatus string`、`AmountCents int64`、`Reason, Status string`、`CreatedAtUnix, UpdatedAtUnix int64`，内部 `ActiveKey` 字段可保留供仓储去重但不进 HTTP DTO）；`ReconcileNotification{CookieID, OrderID, ItemID, Action, Reason, IdempotencyKey string}`。
+   - 窄端口（消费者定义在 `reconcile.go`）：
+     - `ReconcileOrderReader`：`GetCandidateOrder(ctx, userID, orderID) (SaleCandidate, error)`、`GetByOrderID(ctx, userID, orderID) (Sale, error)`（`*SaleRepository` / `ResaleSaleRepository` 天然满足）。
+     - `ReconcileListedLookup`：`ListListedPurchaseIDs(ctx, userID int64, cookieID, itemID string, limit int) ([]int64, error)`；DB 新 SQL：`SELECT id FROM resale_purchases WHERE user_id=? AND listed_cookie_id=? AND listed_item_id=? AND status='listed' ORDER BY id ASC LIMIT ?`（应用层传 `limit=2`）。
+     - `ReconcileCaseStore`：`GetPendingByActiveKey(ctx, userID int64, activeKey string) (ReconcileCase, error)`（不存在返回 `ErrReconcileCaseNotFound`）、`CreateReconcileCase(ctx, c ReconcileCase) (ReconcileCase, bool, error)`、`ListReconcileCases(ctx, userID int64, status string, limit int) ([]ReconcileCase, error)`、`UpdateReconcileCaseStatus(ctx, userID, id int64, status string, nowUnix int64) (ReconcileCase, error)`。仓储所有查询/更新都带 `WHERE user_id=?`。`CreateReconcileCase` 在单事务内先 `SELECT ... WHERE active_key=? AND status='pending'`，没有再 `INSERT`，捕获唯一冲突后回滚再按 `active_key` 回查已有 pending 行返回 `(row, false, nil)`（不解析驱动错误串，三方言通用）。
+     - `ReconcileSettingsStore`：`GetReconcileSetting(ctx, userID int64, key string) (string, error)`、`SetReconcileSetting(ctx, userID int64, key, value string) error`。
+     - `ReconcileSaleRegistrar`：`RegisterSale(ctx context.Context, userID, purchaseID int64, input Sale) (Sale, error)`（`*SaleService` 满足）。
+     - `ReconcileNotifier`：`NotifyReconcileCase(ctx context.Context, n ReconcileNotification) error`。
+   - `NewReconcileService(cases ReconcileCaseStore, orders ReconcileOrderReader, listed ReconcileListedLookup, settings ReconcileSettingsStore, sales ReconcileSaleRegistrar, notifier ReconcileNotifier, now func() int64, logger *slog.Logger) (*ReconcileService, error)`：`cases/orders/listed/settings/sales` 任一为 nil 返回构造错误；`notifier` 允许 nil；`logger` nil 时用 `slog.Default()`。`ReconcileService` 无内部可变状态，可并发调用。
+5. **`ObserveCommittedOrders(ctx, userID int64, changes []OrderStatusObservation)` 规则（写死）**：
+   1. `userID <= 0` 或 `len(changes) == 0` 直接返回；读一次开关（整批只读一次），`err != nil` 或 `value != "true"` 直接返回。
+   2. 同批按 `OrderID` 合并：保留**第一条非空 `FromStatus`** 与**最后一条 `ToStatus`**，若二者相等则视为净无变化跳过该单；按 `OrderID` 升序排序保证确定性；超过 200 条硬截断并记 Warn（不后台排队、不重试风暴）。
+   3. **退款联动**（先于自动成交判断）：当 `(to == "refunding" && from != "refunding")` **或** `(to == "cancelled" && (from == "pending_ship" || from == "shipped" || from == "completed" || from == "refunding"))` 时：调 `GetByOrderID`；`err == nil && !sale.Returned` → 幂等确保建 `return_reconcile` case（`purchase_id = sale.PurchaseID`、`sale_id = sale.ID`、`order_status = to`、`amount_cents = sale.AmountCents`、`cookie_id = sale.CookieID`、`item_id = sale.ItemID`，reason 说明「订单进入退款/关闭流程，请核对并登记退货」，rune 截断 ≤255）；`errors.Is(err, ErrSaleNotFound)` → 不建；其他错误记 Warn 跳过。**绝不调用 `AddReturn`**。`to == "cancelled"` 不再进入自动成交分支。
+   4. **自动成交**：仅当 `to ∈ {"pending_ship", "shipped", "completed"}` 时执行（偏离 51）：
+      - 先 `GetByOrderID`：`err == nil`（已登记销售）直接跳过；非 `ErrSaleNotFound` 错误记 Warn 跳过。
+      - `GetCandidateOrder` 失败记 Warn 跳过。
+      - `ListListedPurchaseIDs(ctx, userID, candidate.CookieID, candidate.ItemID, 2)`：
+        - **0 条** → **静默跳过，不建 case、不发通知**（可能是非转卖自卖订单或早已下架，防刷屏核心护栏）。
+        - **≥2 条** → 建 `auto_sale_review` case（`purchase_id` 填 `purchaseIDs[0]` 仅作线索，reason「同账号同商品存在多条在售采购单，无法唯一匹配」）+ 首次创建发通知。
+        - **恰好 1 条**：`strings.TrimSpace(candidate.Quantity) != "1"` → 建 case（reason「订单数量非单件，需人工核对后登记」）+ 通知；`!candidate.AmountValid || candidate.AmountCents <= 0` → 建 case（reason「订单金额无法解析或不大于零，需人工核对」）+ 通知；否则调 `RegisterSale(ctx, userID, purchaseIDs[0], Sale{OrderID: orderID, SoldAtUnix: 0})`：
+          - 成功 → 自动入账，不建 case、不发预警通知。
+          - `errors.Is(err, ErrSaleAlreadyExists)` → 幂等成功，静默跳过。
+          - `*ValidationError`、`ErrOrderNotPaid`、`ErrPurchaseNotFound`（确定性业务拒绝）→ 建 `auto_sale_review` case（reason「自动登记未通过业务校验，需人工核对」）+ 通知。
+          - 其他错误（瞬时 DB 故障等）→ 只记 Warn，**不建 case**，留给下次订单同步重试。
+   5. **去重与通知顺序**：`activeKey = fmt.Sprintf("%d:%s:%s", userID, caseType, orderID)`（最长约 166 字符 < `VARCHAR(191)`）。仓储 `CreateReconcileCase` 返回 `created bool`；**仅当 `created == true && notifier != nil`** 时调 `NotifyReconcileCase`（`Action` 用固定中文「核对自动成交结果」或「核对退款退货」，`IdempotencyKey = fmt.Sprintf("resale-reconcile-case-%d", saved.ID)`）。通知报错仅 `logger.Warn`，不回滚 case、不向外抛错。适配器包装 `(*notify.Notifier).NotifyManualIntervention(ctx, "order_paid", n.CookieID, n.OrderID, n.ItemID, "", n.Action, n.Reason, "", n.IdempotencyKey)`，内部 notifier 为 nil 时直接返回 nil（`resale_reconcile_cases` 表是 UI 待办唯一权威来源）。
+6. **人工结案**：`SetReconcileCaseStatus(ctx, userID, caseID int64, target string) (ReconcileCase, error)`：`target` 只允许 `resolved` / `dismissed`（否则返回 `invalid(...)` → HTTP 400）；先读现有 case，若 `existing.Status == target` 直接返回 `existing`（严格幂等）；否则更新 `status=target, active_key=NULL, updated_at_unix=now`；`caseID <= 0` 或不存在/跨用户返回 `ErrReconcileCaseNotFound`（HTTP 404）。终态互改以最后一次人工操作为准。
+
+**C. 含右删失 Kaplan-Meier 流动性（修复幸存者偏差）**
+
+1. **`LiquidityRow` 扩展**：新增 `Censored bool`（`false` = 售出事件，零值兼容既有 `LiquidityRow` 字面量；`true` = 右删失）。`LiquidityReader` **保留** `ListLiquidityElapsedSeconds` 方法签名不变，新增 `ListLiquidityObservations(ctx context.Context, userID int64, nowUnix int64) ([]LiquidityRow, error)`（`nowUnix` 由 `ProfitService` 注入时钟 `s.now()` 传入，三方言一致且测试可固定时钟）。
+2. **DB 观测查询**：新文件 `internal/db/resale_liquidity_observations.go` 给 `*ResaleSales` 加 `ListLiquidityObservations(ctx, userID, nowUnix int64) ([]ResaleSaleLiquidityObservation, error)`，新 struct `{Category string; ElapsedSeconds int64; Censored bool}`（不改 `resale_sales.go` 的 `ResaleSaleLiquidityRow`）：
+   - SQL 1（售出事件，与既有 SQL 同口径）：`SELECT COALESCE(p.category,''), CASE WHEN s.sold_at_unix > p.listed_at_unix THEN s.sold_at_unix - p.listed_at_unix ELSE 0 END FROM resale_sales s JOIN resale_purchases p ON p.id=s.purchase_id AND p.user_id=s.user_id WHERE s.user_id=? AND s.returned=0 AND p.listed_at_unix > 0 ORDER BY s.sold_at_unix DESC, s.id DESC LIMIT ?`（`resaleSaleMaxLimit`=500），Go 中置 `Censored=false`。
+   - SQL 2（右删失合并）：`SELECT COALESCE(p.category,''), CASE WHEN p.status='listed' THEN (? - p.listed_at_unix) ELSE (p.updated_at_unix - p.listed_at_unix) END FROM resale_purchases p WHERE p.user_id=? AND p.listed_at_unix > 0 AND p.status IN ('listed','abandoned') ORDER BY p.updated_at_unix DESC, p.id DESC LIMIT ?`（`LIMIT 500`），扫描后 `Censored=true`（`abandoned` 删失时刻近似取 `updated_at_unix`，登偏离 52；两条 SQL 各自 LIMIT 500 防在售删失挤出售出窗口）。`adapter.ResaleSaleRepository` 实现 `ListLiquidityObservations` 并同步实现编译期接口断言与测试；`fakes_test.go` 的 `fakeLiquidityReader` 分别记录 `calls` 与 `observationCalls`。
+3. **统一 KM 口径（不分叉）**：
+   - 新文件 `internal/application/resale/liquidity_km.go` 定义 `LiquiditySurvivalStats{SoldCount int; CensoredCount int; MedianDaysToSell int; MedianReached bool; SellProb7DaysBps int; SellProb14DaysBps int; SellProb30DaysBps int}` 与纯函数 `liquiditySurvivalByCategory(rows []LiquidityRow, category string) LiquiditySurvivalStats`。
+   - 过滤：`normalizeText(category) == ""` 返回零值；仅保留 `normalizeText(row.Category) == normalizedCategory && row.ElapsedSeconds > 0` 的观测；无有效观测返回零值。按 `ElapsedSeconds` 升序分组处理时间点 `t`：风险集 `n` = 当前剩余未处理观测总数（**含 `ElapsedSeconds == t` 的删失观测**），`d` = 该时刻 `Censored == false` 条数，`c` = 该时刻 `Censored == true` 条数；若 `d > 0`：`S *= float64(n-d) / float64(n)`，`SoldCount += d`，若 `!medianReached && S <= 0.5+1e-12` 则 `MedianDaysToSell = max(1, int(floorDivide(t, secondsPerDay)))`、`MedianReached = true`；然后从样本移除该时刻全部 `d+c` 条观测。处理完所有时刻后 `CensoredCount` = 全部右删失观测数。`t` 日售出概率（`t ∈ {7, 14, 30}`）：取最大的 `<= t*86400` 的事件时刻对应的生存概率 `S`（若所有事件时刻都 `> t*86400` 则 `S=1`），`bps = int(math.Round((1-S)*10000))` 并 clamp 到 `[0, 10000]`。
+   - `medianInt64` 从 `liquidity.go` **移除**，同步移除 `liquidity_test.go` 中 `TestMedianInt64HandlesOddAndEvenCounts` 等纯 `medianInt64` helper 测试并改写为 KM 中位数边界测试（登记偏离 52，理由：统一 KM 口径消除双口径分叉，避免无引用死代码拉低覆盖率）。
+   - `ProfitService` 新增 `LiquiditySurvivalByCategory(ctx, userID, category) (LiquiditySurvivalStats, error)`（调 `s.liquidity.ListLiquidityObservations(ctx, userID, s.now())`，读取出错原样上抛）；`LiquidityStatsByCategory` 改为调 `LiquiditySurvivalByCategory` 并映射 `LiquidityStats{SoldCount: survival.SoldCount, MedianDaysToSell: medianDaysOrZero}`（仅当 `survival.MedianReached` 时填 `MedianDaysToSell`，否则 0；`CensoredCount` 不塞进 `SoldCount`）。`liquidity.go` 的 `liquidityStatsByCategory` 改为基于 KM 的薄封装（或直接移除由 `LiquiditySurvivalByCategory` 统一调用 KM 纯函数，须同步更新 `liquidity_test.go` 引用并保证无未覆盖死代码）。
+   - **旧测试期望修正（非弱化断言，属口径修正并补更强边界测试，登偏离 52）**：`liquidity_test.go` 中 `[7*86400, 9*86400]` 无删失偶数样本期望由 `8` 改为 **`7`**（KM 中位数 = 首个 `S(t) <= 0.5` 的事件时间，无删失偶数样本为下中位数；`[86400, 172800]` 期望 `1` 不变）；`TestProfitServiceLiquidityStatsByCategoryReadsRows` 的 `liquidity.calls == 1` 改为断言 `observationCalls == 1`（且旧方法 `calls == 0`），`fakeLiquidityReader.rows` 写入观测切片。`screening.go` 不改：`SoldCount == 0`（即使存在删失观测）仍命中「本账号无同类历史成交，流动性未知」，`MedianReached == false` 且 `SoldCount > 0` 时 `MedianDaysToSell = 0` 命中「成交天数中位数未知」——不新增 HTTP 端点暴露 `1-S(t)` 概率（避免额外 OpenAPI 与分片预算）。
+
+**D. 前端拆包、体验收口与 §7 小项**
+
+1. **`ResaleDrafts.tsx`（`pages/ResaleDrafts.tsx`，现 918 行）拆分为 3 个模块顶层子组件**（全部放 `frontend/app/features/resale/components/`，静态 import，禁止嵌套定义在父组件内）：
+   - `ResaleDraftEditorModal.tsx`：承接新建/编辑草稿的 `createPortal` 弹窗（保留全部输入 `id`、`htmlFor`、label 文案与按钮文案）。
+   - `ResaleRepricePanel.tsx`：承接草稿改价卡片/面板（保留 `RESALE_REPRICE_PRICE_LABEL = '目标价（元）'`、`RESALE_REPRICE_CONFIRM` 及既有按钮文案）。
+   - `ResaleRepriceAudit.tsx`：承接改价审计列表（先读 `ResaleDrafts.test.tsx` 锁定既有断言文案；若旧测试断言了误导性文案则最小更新测试并如实记录；对 `AfterPriceCents` 展示语义按 `status` 区分：`applied` 为生效价，`uncertain` 且 `after_price !== '0.00'` 为未确认回读价，其余为未生效/价格未变）。
+   - 纯展示常量/helper（如 `describeRepriceFailure`、`parseDraftMoneyCents`）若被多个子组件共用，放到 `components/resaleDraftRepriceFormat.ts`（同归 `'resale-draft-panels'` chunk）或就近保留单一归属，避免循环 import。
+   - `manualChunks` 规则（写在 `vite.config.ts:155` 通用 `components/` 规则**之前**，精确匹配文件名前缀）：`ResaleDraftEditorModal.` / `ResaleRepricePanel.` / `ResaleRepriceAudit.` / `resaleDraftRepriceFormat.` → `'resale-draft-panels'`。
+2. **草稿卡片显示生效价与改价次数**：
+   - 汇总只含有过 `applied` 或 `uncertain` 改价事件的草稿。应用层 `DraftPricingSummaryService`（新文件 `internal/application/resale/draft_pricing_summary.go`）窄端口：`ListDraftPriceBaselines(ctx, userID) ([]DraftPriceBaseline, error)`（`DraftPriceBaseline{DraftID int64; PriceCents int64}`，SQL `SELECT id, price_cents FROM resale_drafts WHERE user_id=? LIMIT 500`）与 `ListRecentDraftRepriceOutcomes(ctx, userID, limit) ([]DraftRepriceOutcomeRow, error)`（SQL `SELECT draft_id, status, after_price_cents FROM resale_reprice_events WHERE user_id=? AND draft_id > 0 AND status IN ('applied','uncertain') ORDER BY created_at_unix DESC, id DESC LIMIT ?`，应用层传 `limit=10000`，注释说明单账号日上限 10 次正常远低于此上限；DB 侧放新文件 `internal/db/resale_reprice_summary.go` 两个方法或合并查询方法由 adapter 适配）。
+   - 分组规则（保持 SQL 倒序遍历）：按 `draft_id` 分组；在 `ListDraftPriceBaselines` 找不到该 `draft_id` 时跳过（防脏数据）；`OriginalPriceCents` = 草稿 `PriceCents`；`RepriceCount` = `applied` 条数；`UncertainCount` = `uncertain` 条数；`EffectivePriceCents` = **最新一条 `applied` 且 `after_price_cents > 0`** 的 `after_price_cents`（`after_price_cents <= 0` 的脏行不当生效价），没有这样的 `applied` 时回落 `OriginalPriceCents`（保证只有 `uncertain` 的草稿显示原价为当前参考生效价）。输出按 `DraftID` 升序排序保证确定性。
+   - 前端 `useResaleDraftPricingSummaries(): { summaries: Record<number, ResaleDraftPricingSummary>; error: string }` 实现在 `reconcileHooks.ts`（与对账 Hook 同归 `'resale-reconcile'` chunk），在 `ResaleDrafts.tsx` 拆包完成后由**主代理统一收口挂载**（避免多人同写 `ResaleDrafts.tsx`）：草稿卡片在原发布价下方并列展示「当前平台生效价：¥xxx」与「已生效改价 N 次」（有 `UncertainCount > 0` 时附「含 M 次未确认改价」；无改价记录的草稿不显示额外改价行），`summaries` 拉取失败只显示轻量提示不阻断草稿编辑。
+3. **三处默认隐藏归档项开关**（纯前端渲染时 `.filter`，不存派生 state、不无理由 `useMemo`、不新增请求、不改列表 API；勾选状态是本地 UI `useState` 默认 `false`；偏离 49）：
+   - `ResaleDrafts.tsx`：默认隐藏 `status === 'delisted'`，checkbox 文案「显示已下架草稿」（由主代理收口挂载或 T4 在拆包后加，写集归主代理收口 `ResaleDrafts.tsx` 时统一加）。
+   - `ResaleLedger.tsx`：默认隐藏 `status === 'abandoned'`（`sold`/`returned` 不隐藏），checkbox 文案「显示已放弃采购单」。
+   - `ResaleCandidates.tsx`：默认隐藏 `candidate.decision === 'pass'`（`types.ts:291` 已核实 `ResaleCandidateDecision = 'buy' | 'watch' | 'pass' | ''`），checkbox 文案「显示已放弃候选」。
+4. **对账面板与退货预填（落点 `pages/ResaleSales.tsx`「成交与退货」页，偏离 53）**：
+   - 新 `components/ResaleReconcilePanel.tsx` 承担全部对账 UI（独立 chunk `'resale-reconcile'`）：
+     - 自动对账开关 checkbox（文案「开启唯一匹配订单自动成交与退款对账（默认关闭）」），加载/保存失败显示页内提示。
+     - 待人工核对列表（含 `return_reconcile` 琥珀色高亮边框/徽标「退款退货待核对」与按钮「按此单预填退货」；`auto_sale_review` 徽标「成交入账待核对」；每条提供「结案」与「忽略」按钮分别调 `resolved` / `dismissed`）。
+     - props 至少包含：`refreshToken`（`saveReturn` 成功后递增以触发重新拉取）、`onPrefillReturn(item: ResaleReconcileCase)`；Hook 内部处理请求取消与代次保护（切换/卸载后晚到响应不得覆盖新状态）。
+   - `ResaleSales.tsx` 只做薄接线（控制自身增量）：`activeReconcileCaseId` 本地 state、`handlePrefillReturn(item)` 回调（先 `void changePurchaseId(item.purchaseId).catch(() => undefined)` 或 `await`，再将 `returnDraft` 预填为 `{ saleId: item.saleId, kind: 'sell_return', responsibility: '', refund: '0.00', actualLoss: '0.00', note: '关联订单 ' + item.orderId + ' 退款对账', occurredAt: 0 }`（先核对 `returnDraft` 实际字段名，以 `ResaleSales.tsx` 现有 `openReturnEditor` 的初始结构为准），`setReturnEditorOpen(true)`，记录 `activeReconcileCaseId = item.id`）；`saveReturn` 在 `await addReturn(returnDraft)` 成功后：若 `activeReconcileCaseId !== null`，调用结案 API（经 `reconcileApi` 或 Hook 暴露的方法）将该 case 置 `resolved` 并递增 `refreshToken`；结案失败提示「退货已登记，但对账项结案失败，请手动结案」，**不重新打开已关闭的浮窗、不重复提交 `addReturn`**；成功后清空 `activeReconcileCaseId`。用户手动点击原「登记退货」按钮（`openReturnEditor`）时同步把 `activeReconcileCaseId` 置 `null`。`refund` 预填 `'0.00'` 而非整单成交额，防止误把全额当退款额。
+5. **`manualChunks` 与预算**：
+   - `reconcileApi.` / `reconcileHooks.` / `reconcileTypes.` / `components/ResaleReconcilePanel.` → `'resale-reconcile'`（这些前缀不会撞既有 `resale/api.`、`hooks.`、`types.` 规则；两条新规则均写在通用 `components/` 规则之前）。
+   - `bundleBoundary.test.ts` `PAGE_CHUNK_BUDGETS` **只追加两个 key，不改任何既有预算数值**：`'resale-draft-panels': 24 * 1024`、`'resale-reconcile': 20 * 1024`；`make frontend` 后实测确认每个 key 只匹配 **1 个** chunk 且字节 ≤ 预算（若实测体积更小可在实现期按实测收紧预算并在 K.1 记录，但绝不超过上述初值）。
+6. **§7 小项收口**：
+   - `frontend/app/features/resale/hooks.ts:121` `isAbortError` 改为精确匹配 `error instanceof Error && error.message === '请求已取消'`（上方中文注释同步更新说明只精确匹配共享契约层取消文案）；`delivery-templates/hooks.ts:24` 不在本批范围不改。补 `hooks.test.ts` 回归：`useResaleSales` 的 `registerSale` / `addReturn` 在 reject `new Error('订单未付款或已取消，不能登记成交')` 时错误文案如实写入 `error` state 且不触发假成功；reject `new Error('请求已取消')` 时 `error` 保持 `''`。
+   - 注释修正：`internal/db/resale_reprice.go:29` `AfterPriceCents` 注释改为「改价后平台实际生效售价（分）：`applied` 为确认生效价；`skipped`/`rejected` 为 0；`uncertain` 可能带未确认回读价或 0」；`:64` 截断注释改为如实说明超出 `limit`/硬上限部分直接截断、响应为裸数组不携带 `truncated`/`has_more`；`internal/server/resale_reprice_handlers.go:153` 同步去掉「截断可在响应里被感知」的错误承诺；`api/openapi.yaml` `ResaleRepriceEvent.after_price` 描述同步改为「改价后平台实际生效售价，元，两位小数；`applied` 为确认生效价，`uncertain` 可能为未确认回读价，`skipped`/`rejected` 或未生效时为 `"0.00"`」并重新 `api:generate`。
+   - 批量「零平台请求」结构性守护测试（新文件 `internal/application/resale/market_batch_guard_test.go`）：
+     - AST 结构断言：`screening.go` 所在包中 `ScreeningService` 的字段类型与 `screening.go` 的 import 列表不得包含 `mtop` / `browser` / `net/http`；`ReconcileService` 字段与 `reconcile.go` import 同样不得包含 `mtop` / `browser` / `net/http` / `internal/xianyu`。
+     - 行为断言：构造超过上限的批量筛选输入（沿用 `screen-batch` 既有上限常量）或批量 `ObserveCommittedOrders`（>200 单），用计数仓储替身断言仓储调用次数有硬上限且 `reprice` / 平台搜索端口调用次数为 **0**（`ScreeningService` 的 `samples` 若只读本地样本仓储则计数只来自本地 fake，测试同时断言不存在任何 `mtop.Client` 依赖注入点）。
+
+**E. HTTP 接口与命名 DTO（5 个端点，全部 `/api/v1` + 认证 Group）**
+
+所有请求/响应使用具名 DTO（定义在 `internal/server/resale_reconcile_dto.go`），统一错误 envelope（`ErrorResponse`），`security: [{cookieAuth: []}]`，每个 schema property 带 `example`，响应声明 `200`、`400`、`401`、`500`（含 `{case_id}` 的 PUT 另声明 `404`），handler 内端口 nil 一律返回 **500**（纯本地 DB 能力，参照偏离 46 去噪/定价先例）。
+
+| # | 方法 & 路径 | `operationId` | 请求 | 200 响应 | 错误语义 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `GET /api/v1/resale/reconcile/settings` | `getApiV1ResaleReconcileSettings` | 无 | `ResaleReconcileSettingsResponse{enabled bool}` | 未登录 401；端口 nil / 存储读取失败 500 |
+| 2 | `PUT /api/v1/resale/reconcile/settings` | `putApiV1ResaleReconcileSettings` | `ResaleReconcileSettingsRequest{enabled *bool}`（`required: [enabled]`） | `ResaleReconcileSettingsResponse` | JSON 非法 / 未知字段（`DisallowUnknownFields`）/ `enabled` 缺失为 nil → 400；未登录 401；端口 nil / 写入失败 500 |
+| 3 | `GET /api/v1/resale/reconcile/cases` | `getApiV1ResaleReconcileCases` | query `status` 可选，默认 `"pending"`，允许 `pending`/`resolved`/`dismissed`/`all` | **裸数组** `[]ResaleReconcileCaseResponse`（非 nil，空为 `[]`） | `status` 非白名单 400；未登录 401；端口 nil / 读取失败 500 |
+| 4 | `PUT /api/v1/resale/reconcile/cases/{case_id}/status` | `putApiV1ResaleReconcileCasesBycase_idStatus` | path `case_id`（integer int64）；body `ResaleReconcileCaseStatusRequest{status string}`（enum `[resolved, dismissed]`，required） | `ResaleReconcileCaseResponse` | `case_id` 非正整数 / body 非法 / `status` 非两终态 → 400；未登录 401；跨用户或不存在 → 404；端口 nil / 存储失败 500 |
+| 5 | `GET /api/v1/resale/drafts/pricing-summary` | `getApiV1ResaleDraftsPricingSummary` | 无 | **裸数组** `[]ResaleDraftPricingSummaryResponse`（非 nil，空为 `[]`） | 未登录 401；端口 nil / 读取失败 500 |
+
+- `ResaleReconcileCaseResponse`（全部 `required`）：`id`（int64）、`case_type`（string，enum `[auto_sale_review, return_reconcile]`）、`order_id`（string）、`cookie_id`（string）、`item_id`（string）、`purchase_id`（int64）、`sale_id`（int64）、`order_status`（string）、`amount`（string，元两位小数，`resaleapp.FormatCents`）、`reason`（string）、`status`（string，enum `[pending, resolved, dismissed]`）、`created_at`（int64，Unix 秒）、`updated_at`（int64，Unix 秒）。`active_key` 不暴露。
+- `ResaleDraftPricingSummaryResponse`（全部 `required`）：`draft_id`（int64）、`original_price`（string，元两位小数）、`effective_price`（string，元两位小数）、`reprice_count`（int）、`uncertain_count`（int）。
+- 路由在 `versioned_resale_routes.go` 的认证 Group 内注册；`/drafts/pricing-summary` 静态路由写在 `/drafts/{draft_id}` 之前。
+- 端口接口（`application_ports_resale_reconcile.go`）：
+  - `ResaleReconcilePort`：`GetReconcileEnabled(ctx, userID) (bool, error)`、`SetReconcileEnabled(ctx, userID, enabled) error`、`ListReconcileCases(ctx, userID, statusFilter) ([]resaleapp.ReconcileCase, error)`、`SetReconcileCaseStatus(ctx, userID, caseID int64, status string) (resaleapp.ReconcileCase, error)`。
+  - `ResaleDraftPricingSummaryPort`：`ListDraftPricingSummaries(ctx, userID) ([]resaleapp.DraftPricingSummary, error)`。
+  - `ListReconcileCases` 的仓储硬上限 200，排序 `updated_at_unix DESC, id DESC`；`status == "all"` 时不加 status 过滤，其余按精确 status 过滤。
+- 契约测试：`openapi_response_contract_test.go` 的 `scenarios` 必须新增覆盖上述 5 个 `operationId` 成功 200 的场景函数（真实 Router + 登录 Cookie + `assertOpenAPISuccessResponse`），并在 `internal/server/resale_reconcile_handlers_test.go` 写真实 handler 测试覆盖 200 / 400（坏 JSON、缺 `enabled`、未知字段、非法 `status`、非法 `case_id`）/ 401 / 404（跨用户与不存在）/ 500（端口 nil 与存储错误），且确认 `TestOpenAPIOperationsHaveContractScenarios` 自动请求返回的状态码均在 YAML 声明内。
+
+**F. MTOP 频率声明（本批强制）**
+
+- **本批零新增 MTOP 端点、零新增 MTOP 出站请求、零新增后台 MTOP 循环/定时器/并发 worker、零新增外部 AI 模型调用**。所有新端点只读写本地 SQLite/MySQL/Postgres 与本地 `user_settings`；通知走既有 `NotifyManualIntervention` 本地 outbox，不外呼闲鱼接口。
+- `internal/xianyu/mtop/pacer.go` 与整个 `internal/xianyu/mtop/` 生产文件**零改动**，不构造 `mtop.ClientImpl{}`、不注入 `HTTPClient`、不缩短节流间隔。
+- `AfterCommit` 订单状态回调：单批去重后**硬上限 200 单**，**整体 5 秒超时**，纯本地 SQL（每单最多 1 次开关读（整批 1 次）+ `GetByOrderID` + `GetCandidateOrder` + `ListListedPurchaseIDs`，无 N×MTOP 扇出）；开关关闭时每次批量**只读 1 次 KV 即返回**，默认关闭零副作用。
+
+**G. 不可改动文件（评审红线）**
+
+- 滑块 7 个直接保护文件 + `docs/slider-captcha-frozen-spec.md`；`internal/automation/{bargain_pending.go,free_shipping_action.go,physical_shipment_gate.go}`；`internal/xianyu/mtop/pacer.go` 及 `internal/xianyu/mtop/` 全部生产文件（含 `item_edit_live_probe_test.go` 注释也不改）。
+- `internal/application/resale/{screening.go,drafts.go,reprice.go}`（`screening.go` 的 `git status --porcelain` 收尾必须为空）、`internal/adapter/resale_ai_parser.go`、`internal/db/resale.go:280-294`（`ExistsByListedItem` SQL）、`internal/engine/{ai.go,ai_image.go}`。
+- `internal/application/resale/{sales.go,returns.go}` 的 `RegisterSale` / `AddReturn` 与校验逻辑**不改**（自动对账只复用 `RegisterSale`，绝不自动调 `AddReturn`）。
+- `docs/architecture/refactoring-master-plan.md` 不改；用户未提交改动 **`AGENTS.md`（`M`）与未跟踪文件 `internal/xianyu/mtop/downshelf_live_probe_test.go`（`??`）任何执行体均不得修改、暂存、提交、删除或回滚**；严禁 `git checkout --` / `git restore` / `git reset` / `git stash` / `git clean`。
+
+**H. 组合根与共享文件（主代理串行收口，禁止并行写）**
+
+1. `internal/composition/application_services_resale_reconcile.go`（新文件）：
+   - 构建 `ReconcileService`：`cases`（adapter 新 `ResaleReconcileRepository`）、`orders`（既有 `ResaleSaleRepository`，同时满足 `ReconcileOrderReader`）、`listed`（adapter 新仓储方法或 `ResaleReconcileRepository` 承载 `ListListedPurchaseIDs`）、`settings`（adapter 包装 `store.UserSettings`）、`sales`（用相同 `saleRepository`、`repository`、`writeUnitOfWork` 调既有 `NewSaleService` 构造的等价实例，**不改 `NewSaleService` 与 `NewServiceSet` 签名**）、`notifier`（新 adapter 包装 `dependencies.Notifier`）。
+   - 构建 `DraftPricingSummaryService` 并同时适配 `ResaleDraftPricingSummaryPort`（service 直接实现 `ListDraftPricingSummaries` 方法返回 `[]DraftPricingSummary`）。
+   - 装配成功后调用 `dependencies.ResaleDependencies.InstallOrderStatusObserver(reconcileService.ObserveCommittedOrders)` 绑定订单提交后观测（仅绑定一次，在 `New` 启动期完成）。
+   - 可选增强构造失败或依赖缺失时不阻断服务启动：`services.resaleReconcile` / `services.draftPricingSummary` 保持 nil（HTTP 落 500），并 `slog.Warn` 记录原因。
+2. 主代理串行收口清单：`api/openapi.yaml`、`frontend/shared/api-contract/generated/schema.ts`（仅 `npm run api:generate` 生成，禁手改）、`frontend/shared/api-contract/resale.ts`、`frontend/app/features/resale/api.ts`（仅 type re-export）、`internal/server/application_ports.go`、`application_ports_accessors.go`、`application_ports_resale_reconcile.go`、`composition/application_services.go`、`composition/application_services_resale_reconcile.go`、`composition/runtime/server_dependencies.go`、`adapter/resale_sale_repository.go`（加 `ListLiquidityObservations` 实现）、`server/versioned_resale_routes.go`、`server/openapi_response_contract_test.go`（`scenarios` 追加）、`db/resale_reprice.go` 注释、`server/resale_reprice_handlers.go` 注释、`vite.config.ts`、`bundleBoundary.test.ts`（仅加 2 个新 key），以及合并各子任务后统一在 `ResaleDrafts.tsx` 挂载「生效价汇总展示」与「显示已下架草稿」开关、`docs/architecture/resale-roadmap.md`。
+
+**I. typed-nil 与测试替身要求**
+
+- `composition.TransportPorts()` 必须对 `resaleReconcile` / `draftPricingSummary` 逐个 `if services.x != nil { port = services.x }` 后再赋给接口变量，**严禁直接把可能为 nil 的具体指针赋给接口字段**。
+- 内嵌旧 `ResalePort` 的测试替身不受新端口影响（新端口独立，不扩 `ResalePort`）。
+- `LiquidityReader` 新增 `ListLiquidityObservations` 后，所有实现者（`adapter.ResaleSaleRepository`、`fakeLiquidityReader` 及 grep 到的其他 fake）必须**显式实现**，不得靠嵌入 nil 接口蒙混编译；`fakeLiquidityReader` 需分别统计 `ListLiquidityElapsedSeconds` 与 `ListLiquidityObservations` 调用次数。
+
+**J. 任务切分（允许多代理并行与多模型审议；写入范围互不重叠）**
+
+> **执行方式**：本批**允许多代理并行分派与多模型审议**（与 §9.3.3.1 J 节放开后口径一致，项目所有者已明确批准）。并发子代理上限 **3**、深度 **1**（子代理不得再派生子代理）；共享契约（00078 SQL 若主代理先写、`openapi.yaml`、`schema.ts`、Go 端口与 `composition` 结构字段、`reconcile` 前端类型契约）先由主代理串行冻结并确认 `go build ./...` 通过后再派发实现切片。
+
+| 子任务 | 独占写入范围 | 前置依赖 | 说明 |
+| --- | --- | --- | --- |
+| **T1** DB 与订单 AfterCommit | `internal/db/orders.go`、`order_write_uow.go`、新 `order_after_commit.go`、新 `resale_reconcile.go`、新 `resale_liquidity_observations.go`、新 `resale_reprice_summary.go` 及 `internal/db/` 下**新建**的 `*_test.go`（尽量不改既有测试文件；确需最小适配须报告主代理） | 00078 SQL 已冻结（主代理先写或 T1 独占写三方言 00078） | 订单状态变更收集、提交后回调、对账 case 仓储 SQL、右删失观测 SQL、生效价汇总 SQL |
+| **T2** 应用层对账、KM 与生效价汇总 | `internal/application/resale/reconcile.go`（及新 `reconcile_cases.go`）、`liquidity.go`、`profits.go`（**只准改 `LiquidityStatsByCategory` 与新增 `LiquiditySurvivalByCategory`**）、新 `liquidity_km.go`、新 `draft_pricing_summary.go`、`liquidity_test.go`、`fakes_test.go`、新 `reconcile_test.go`、`liquidity_km_test.go`、`draft_pricing_summary_test.go`、`market_batch_guard_test.go` | 无（不 import `internal/db`，全用应用层模型与窄接口） | 自动成交/退款联动规则、KM 生存分析、生效价汇总、零平台请求守护 |
+| **T3** 前端拆包与三页开关之二 | `pages/ResaleDrafts.tsx`（**仅拆三块子组件，不加生效价与下架开关**）、`pages/ResaleDrafts.test.tsx`（最小必要调整）、`pages/ResaleLedger.tsx`、`ResaleLedger.test.tsx`、`pages/ResaleCandidates.tsx`、`ResaleCandidates.test.tsx`、新 `components/ResaleDraftEditorModal.tsx`、`ResaleRepricePanel.tsx`、`ResaleRepriceAudit.tsx`（及各自测试与可选 `resaleDraftRepriceFormat.ts`）、`hooks.ts`（**只准改 `isAbortError` 那一行及其紧邻注释**）、`hooks.test.ts`（只追加 `isAbortError` 回归用例） | 无 | **严禁改 `ResaleSales.tsx`、`reconcile*` 文件、`vite.config.ts`、`bundleBoundary.test.ts`、`api.ts`** |
+| **T4** 前端对账适配器、Hook 与面板 | 新 `reconcileTypes.ts`、`reconcileApi.ts`（+test）、`reconcileHooks.ts`（+test，含 `useResaleDraftPricingSummaries` 与对账开关/列表/结案 Hook）、新 `components/ResaleReconcilePanel.tsx`（+test）、`pages/ResaleSales.tsx`、`pages/ResaleSales.test.tsx` | 主代理完成 OpenAPI + `schema.ts` + `resale.ts` + `api.ts` type re-export | **严禁改 `api.ts`、`hooks.ts`、`vite.config.ts`、`bundleBoundary.test.ts`** |
+| **T5** 后端 adapter 与 server handler | 新 `adapter/resale_reconcile_repository.go`（+test）、`adapter/resale_order_observer.go`（+test）、新 `adapter/resale_reprice_summary_repository.go` 或并入前者的汇总/listed 查询适配（独占 adapter 新文件）、新 `server/resale_reconcile_dto.go`、`resale_reconcile_handlers.go`、`resale_reconcile_handlers_test.go` | T1 的 DB 方法签名与 T2 的应用层类型已冻结（主代理在契约冻结时给出精确签名清单） | **严禁改 `adapter/resale_sale_repository.go`（由主代理加 KM 适配）、`versioned_resale_routes.go`、`openapi_response_contract_test.go`、`composition/*`（后三项由主代理收口）** |
+
+**并行与收口规则（硬约束，多代理放开后仍不可突破）**
+
+1. **写集严格互不重叠**：只创建/修改上表分配给自己子任务的文件；发现需要改共享文件或他人文件时，**在最终回复里给出精确补丁文本与理由，不要直接改**，由主代理裁决收口。上表未列出的既有测试文件不得改（若因接口新增方法导致同包既有 fake 编译失败，先在回复中报告最小修复方案，或仅做让编译通过的最小追加并明确列出改了哪几行）。
+2. **并发与深度边界**：同时运行的子代理不超过 **3** 个；子代理不得再派生子代理；子代理严禁执行 `git add` / `git commit` / `git push` / `git checkout` / `git restore` / `git stash`，严禁触碰 `AGENTS.md` 与 `internal/xianyu/mtop/downshelf_live_probe_test.go`。
+3. **单一 writer**：`api/openapi.yaml`、`generated/schema.ts`、`resale.ts`、`api.ts`、`application_ports*.go`、`composition/application_services*.go`、`composition/runtime/server_dependencies.go`、`versioned_resale_routes.go`、`openapi_response_contract_test.go`、`vite.config.ts`、`bundleBoundary.test.ts`、`ResaleDrafts.tsx` 的生效价与下架开关收口、`docs/architecture/resale-roadmap.md` **只允许主代理写**。注意 `ResaleDrafts.tsx` 在 T3 拆包阶段归 T3 独占，**T3 交回后**才由主代理追加上述两处收口，任何其他子任务不得写 `ResaleDrafts.tsx`。
+4. **门禁只由主代理实跑**：子代理只跑自己独占范围的聚焦验证（`go test` 指定包 `-run` 或整个本包包级测试、`npx vitest run <具体测试文件>`、`go run ./tools/commentlint` 局部检查），**禁止声称 `make check`、`make cover`、`make frontend`、契约全量通过**；子代理不跑 `make frontend`、`npm run api:generate`、`go build ./...` 写入共享产物（允许 `go vet` / `go test` 编译缓存）。长日志重定向 `/tmp/b13_<task>_*.log` 并在结束后立即 `rm -f` 清理。
+5. **中文注释与 800 行红线**：每个新增/修改的函数、方法、参数、返回值、字段、常量、局部变量、短声明、循环变量、闭包参数都写语义化中文注释；TS 每个 `const`/`let` 紧邻上一行独立中文注释，回调参数写 `/* 参数名 业务含义 */`；生产 `.go` 文件严格 <800 行（收尾用 `wc -l` 自检）。
+6. **多模型审议（允许，非强制）**：本批遇到互斥架构权衡或高风险语义争议时允许加载 `multi-model-deliberation` 或派只读 reviewer/critic 审议；派发前 `list_agents_and_models` 取精确 `models[].id`（`is_native: true`），若跑过 `car models --rank` 则遵守 `role_denylist`（当前已知 `nonelinear/claude-fable-5.2` 与 `nonelinear/gpt-6.3-astra` 禁止派作 `executor`，只可 reviewer/critic；本批 D0 默认不做非必要付费审议）。审议结论必须落 §9.7 偏离表（不得只在对话里决定），且不得替代廉价判别性读码/测试证据。
+7. **止损纪律**：子代理空返回或纯思考标签输出时同会话重试 1 次，再失败换合规模型或改由主代理本地实现；同一子任务失败重派上限 1 次。
+8. **预算与手动收口边界**：子代理实现完成后返回「修改文件清单、新增导出签名、运行的测试命令与真实结果、未决问题」摘要，不贴大段代码、不留 `/tmp` 垃圾。
+9. **未提交用户改动保护**：任何执行体发现工作区出现 `AGENTS.md` 或 `downshelf_live_probe_test.go` 之外的不明外部改动时先报告主代理，不擅自回滚。
+
+**K. 门禁与验证清单（单条最终中文提交前必须全绿）**
+
+```sh
+export PATH="/Users/chenlei/.local/toolchains/node24/bin:/Users/chenlei/.local/toolchains/go1.26.4/bin:/Users/chenlei/.local/toolchains/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+npm --prefix frontend run api:generate && npm --prefix frontend run api:check
+sh -c 'make check && make cover && make cover-frontend && make frontend && make smoke && make test-server-race && git diff --check'
+go run ./tools/docscheck .
+go run ./tools/migrationcheck
+go test ./... -count=1
+```
+
+- `make smoke` 保留 Chromium（禁加 `-no-browser` / `SMOKE_NO_BROWSER=1`）；`make check` 必须完整跑（含 `fmt`、`architecture`、`api-check`、`docs-check`、`migration-check`、`vet`、`lint`、`test`、`comments`），不得用零散命令替代。
+- 收尾逐一 `git diff` 核对 G 节红线文件为空；`screening.go` `git status --porcelain` 为空；生产 Go 文件行数 `<800`；`git diff --cached --name-only` 不含 `AGENTS.md`、`downshelf_live_probe_test.go`、`cover*.out`、`frontend/coverage/`。
+- 覆盖率声明写明命令、是否 `RUN_BROWSER_INTEGRATION=1`、**本批实测** Go 与前端语句百分比、外部平台与三方言运行时例外（不得引用上一批 90.1%/94.24%）。
+
+**K.1 实现与门禁实测记录**
+
+**执行方式与文件清单（全部已落盘，2026-12-30）**
+
+按 J 节多代理放开规则，T1–T5 曾按写集严格隔离并行派发（T1 `非线/minimax-m4`、T2/T3 `nonelinear/kimi-k3.1-pro`、T4 `nonelinear/glm-5.4`、T5 `nonelinear/qwen4-max`）；所有单一 writer 共享文件（OpenAPI、`generated/schema.ts`、`resale.ts`、`api.ts`、`application_ports*.go`、`composition/application_services*.go`、`composition/runtime/server_dependencies.go`、`versioned_resale_routes.go`、`openapi_response_contract_test.go`、`adapter/resale_sale_repository.go`、`db/resale_reprice.go` 与 `resale_reprice_handlers.go` 注释、`vite.config.ts`、`bundleBoundary.test.ts`、`ResaleDrafts.tsx` 生效价/下架开关收口及本路线图）均由主代理单 writer 串行收口。收口与门禁阶段未再派发子代理，全部命令由主代理亲自实跑。
+
+| 范围 | 落盘文件（新建或修改） | 实测要点 |
+| --- | --- | --- |
+| 契约与三方言 `00078` | `api/openapi.yaml`（+5 path、具名 schema、5 个 `operationId`、`example` 与错误 envelope）；`frontend/shared/api-contract/generated/schema.ts`（仅 `npm run api:generate` 生成）；三方言迁移 `internal/db/migrations/{sqlite,mysql,postgres}/00078_resale_reconcile_cases.sql`（含 `active_key` 部分唯一索引/等价约束） | `api:generate` 与 `api:check` exit 0；`migrationcheck` 三方言编号与结构对齐通过 |
+| DB：AfterCommit、对账仓储、右删失观察、改价汇总 | 新 `internal/db/order_after_commit.go`（`69` 行）、`order_after_commit_b13_test.go`、`resale_reconcile.go`（`310` 行，`ListListedPurchaseIDs` 挂在 `*db.ResalePurchases`）及测试、`resale_liquidity_observations.go` 及测试、`resale_reprice_summary.go`（`ListDraftPriceBaselines`/`ListRecentDraftRepriceOutcomes` 挂在 `*db.ResaleRepriceEvents`）及测试；改 `orders.go`（`Upsert`/`UpsertMany` 提交成功后触发，累计 705 行 <800）、`order_write_uow.go`（`WithTransaction` 提交成功后触发）、`store.go`（新增 `ResaleReconcileCases` 字段与初始化）、`resale_reprice.go`（仅注释修正） | 仅自开事务且 `Commit()` 成功才回调；同批去重、净变化合并与 200 单硬上限；回滚不触发；`UpsertManyTx`/`Patch` 等外部事务或绕过路径不触发 |
+| 应用层：对账、KM、汇总与护栏 | 新 `internal/application/resale/reconcile.go`（`354` 行）、`reconcile_types.go`（`117` 行）、`reconcile_cases.go`（`58` 行）、`liquidity_km.go`（`114` 行）、`draft_pricing_summary.go`（`93` 行）及各自测试、`market_batch_guard_test.go`；改 `liquidity.go`（统一走 KM 中位数并移除 `medianInt64`）、`liquidity_test.go`（`[7d,9d]` 期望更新为下中位数 `7`）、`profits.go`（利润页周转改走右删失 KM）、`fakes_test.go` | 开关默认关闭、关闭时每次批量只读 1 次 KV；状态白名单 `pending_ship`/`shipped`/`completed` 且 `Quantity` trim 后恰为 `"1"`；0 条 `listed` 静默跳过；新建 `pending` case 才发一次提醒；退货联动绝不自动调 `AddReturn`；同状态结案严格幂等 |
+| adapter：仓储聚合、KM 适配、observer 与 notifier | 新 `internal/adapter/resale_reconcile_repository.go`（`291` 行）及测试、`internal/adapter/resale_order_observer.go`（`168` 行）及测试；改 `internal/adapter/resale_sale_repository.go`（实现 `ListLiquidityObservations`） | 单一 `ResaleReconcileRepository` 编译期断言同时满足 4 个窄端口；`ResaleReconcileNotifier` 调 `NotifyManualIntervention(ctx, "order_paid", ...)` 保留原自动化订阅兼容且不新增通知类别；observer 分派 5 秒独立超时、归属不存在静默跳过、同批归属缓存、按 `userID` 升序、整体 panic 隔离 |
+| 组合根与端口装配 | 新 `internal/composition/application_services_resale_reconcile.go`（`63` 行）及测试、`internal/server/application_ports_resale_reconcile.go`（`29` 行）；改 `internal/composition/application_services.go`（累计 759 行 <800）、`internal/composition/runtime/server_dependencies.go`、`internal/server/application_ports.go`、`internal/server/application_ports_accessors.go` | 未改 `NewSaleService` / `NewServiceSet` 签名；可选增强构造失败只 `slog.Warn` 且字段保持 nil（HTTP 落 500）不阻断启动；仅在 `ReconcileService` 构造成功时安装一次 `AfterCommit` observer |
+| server 5 端点与契约测试 | 新 `internal/server/resale_reconcile_dto.go`（`105` 行）、`resale_reconcile_handlers.go`（`279` 行）、`resale_reconcile_handlers_test.go`（`660` 行）；改 `internal/server/versioned_resale_routes.go`（`/drafts/pricing-summary` 在 `/drafts/{draft_id}` 之前）、`openapi_response_contract_test.go`（追加 5 个 200 场景）、`resale_reprice_handlers.go`（注释修正） | 5 个端点全部 `/api/v1` + 认证 Group、具名 DTO、统一 `ErrorResponse`、端口 nil 返 500；200/400/401/404/500 分支均有真实 handler 测试覆盖 |
+| 前端拆包、对账模块与体验收口 | 新 `components/ResaleDraftEditorModal.tsx`、`ResaleRepricePanel.tsx`、`ResaleRepriceAudit.tsx`、`resaleDraftRepriceFormat.ts`、`ResaleReconcilePanel.tsx`（+test）、`reconcileTypes.ts`、`reconcileApi.ts`（+test）、`reconcileHooks.ts`（+test）；改 `pages/ResaleDrafts.tsx`（+test）、`pages/ResaleDraftsListedItemAudit.test.tsx`、`pages/ResaleSales.tsx`（+test）、`pages/ResaleLedger.tsx`（+test）、`pages/ResaleCandidates.tsx`（+test）、`hooks.ts`（`isAbortError` 精确匹配）及 `hooks.test.ts`、`api.ts`（type re-export）、`shared/api-contract/resale.ts`、`vite.config.ts`（`manualChunks` 规则置于通用 `components/` 规则前）、`bundleBoundary.test.ts`；内嵌产物已重建至 `internal/webui/static/` | `ResaleDrafts` 由拆包前 28540 字节降至 **14414** 字节；`isAbortError` 改 `error instanceof Error && error.message === '请求已取消'`，业务拒绝文案不再被误判为取消；三处默认隐藏开关纯本地 `.filter` 且默认 `false` |
+
+**全量门禁与覆盖率实测明细（主代理亲自实跑）**
+
+1. 契约生成与漂移校验：`npm --prefix frontend run api:generate && npm --prefix frontend run api:check` exit 0（`schema.ts` 只经生成器生成，未手改）。
+2. 全量命令链逐项实跑并全部 exit 0：
+   - `make check`：完整执行 `fmt architecture api-check docs-check migration-check vet lint test comments` 全链通过（`architecturecheck` 通过、`api-check` 6 项含全契约场景通过、`golangci-lint` **0 issues**、`go test ./...` 全 ok、Go `commentlint` 与前端 `check-comments.mjs` 均通过）。在最终前端 inline mock 定稿后又对最终文档与代码树完整复跑 `make check` 确认 exit 0。
+   - `make cover`：exit 0（`go test -coverprofile=cover.out ./... && go tool cover -func=cover.out | tail -1`）。
+   - `make cover-frontend`：exit 0（Test Files **167 passed (167)**、Tests **1648 passed (1648)**；收紧两个新 chunk 预算后另跑 `npx vitest run bundleBoundary.test.ts featureArchitecture.test.ts app/features/resale` 25 文件 **615 用例全 PASS**，`npm --prefix frontend run typecheck` exit 0）。
+   - `make frontend`：exit 0（产物写入 `internal/webui/static/`，含新 hash 资源并清理旧 hash 文件）。
+   - `make smoke`：exit 0，输出 `冒烟通过`（保留 Chromium，未传 `-no-browser`，`SMOKE_NO_BROWSER` 未设置）。
+   - `make test-server-race`：exit 0（`ok xianyu-go/internal/server 6.229s`）。
+   - `git diff --check`：exit 0。
+   - 点名补充命令：`go run ./tools/docscheck .` exit 0、`go run ./tools/migrationcheck` exit 0、`go test ./... -count=1` exit 0（**63 个包 `ok`**，`cmd/browser-install` 无测试文件）。
+   - 红线核查：G 节红线文件（滑块 7 文件与冻结规格、`internal/xianyu/mtop/` 生产文件与 `item_edit_live_probe_test.go`、`screening.go`/`drafts.go`/`reprice.go`/`market.go`/`sales.go`/`returns.go`、`resale_ai_parser.go`、`ai.go`/`ai_image.go`、砍价/免拼/实发三文件、`internal/db/resale.go`、`refactoring-master-plan.md`）`git status --porcelain` 全部为空；`gofmt -l internal/ cmd/` 为空；生产 `.go` 文件全部 `<800` 行。
+3. 覆盖率实测与口径（**本批实测**，未引用上一批 94.24%）：
+   - Go 总语句覆盖率：**90.1%**（`make cover` 的 `go tool cover -func=cover.out | tail -1` 输出 `total: (statements) 90.1%`）。
+   - 前端 V8 覆盖率：**语句 94.35%**（9076/9619）、分支 **81.11%**（4777/5889）、函数 **94.62%**（1971/2083）、行 **96.6%**（7643/7912）；167 个测试文件、1648 个用例全 PASS。
+   - `RUN_BROWSER_INTEGRATION` **未设置（非 1，unset）**，未运行 `make cover-browser`；`cover.out` 与 `frontend/coverage/` 均为 `.gitignore` 忽略的验证产物，不提交。
+   - 真实账号 / 外部平台例外：所有单测、契约测试与冒烟均使用本地替身、`httptest`、临时 SQLite 与本地 Chromium，**真实账号与外部闲鱼平台调用为 0 次**。
+4. 三方言迁移运行时：`00078` 的 `sqlite`/`mysql`/`postgres` 三份迁移文件经 `migrationcheck` 静态对齐通过；**运行时仅在 SQLite 实测**（含 `00078` 迁移、部分唯一索引幂等、CRUD 与 `AfterCommit`），因未设置 `TEST_MYSQL_URL` / `TEST_POSTGRES_URL`，`TestMultiDB` 未执行，**MySQL / PostgreSQL 运行时迁移未验证**。
+5. 生产分片字节实测（`make frontend` 后按 `bundleBoundary.test.ts` 同口径 `statSync().size` 原始字节统计）：`PAGE_CHUNK_BUDGETS` **全部 30 个 key 均恰好匹配 1 个 chunk 且全部 ≤ 预算**；入口 JS `index-*.js` = **34587** 字节（预算 <102400）。
+
+| Chunk key | 实测字节 | 预算（字节） | 余量（字节） | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| `Dashboard` | 24711 | 30720 | 6009 | 既有预算未改 |
+| `AccountList` | 72227 | 72704 | 477 | 既有预算未改 |
+| `OrderList` | 37425 | 40960 | 3535 | 既有预算未改 |
+| `CardList` | 60866 | 61440 | 574 | 既有预算未改 |
+| `ItemList` | 69439 | 71680 | 2241 | 既有预算未改 |
+| `item-publish-operation` | 2087 | 8192 | 6105 | 既有预算未改 |
+| `items-api` | 6583 | 8192 | 1609 | 既有预算未改 |
+| `ItemAISettingsModal` | 9236 | 10240 | 1004 | 既有预算未改 |
+| `Settings` | 32733 | 32768 | 35 | 既有预算未改；未放任何开关/面板，余量 35 字节达标 |
+| `Rules` | 71441 | 82944 | 11503 | 既有预算未改 |
+| `DeliveryTemplates` | 12241 | 12288 | 47 | 既有预算未改 |
+| `ResaleLedger` | 22711 | 24576 | 1865 | 仅加「显示已放弃采购单」开关，既有预算未改 |
+| `ResaleMarket` | 7974 | 8192 | 218 | 既有预算未改 |
+| `ResaleCandidates` | 12848 | 14336 | 1488 | 仅加「显示已放弃候选」开关，既有预算未改 |
+| `ResaleInspections` | 11065 | 11264 | 199 | 未改源码，构建实测 11065，既有预算未改 |
+| `ResaleDrafts` | **14414** | 29696（29 KiB） | **15282** | 拆包前 **28540** 字节，净降 **14126** 字节，既有预算未改 |
+| `ResaleSales` | **19167** | 19456（19 KiB） | **289** | 仅薄接线对账面板，既有预算未改，余量 289 字节达标 |
+| `ResaleProfits` | 10796 | 11264 | 468 | 既有预算未改 |
+| `resale-listed-item` | 8415 | 12288 | 3873 | 既有预算未改 |
+| `resale-api` | 15471 | 16384 | 913 | 仅 type re-export，既有预算未改 |
+| `resale-runtime` | 21267 | 23552 | 2285 | 仅改 `isAbortError` 精确匹配，既有预算未改 |
+| `resale-format` | 5317 | 8192 | 2875 | 既有预算未改 |
+| `resale-types` | 6029 | 8192 | 2163 | 既有预算未改 |
+| `resale-assist` | 18272 | 24576 | 6304 | 既有预算未改（与上一批实测一致） |
+| `resale-draft-panels` | **16999** | **20480（20 KiB）** | **3481** | **本批新 key**：初值 24 KiB（24576），按 D.5 授权收紧至 20 KiB |
+| `resale-reconcile` | **8853** | **12288（12 KiB）** | **3435** | **本批新 key**：初值 20 KiB（20480），按 D.5 授权收紧至 12 KiB |
+| `Notifications` | 37547 | 46080 | 8533 | 既有预算未改 |
+| `Chat` | 24245 | 51200 | 26955 | 既有预算未改 |
+| `RuntimeLogs` | 11455 | 20480 | 9025 | 既有预算未改 |
+| `ReadinessPanel` | 31120 | 32768 | 1648 | 既有预算未改 |
+
+**实现期校正（与 §9.7 本批实现期校正 54–58 一一同源）**
+
+1. `ReconcileCaseStore` 在 B.4 的 4 个方法外增加第 5 个方法 `GetReconcileCase(ctx, userID, id) (ReconcileCase, error)`（`reconcile.go:35`），供 `SetReconcileCaseStatus` 先读 `existing` 实现同状态严格幂等返回；DB 层独立仓储 `ResaleReconcileCases` 在 `store.go` 初始化，不存在行映射 `db.ErrNotFound` 并由 adapter 映射为 `ErrReconcileCaseNotFound`。↔ 偏离 54
+2. H.1 设想的 `settings` 独立 adapter 包装与可选 `resale_reprice_summary_repository.go` 未单独建类型：实际由单一 `adapter.ResaleReconcileRepository` 在编译期同时满足 `ReconcileCaseStore`、`ReconcileListedLookup`、`ReconcileSettingsStore`、`DraftPricingSummaryReader` 4 个窄端口；`settings` 直接委托 `store.UserSettings.GetForUser/SetForUser`；DB receiver 实际为 `ListListedPurchaseIDs` 在 `*db.ResalePurchases`、`ListDraftPriceBaselines`/`ListRecentDraftRepriceOutcomes` 在 `*db.ResaleRepriceEvents`（`store.ResaleReprice` 字段）；组合根把同一 `reconcileRepo` 传给 `cases`/`listed`/`settings`/汇总端口，`orders` 传 `saleRepo`。↔ 偏离 55
+3. `NewResaleReconcileRepository()` 与 `InstallOrderStatusObserver()` 均作为 `*adapter.ResaleDependencies` 方法定义在新建 adapter 文件中，`adapter/resale_dependencies.go` **零改动**；`ResaleReconcileNotifier` 亦放 `adapter/resale_order_observer.go`；`InstallOrderStatusObserver` 增加 `d.store.Cookies == nil` 守卫并在分派闭包内按归属分组、同批 `ownerCache` 缓存、按 `userID` 升序调用、`context.WithoutCancel` + 5 秒超时与整体 panic 隔离；`NewReconcileService` 除 `logger` 外对 `now == nil` 也兜底 `time.Now().Unix`（由 `TestNewReconcileServiceDefaultsAndNilNotifier` 覆盖）。↔ 偏离 56
+4. D.6 的 `ScreeningService` AST 守护按实际结构体位置落点：`ScreeningService` 定义在 `internal/application/resale/market.go:279` 而非 `screening.go`，故 `market_batch_guard_test.go` 分三次检查 `screening.go` import、`market.go` import + `ScreeningService` 字段类型（禁 `mtop`/`browser`/`net/http`）、`reconcile.go` import + `ReconcileService` 字段类型（额外禁 `internal/xianyu`）。`screening.go` 与 `market.go` 生产代码均**零改动**。↔ 偏离 57
+5. D.1 改价审计 `applied` 文案修正为「生效价」后，跨文件审计来源测试 `pages/ResaleDraftsListedItemAudit.test.tsx` 的两条金额期望同步更新为 `'改前 ¥169.00 → 生效价 ¥152.10 · 冻结底价 ¥110.00'` 与 `'改前 ¥899.00 → 生效价 ¥799.00 · 冻结底价 ¥700.00'`，并用内联工厂 `vi.mock('../reconcileHooks', ...)`（不引用顶层 `const` 避免提升 TDZ、不写触发注释门禁的对象返回类型标注）隔离草稿页新增汇总 Hook；仅对齐 D.1 已授权文案并隔离副作用，7 个用例全部保留且断言强度未降低。↔ 偏离 58
+
+**不构成偏离、不占 §9.7 编号的事项**：① 两个本批新 chunk 预算按 D.5 明示授权由初值 24/20 KiB 收紧至 20/12 KiB（均不超过初值，且未改任何既有预算数值）；② B.4 允许必要时拆 `reconcile_cases.go`，实现进一步把常量/模型/哨兵错误与 `ensurePendingCase`/`clipReconcileReason` 分到 `reconcile_types.go`（117 行）和 `reconcile_cases.go`（58 行），`reconcile.go` 收敛为 354 行主流程；③ `isAbortError` 退回子串匹配未选作第 5 项后端变异而改测 `AmountValid` 守卫（K.2 允许二选一），`isAbortError` 精确匹配本身已由 `hooks.test.ts` 正反两用例覆盖。
+
+**K.2 变异测试证据（5 项，全部实跑捕获）**
+
+由主代理用脚本在同一进程内按「精确替换且断言匹配次数 == 1 → 执行聚焦测试 → `finally` 原串写回并断言字节级一致」逐项执行：5 项全部变红（exit=1）被既有断言捕获；全部恢复后对整包复跑 `go test ./internal/application/resale -count=1` 输出 `ok xianyu-go/internal/application/resale 0.440s`（exit=0）。
+
+| # | 变异点（文件与行号） | 原串 → 改坏串 | 聚焦命令（`go test ./internal/application/resale` 后参数） | 变红测试（实测 exit=1） | 恢复后 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 唯一匹配放宽（`reconcile.go:304`） | `if len(purchaseIDs) >= 2 {` → `if len(purchaseIDs) >= 3 {` | `-run TestReconcileObserveAutoSale -count=1 -v` | `TestReconcileObserveAutoSaleCreatesReviewCases` 及其子用例 `多条在售采购单` 失败 | 逐字节恢复原串，整包 `ok` |
+| 2 | 开关关闭守卫移除（`reconcile.go:178`） | `if settingValue != "true" {` → `if settingValue != "true" && settingValue != "false" {` | `-run TestReconcile -count=1 -v` | `TestReconcileObserveCommittedOrdersGuardsFailClosed` 失败 | 逐字节恢复原串，整包 `ok` |
+| 3 | 退款联动去掉未退货守卫（`reconcile.go:259`） | `if sale.Returned {` → `if sale.Returned && sale.ID < 0 {`（等价于不再拦截 `sale.Returned`） | `-run TestReconcileObserve -count=1 -v` | `TestReconcileObserveReturnSkipsUnavailableOrReturnedSales` 及其子用例 `已经退货` 失败 | 逐字节恢复原串，整包 `ok` |
+| 4 | KM 把右删失计入事件 `d`（`liquidity_km.go:69`） | `if observations[end].Censored {` → `if false && observations[end].Censored {`（删失样本落入 `else` 事件分支 `events++`） | `-run Liquidity -count=1 -v` | `TestLiquiditySurvivalByCategoryComputesRightCensoredKM`、`TestLiquiditySurvivalByCategoryKeepsSameTimeCensoredInRiskSet`、`TestLiquiditySurvivalByCategoryHandlesOnlyCensoredRows`、`TestProfitServiceLiquiditySurvivalExcludesCensoredFromSales` 共 4 个测试失败 | 逐字节恢复原串，整包 `ok` |
+| 5 | 金额 `AmountValid` 守卫去掉（`reconcile.go:320`） | 删除 `!candidate.AmountValid` 子条件（原 `!candidate.AmountValid` 或金额非正的判断简化为仅判断 `candidate.AmountCents <= 0`） | `-run TestReconcileObserveAutoSale -count=1 -v` | `TestReconcileObserveAutoSaleCreatesReviewCases` 及其子用例 `订单金额不可解析` 失败 | 逐字节恢复原串，整包 `ok` |
+
 
 - **目标**：把压货周转从「死规则日降 1%」升级为「分段阶梯调价参谋 + 擦亮联动 + 默认关闭的受护栏白名单托管降价」，同时以严格实测隔离「换题写回」风险。
 - **范围**：
@@ -3288,7 +3603,7 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 | 第十批 卖货端核心 AI 客服与议价闭环 | 已完成 | 完成 v2.0 第十批：卖货端 AI 客服与议价闭环 | 见 §6.15（全门禁实测通过）；偏离登记见 §9.7；**三处未接线缺口的收口结果见 §6.16**；F 挂载仍挂起（§9.8.2） |
 | 第十一批 老商品接入、AI 底座分层记账与开卖就绪自检 | 已完成 | 完成 v2.0 第十一批：老商品接入、AI 分层路由记账与开卖就绪自检 | 实现结果见 §9.9.3；设计契约见 §9.3.2.1；7 项裁决已批准（见 §9.9）；门禁实测见 §9.3.2.1 K.1、变异测试见 K.2；偏离登记见 §9.7 偏离 14–21。前置提交 `8717e9e4`（H 节 accessor 拆分）与 `b559d4be`（OpenAPI 契约与生成类型）；方案 A 收口 `1732693e`（`make cover-browser` 转绿）。**仍存缺口见 §9.9.3 六，不得声称已收口** |
 | 第十二批 多模态选品验货、面单 OCR 与 AI 行情去噪校准 | 已完成 | 完成 v2.0 第十二批：多模态验货、面单 OCR 与行情去噪校准 | 门禁实测见 §9.3.3.1 K.1（`make check` 全量、`make cover`、`make cover-frontend`、`make frontend`、`make smoke`、`make test-server-race` 全绿；Go 语句覆盖 90.1%，前端 V8 语句覆盖 94.24%），变异测试 5/5 捕获见 K.2；偏离登记见 §9.7 偏离 30–46（设计定稿偏离见 22–29）。已知运行时例外：`00077` 三方言迁移静态 `migrationcheck` 对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 未验证（本机无 Docker 且 `TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 未设置）；`make cover` 未启用 `RUN_BROWSER_INTEGRATION=1` |
-| 第十三批 工作台拆包收口、自动成交/退货对账与无偏流动性 | 未开始 | — | 待设计定稿与实现 |
+| 第十三批 工作台拆包收口、自动成交/退货对账与无偏流动性 | 已完成 | 完成 v2.0 第十三批：自动成交对账与无偏流动性 | 门禁实测见 §9.3.4.1 K.1（`make check` 全量、`make cover`、`make cover-frontend`、`make frontend`、`make smoke`（保留 Chromium）、`make test-server-race`、`docscheck`、`migrationcheck`、`go test ./... -count=1`、`git diff --check` 全绿；本批实测 Go 语句覆盖 **90.1%**，前端 V8 语句覆盖 **94.35%**、167 文件 1648 用例），变异测试 **5/5** 捕获并恢复转绿见 K.2；偏离登记见 §9.7 设计定稿偏离 **47–53** 与实现期校正 **54–58**（与 K.1 同源）。已知运行时例外：`RUN_BROWSER_INTEGRATION` 未启用（未运行 `make cover-browser`）；`00078` 三方言迁移 `migrationcheck` 静态对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 未验证（`TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 未设置）；真实账号与外部平台零调用 |
 | 第十四批 滞销 AI 调价/换题参谋与白名单受护栏托管降价 | 未开始 | — | 待设计定稿与实现（换题写回另须独立实测） |
 | 第十五批 每日 AI 经营简报、双平台运维收口与数据门槛飞轮 | 未开始 | — | 待设计定稿与实现（进阶飞轮须 ≥30 单数据门槛） |
 
@@ -3464,6 +3779,35 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
 - 偏离 39 与偏离 41 的补偿措施**不得互相抵消**：39 要求 adapter 按主键集合差集判定（不能只比长度），41 要求不得在启动期探测配置后永久禁用能力。
 - 去噪「原统计与去噪后统计」不新建第二套 `MarketStats` 口径由判别性读码直接定案，**不构成偏离、不占编号**（见本节开头的审议方式说明）。
 - **本批新增决策（不占编号）**：4 个新 DTO 的**金额字段一律用分单位的 `integer, format: int64`，而不是 `FormatCents` 的元字符串**。理由：定价建议的「任何一档不低于冻结底价」与共形区间的「非 ok 状态三个金额恒为 0」都是前端必须能逐字核对的不变式，经元字符串换算会失去可核对性；`api/openapi.yaml` 相应不得写 `type: string`。
+
+**第十三批设计定稿偏离登记（§9.3.4.1，2026-12-30）**：
+
+| # | 偏离项 | §9.3.4 / 旧记录原意 | 定稿实际 | 偏离理由（已核实代码事实） | 补偿措施 |
+| --- | --- | --- | --- | --- | --- |
+| 47 | `ResaleDrafts` 余量与 `Settings` 余量事实校正 | §9.3.4 正文写 `ResaleDrafts` 「现仅余 1,386 字节」，把默认筛选开关放进常规页面 | `ResaleDrafts` 实测 **28540 / 29696**，余量仅 **1156** 字节；`Settings` 实测 **32734 / 32768** 余量仅 **34** 字节 | 第 11/12 批功能落地后分片体积增长，文档余量已过时；`Settings` 再放任何控件都会立即超预算 | 三个拆包子组件全部进独立 chunk `'resale-draft-panels'`，`ResaleDrafts.tsx` 拆完后只保留薄接线；三处归档开关全部放各自 feature 页（草稿 / 采购台账 / 选品池），**严禁放 Settings**；收尾实测全部 chunk 字节写入 K.1 |
+| 48 | 「懒加载子组件」实现方式 | §9.3.4 写「拆分为独立懒加载子组件」 | 采用**模块顶层子组件 + 静态 import + `manualChunks` 独立分片**，不用 `React.lazy` / 动态 `import()` | `frontend/app` 架构门禁规定动态 `import()` / `React.lazy` **只允许出现在 `app/shell/AuthenticatedShell.tsx`**，在 `ResaleDrafts.tsx` 写 `React.lazy` 会直接触发 `featureArchitecture` 失败 | 拆出的子组件放 `components/` 并写在模块顶层（不嵌套在父组件内），`manualChunks` 规则写在通用 `components/` 规则**之前**避免被 `'resale-assist'` 吞并；在 `bundleBoundary.test.ts` 追加 `'resale-draft-panels'` 与 `'resale-reconcile'` 两个预算 key，**不改任何既有预算数值** |
+| 49 | 「隐藏已放弃/已下架」的状态映射 | §9.3.4 只写「采购单、选品池与草稿列表增加隐藏已放弃/已下架默认筛选开关」，未给各表具体状态值 | 草稿隐藏 `status === 'delisted'`（文案「显示已下架草稿」）；采购单只隐藏 `status === 'abandoned'`（`sold`/`returned` 不隐藏，文案「显示已放弃采购单」）；选品池隐藏 `decision === 'pass'`（文案「显示已放弃候选」） | 草稿状态枚举无 `abandoned`，对应终态为 `delisted`；选品池用 `candidate.decision`（`'buy'|'watch'|'pass'|''`，`types.ts:291`）而非 `status`；采购单已售出/已退货属正常经营结果，不应被「已放弃」开关藏掉 | 全部纯前端渲染时 `.filter`，不存派生 state、不无理由 `useMemo`、**不新增列表 API 参数与请求**；勾选状态为本地 `useState` 默认 `false`；各页补默认隐藏与勾选恢复显示的单测 |
+| 50 | 退款关闭与自动对账触发边界 | §9.3.4 写「变更为 `refunding` 或退款关闭时推送退货对账通知」，未界定 `cancelled` 歧义、历史订单与 `Patch` 路径 | ① `cancelled` 只在 `from ∈ {pending_ship, shipped, completed, refunding}` 且已有未退货销售单时触发退货对账（未付款关闭不触发）；② 只在**开启开关后**的 `AfterCommit` 状态跃迁触发，不回溯历史；③ `Patch`/`PatchTx`/`PatchOrder` 与外部直接 `UpsertManyTx` 不触发 `AfterCommit` | 闲鱼状态机里未付款取消与售后退款关闭都可能落 `cancelled`，不区分 `from` 会把未付款关单误报为退货；`PatchOrder` 绕过 CAS 且生产无业务调用方；`UpsertManyTx` 由调用方掌控事务，事务未提交前触发会读到未提交/回滚状态 | `OrderStatusChange` 同时携带 `FromStatus`/`ToStatus`，应用层同批合并净变化后再判断；回调只在事务 `Commit()` 成功后触发；所有主流程（WS、自动化、对账、刷新、导入、人工发货、售出恢复）均收口在 `Upsert`/`UpsertMany`/`WithTransaction` 三条路径，其余低频路径由下次常规同步覆盖 |
+| 51 | 自动成交入账的状态、数量与 0 匹配护栏 | §9.3.4 写「已付款/已完成订单金额解析有效、未登记过销售单、唯一 `listed` 采购单时自动入账」，未写死状态白名单、数量与非转卖单处理 | 仅 `pending_ship`/`shipped`/`completed` 三个状态参与自动成交（不含 `refunding`/`processing`/`cancelled`/`unknown`）；额外要求 `strings.TrimSpace(Quantity) == "1"`；同账号同商品 **0 条** `listed` 采购单时**静默跳过（不建 case、不发通知）** | `refunding` 已进入售后不应新记正常毛利，`processing` 未付款；多数量订单单条 `listed` 采购单无法表达部分成交；用户大量非转卖自卖订单没有对应 `listed` 采购单，若 0 匹配也建待办会造成每天刷屏 | 数量非 1、金额无效/≤0、≥2 条 `listed` 歧义、确定性业务校验拒绝分别建 `auto_sale_review` 并仅在**新建 pending case 时**发一次通知（`active_key` 部分唯一索引 + 通知幂等键 `resale-reconcile-case-<id>` 双保险）；瞬时 DB 错误不固化 case，留给下次同步重试 |
+| 52 | KM 口径统一、`medianInt64` 移除与右删失时间近似 | `liquidity.go` 旧口径用 `medianInt64` 偶数均值 floor；§9.3.4 写「纳入仍在售与滞销下架放弃样本」未给 `abandoned` 删失时刻与偶数中位数定义 | ① `abandoned` 右删失时长取 `updated_at_unix - listed_at_unix`（在售取 `nowUnix - listed_at_unix`）；② 中位数取标准 KM **首个 `S(t) <= 0.5`（容差 `1e-12`）的事件时间**，无删失偶数样本为**下中位数**（`[7d, 9d]` 得 **7 天**而非旧 8 天）；③ 移除 `medianInt64` 并改写其纯 helper 测试；④ `1-S(t)` 只进新 `LiquiditySurvivalStats` 方法，不新增 HTTP 端点 | 系统只记录 `status` 与 `updated_at_unix`（`UpdatePurchaseStatus` 每次改状态刷新它），没有独立「放弃时间」列，不为近似时间新增迁移列；保留旧 `medianInt64` 会形成「无删失均值中位数 / 有删失 KM 中位数」双口径分叉，且 `medianInt64` 不再被生产引用会成为未覆盖死代码 | `liquidity_test.go` 中 `[7d, 9d]` 期望由 8 改 7 并在注释说明 KM 下中位数口径（`[86400, 172800]` 期望 1 不变），同时**新增**右删失不拉低中位数、删失计入风险集、同刻事件与删失处理顺序、中位数未达到（`MedianReached=false` → 映射 0 → 走 `screening.go` 「成交天数中位数未知」）、`SoldCount==0` 仍走「无同类历史成交」等边界测试；`screening.go` 零改动 |
+| 53 | 「台账高亮与预填退货草稿」的落点与结案方式 | §9.3.4 写「在台账高亮生成预填退货草稿」，易被理解为改 `returns.go` 自动退货或在「台账/采购单」页内嵌退货表单 | 落点定为**「成交与退货」页 `pages/ResaleSales.tsx`**（销售与退货台账），高亮与「按此单预填退货」按钮放在独立 chunk 组件 `ResaleReconcilePanel.tsx`；预填只填前端表单草稿（`refund: '0.00'`、责任方留空强制人工选），用户手动提交 `addReturn` 成功后再显式调结案端点 | `returns.go` / `AddReturn` 属核心业务校验（冻结不改），自动登记退货风险极高；`refund` 预填整单成交额会诱导误全额退款；`ResaleSales` chunk 余量仅 981 字节，面板必须放独立 chunk；`Returns` 后端无法感知前端对账 case，显式结案最清晰 | `addReturn` 成功后才把对应 case 置 `resolved` 并刷新面板；结案失败只提示「退货已登记，但对账项结案失败，请手动结案」且不重开浮窗、不重复提交退货；手动点原「登记退货」按钮清空 `activeReconcileCaseId` 防串单 |
+
+**第十三批实现期校正登记（§9.3.4.1 K.1 同源，2026-12-30）**：
+
+| # | 偏离项 | 定稿原意 | 实现实际 | 偏离理由（已核实代码事实） | 补偿措施 |
+| --- | --- | --- | --- | --- | --- |
+| 54 | `ReconcileCaseStore` 端口方法与 `db.Store` 仓储归属 | B.4 的 `ReconcileCaseStore` 只列 `ListPendingCases`/`ListReconcileCases`/`CreateReconcileCase`/`UpdateReconcileCaseStatus` 等 4 个方法（无按 ID 单读） | `ReconcileCaseStore`（`reconcile.go:33-44`）为 **5 个方法**，新增 `GetReconcileCase(ctx, userID, id) (ReconcileCase, error)`；DB 新建独立仓储 `ResaleReconcileCases` 并在 `internal/db/store.go:74,171` 声明与初始化，不存在映射 `db.ErrNotFound` | B.6 的 `SetReconcileCaseStatus` 需先读 `existing` 判断当前状态才能实现同状态严格幂等返回（不重复刷新 `updated_at`、不重复写库）与跨用户 404 | 方法带 `userID` 条件（跨用户与不存在统一 `ErrNotFound` → adapter 映射 `ErrReconcileCaseNotFound` → HTTP 404）；DB 与 service 均有不存在/同状态/跨用户聚焦测试 |
+| 55 | 对账/汇总窄端口的 adapter 聚合与 DB receiver 归属 | H.1 设想 `settings` 单独用 adapter 包装 `store.UserSettings`，T5 可另建 `resale_reprice_summary_repository.go` 承载汇总适配 | 单一 `adapter.ResaleReconcileRepository`（`resale_reconcile_repository.go`）编译期断言同时实现 `ReconcileCaseStore`、`ReconcileListedLookup`、`ReconcileSettingsStore`、`DraftPricingSummaryReader`；DB 方法 receiver 实际为 `ListListedPurchaseIDs` 在 `*db.ResalePurchases`（`resale_reconcile.go:273`），`ListDraftPriceBaselines`/`ListRecentDraftRepriceOutcomes` 在 `*db.ResaleRepriceEvents`（`resale_reprice_summary.go:17,75`，对应 `store.ResaleReprice`） | 汇总数据本就分属草稿/改价事件表，改价事件查询归 `ResaleRepriceEvents` 比另建空壳仓储更内聚；单一无状态 adapter 委托 DB 窄仓储并做模型转换即可满足 4 个最小消费端口，避免无意义的类型膨胀 | adapter 方法内部做空仓储守卫与 `store.ResaleReconcileCases` 非空检查，模型转换不跨层泄漏 DB 类型；组合根传同一 `reconcileRepo` 给各消费端口（`orders` 传 `saleRepo`），4 个端口分别有编译期断言与单测 |
+| 56 | `ResaleDependencies` 新方法落点与 observer/notifier/`now` 细节 | B.3/B.4 给出 `InstallOrderStatusObserver` 与构造器骨架，未细化防御守卫、归属排序、通知器文件位置 | ① `NewResaleReconcileRepository()`、`InstallOrderStatusObserver()`、`ResaleReconcileNotifier`/`NewResaleReconcileNotifier` 全部放在新建文件 `resale_reconcile_repository.go` / `resale_order_observer.go`，`adapter/resale_dependencies.go` **零改动**；② `InstallOrderStatusObserver` 额外判 `d.store.Cookies == nil`；③ 分派闭包用 `context.WithTimeout(context.WithoutCancel(baseCtx), 5*time.Second)`、`cookieID == ""` 跳过、`db.ErrNotFound` 静默跳过、同批 `ownerCache`（含 0 负缓存）缓存、按 `userID` 升序调用并整体 `recover` 隔离；④ `NotifyReconcileCase` 调 `notifier.NotifyManualIntervention(ctx, "order_paid", n.CookieID, n.OrderID, n.ItemID, "", n.Action, n.Reason, "", n.IdempotencyKey)`；⑤ `NewReconcileService` 对 `now == nil` 兜底 `time.Now().Unix` | 归属解析失败或 `Cookies` 未装配时安装钩子只能丢弃事件；`WithoutCancel` 防止订单外层 ctx 在提交后即刻取消导致对账漏处理；同批缓存与排序减少重复 SQL 并保证确定性；通知器为旁路降级，nil 时返回 nil 不影响建 case | 新增 `resale_order_observer_test.go` 覆盖 `Cookies` nil、归属不存在/错误、缓存只查一次、`userID` 升序、panic 隔离、超时与通知参数；`TestNewReconcileServiceDefaultsAndNilNotifier` 覆盖 `now`/`logger` 兜底与 nil notifier |
+| 57 | D.6 `ScreeningService` AST 守护的实际文件位置 | D.6 写「`ScreeningService` 的字段类型与 `screening.go` 的 import 列表不得包含 `mtop`/`browser`/`net/http`」 | `ScreeningService` 结构体实际定义在 `internal/application/resale/market.go:279`；`TestMarketBatchServicesHaveNoPlatformDependencies`（`market_batch_guard_test.go:85-101`）分三次调用 AST 断言：查 `screening.go` import、`market.go` import + `ScreeningService` 字段类型、`reconcile.go` import + `ReconcileService` 字段类型（额外禁 `internal/xianyu`） | 若只读 `screening.go` 查 `ScreeningService` 字段会因类型不在该文件而漏检或报错；按真实声明位置拆查两个源文件才能完整覆盖 D.6 原意 | 保留 `screening.go` 与 `market.go` 生产代码**零改动**（收尾 `git status --porcelain` 均为空），另配超上限批量的仓储调用计数上限与平台端口 0 调用行为断言 |
+| 58 | D.1 `applied` 文案修正同步到跨文件审计来源测试 | D.1 授权修正 `ResaleRepriceAudit` 对 `applied` 的误导性「目标价」文案，T3 写集只列 `ResaleDrafts.test.tsx` | 拆出 `ResaleRepriceAudit.tsx` 后，`pages/ResaleDraftsListedItemAudit.test.tsx` 仍断言旧文案 `目标 ¥152.10`/`目标 ¥799.00` 而失败；主代理把两条常量改为 `'改前 ¥169.00 → 生效价 ¥152.10 · 冻结底价 ¥110.00'` 与 `'改前 ¥899.00 → 生效价 ¥799.00 · 冻结底价 ¥700.00'`，并加内联 `vi.mock('../reconcileHooks', ...)` 隔离新增汇总 Hook | 该文件是草稿改价审计的真实渲染测试，D.1 文案修正必然改变其期望；草稿页新增 `useResaleDraftPricingSummaries` 后须隔离 Hook 避免审计来源测试发出非本用例关注的真实请求 | 只改文案期望常量与 Hook mock（内联工厂不引用顶层 `const` 防提升 TDZ，不写对象字面量返回类型防 `[member]` 注释门禁），保留全部 7 个用例及金额/来源断言，`make cover-frontend` 167 文件全绿验证 |
+
+**说明（偏离 54–58）**：
+
+- 这 5 条与 §9.3.4.1 K.1 的「实现期校正」列表 1–5 **逐条同源**（K.1 编号 1–5 ↔ 本表 54–58）；改任一处必须同步另一处。
+- 偏离 54、55、56 属**定稿端口/落点的具体化与防御补强**（新增只读方法、复用聚合 adapter 与既有 DB receiver、nil 守卫与确定性分派顺序），均不放宽安全边界：跨用户隔离、开关默认关闭、零新增 MTOP 请求、`AfterCommit` 不阻塞回滚语义全部保持。
+- 偏离 57 是**文档文件位置事实校正**；偏离 58 是**已授权文案修正的测试期望同步与副作用隔离**。
+- 两个新 chunk 预算按 D.5 授权收紧（24→20 KiB、20→12 KiB）与 `reconcile_types.go`/`reconcile_cases.go` 文件拆分均在定稿明示允许范围内，**不构成偏离、不占编号**。
 
 ### 9.8 第十批实现期实测校正与待裁决项（2026-12-27）
 

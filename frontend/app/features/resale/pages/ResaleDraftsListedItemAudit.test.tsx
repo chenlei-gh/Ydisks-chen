@@ -15,6 +15,10 @@ import {
 } from '../types';
 import ResaleDrafts from './ResaleDrafts';
 
+vi.mock('../reconcileHooks', /* reconcileHooksMockFactory 隔离草稿生效价汇总 Hook，避免审计来源测试触发真实汇总请求。 */ () => ({
+  useResaleDraftPricingSummaries: /* useResaleDraftPricingSummariesMock 返回空汇总表与空错误，供审计来源用例稳定渲染。 */ () => ({ summaries: {}, error: '' }),
+}));
+
 vi.mock('../api', /* apiMockFactory 提供转卖 Hook 在模块顶层引用的全部接口替身，避免未覆盖的名字在使用点抛错。 */ () => ({
   addResaleCandidate: vi.fn(),
   addResaleInspection: vi.fn(),
@@ -70,10 +74,10 @@ const repriceEventsMock = vi.mocked(listResaleRepriceEvents);
 const LISTED_ITEM_SOURCE_LINE = '采购单 #7 · 老商品改价（无草稿） · 账号 cookie-a · 商品 item-9001';
 // DRAFT_SOURCE_LINE 是草稿来源的完整来源行文本；draft_id 非 0 时这一行必须逐字不变。
 const DRAFT_SOURCE_LINE = '采购单 #8 · 草稿 #23 · 账号 cookie-a · 商品 item-9002';
-// LISTED_ITEM_AMOUNT_LINE 是老商品审计行的金额行；来源标记只替换草稿主键段，不得影响金额展示。
-const LISTED_ITEM_AMOUNT_LINE = '改前 ¥169.00 → 目标 ¥152.10 · 冻结底价 ¥110.00';
-// DRAFT_AMOUNT_LINE 是草稿审计行的金额行；两种来源的金额口径必须一致。
-const DRAFT_AMOUNT_LINE = '改前 ¥899.00 → 目标 ¥799.00 · 冻结底价 ¥700.00';
+// LISTED_ITEM_AMOUNT_LINE 是老商品审计行的金额行；与草稿审计一样，applied 状态按对齐 AfterPriceCents 口径展示「生效价」而非「目标」。
+const LISTED_ITEM_AMOUNT_LINE = '改前 ¥169.00 → 生效价 ¥152.10 · 冻结底价 ¥110.00';
+// DRAFT_AMOUNT_LINE 是草稿审计行的金额行；两种来源的金额口径必须一致，applied 均为生效价。
+const DRAFT_AMOUNT_LINE = '改前 ¥899.00 → 生效价 ¥799.00 · 冻结底价 ¥700.00';
 // LISTED_ITEM_SOURCE_PATTERN 用于按来源标签子串定位节点；来源标签嵌在整行拼接文本里，精确串匹配永远命中不到。
 const LISTED_ITEM_SOURCE_PATTERN = new RegExp(RESALE_REPRICE_SOURCE_LISTED_ITEM, 'u');
 // DRAFT_SOURCE_PATTERN 用于按草稿主键子串定位节点；页面上的「草稿 #」只可能来自审计来源行。
@@ -136,7 +140,7 @@ describe('ResaleDrafts 改价审计来源区分', /* 当前测试组验证 draft
     expect(listedItemRow.textContent).not.toContain('草稿 #0');
     expect(draftRow.textContent).toContain(DRAFT_SOURCE_LINE);
     expect(draftRow.textContent).not.toContain(RESALE_REPRICE_SOURCE_LISTED_ITEM);
-    // 来源标记只替换草稿主键段：两行的金额口径必须与既有行为逐字一致。
+    // 来源标记只替换草稿主键段：两行 applied 状态的金额口径都必须按 D.1 展示为生效价且与底价一致。
     expect(listedItemRow.textContent).toContain(LISTED_ITEM_AMOUNT_LINE);
     expect(draftRow.textContent).toContain(DRAFT_AMOUNT_LINE);
   });

@@ -598,10 +598,16 @@ type fakeLiquidityReader struct {
 	mu sync.Mutex
 	// rows 是按用户保存的耗时明细。
 	rows map[int64][]LiquidityRow
-	// err 非空时所有读取返回该错误。
+	// err 非空时旧版已售明细读取返回该错误，新版观测故障由 observationErr 独立注入。
 	err error
-	// calls 记录读取次数，用于确认筛选会按类目读流动性。
+	// calls 记录旧版已售明细读取次数，用于确认兼容入口的调用情况。
 	calls int
+	// observationRows 是新版观测入口返回的售出与右删失明细，不自动回落到 rows。
+	observationRows []LiquidityRow
+	// observationErr 非空时仅新版观测读取返回该错误。
+	observationErr error
+	// observationCalls 记录新版观测读取次数，用于确认毛利服务已切换到含删失口径。
+	observationCalls int
 }
 
 // newFakeLiquidityReader 创建空读取端口。
@@ -618,6 +624,17 @@ func (f *fakeLiquidityReader) ListLiquidityElapsedSeconds(_ context.Context, use
 		return nil, f.err
 	}
 	return f.rows[userID], nil
+}
+
+// ListLiquidityObservations 返回预置的售出与右删失观测；nowUnix 已由服务传给端口，替身只记录读取次数。
+func (f *fakeLiquidityReader) ListLiquidityObservations(_ context.Context, _ int64, _ int64) ([]LiquidityRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.observationCalls++
+	if f.observationErr != nil {
+		return nil, f.observationErr
+	}
+	return f.observationRows, nil
 }
 
 // fakeLiquidityStatsReader 是内存版类目流动性读取端口，供筛选服务测试直接注入。

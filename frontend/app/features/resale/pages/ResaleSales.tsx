@@ -20,6 +20,9 @@ import {
   toDateTimeLocal,
 } from '../format';
 import { useResaleSales } from '../hooks';
+import { ResaleReconcilePanel } from '../components/ResaleReconcilePanel';
+import { updateResaleReconcileCaseStatus } from '../reconcileApi';
+import type { ResaleReconcileCase } from '../reconcileTypes';
 import {
   emptyResaleReturnDraft,
   emptyResaleSaleDraft,
@@ -142,6 +145,12 @@ const ResaleSales: React.FC = () => {
   const [returnEditorOpen, setReturnEditorOpen] = useState(false);
   // notice 保存当前页内提示的文案与色调；null 表示当前没有提示，属于瞬时界面状态，不与销售单或退货记录混存。
   const [notice, setNotice] = useState<StatusNoticeState | null>(null);
+  // activeReconcileCaseId 是退货浮窗当前关联的对账待办主键；null 表示手工新增退货，保存后不触发对账结案。
+  const [activeReconcileCaseId, setActiveReconcileCaseId] = useState<number | null>(null);
+  // reconcileRefreshToken 每次递增都触发对账面板重新读取待办列表。
+  const [reconcileRefreshToken, setReconcileRefreshToken] = useState(0);
+  // reconcileNotice 是对账项结案失败时的页内提示；空串表示无提示。
+  const [reconcileNotice, setReconcileNotice] = useState('');
 
   // showNotice 写入一条页内提示并替换上一条；同一时刻只保留最新一条，避免多条提示堆叠遮挡列表。
   const showNotice = (message: string, tone: StatusNoticeTone = 'info'): void => {
@@ -204,13 +213,23 @@ const ResaleSales: React.FC = () => {
     }
   };
 
-  // openReturnEditor 打开退货登记浮窗；未选择采购单时不允许凭空写一条退货记录。
+  // openReturnEditor 打开退货登记浮窗；未选择采购单时不允许凭空写一条退货记录。手工新增时解除与对账待办的关联。
   const openReturnEditor = (): void => {
     if (purchaseId === null) {
       showNotice('请先选择要登记退货的采购单', 'warning');
       return;
     }
+    setActiveReconcileCaseId(null);
     setReturnDraft(emptyResaleReturnDraft());
+    setReturnEditorOpen(true);
+  };
+
+  // handlePrefillReturn 按对账待办预填退货：先切换到关联采购单（未知时跳过），再以 0 退款金额与关联销售单打开退货浮窗。
+  const handlePrefillReturn = (item: ResaleReconcileCase): void => {
+    if (item.purchaseId > 0) void changePurchaseId(item.purchaseId).catch(/* prefillError 是切换采购单失败原因，Hook 已保存用户可见错误。 */ () => undefined);
+    setReconcileNotice('');
+    setActiveReconcileCaseId(item.id);
+    setReturnDraft({ ...emptyResaleReturnDraft(), saleId: item.saleId, kind: 'sell_return', refund: '0.00', actualLoss: '0.00', note: `关联订单 ${item.orderId} 退款对账` });
     setReturnEditorOpen(true);
   };
 
@@ -274,6 +293,19 @@ const ResaleSales: React.FC = () => {
       showNotice('已登记退货记录', 'success');
     } catch (/* returnError 是退货登记失败原因，Hook 已保存用户可见错误。 */ returnError) {
       showNotice(`登记退货失败：${(returnError as Error).message}`, 'warning');
+      return;
+    }
+    // pendingCaseId 是本次退货关联的对账待办；手工新增退货时为 null，不触发结案。
+    const pendingCaseId = activeReconcileCaseId;
+    setActiveReconcileCaseId(null);
+    setReconcileRefreshToken(/* advanceToken 把刷新令牌递增一次以触发对账面板重读。 */ (prev) => prev + 1);
+    if (pendingCaseId === null) return;
+    try {
+      await updateResaleReconcileCaseStatus(pendingCaseId, 'resolved');
+      setReconcileNotice('');
+    } catch {
+      // 结案失败不推翻已成功的退货登记，只提示使用者手动结案；绝不重复提交退货记录。
+      setReconcileNotice('退货已登记，但对账项结案失败，请手动结案');
     }
   };
 
@@ -281,6 +313,7 @@ const ResaleSales: React.FC = () => {
     <div className="min-w-0 space-y-8 animate-fade-in">
       {error && <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
       {!anyEditorOpen && noticeNode}
+      {reconcileNotice !== '' && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{reconcileNotice}</div>}
       <PageHeader title="成交与退货" description="把已上架采购单的本地订单登记为成交，并登记退货对账；金额与订单状态由服务端从本地订单事实读取，页面无法指定。">
         <div className="flex items-center gap-2 text-xs text-slate-500"><ClipboardList className="h-4 w-4 text-sky-500" />全部操作只读写本地数据，不发起平台请求</div>
       </PageHeader>
@@ -301,6 +334,8 @@ const ResaleSales: React.FC = () => {
           </div>
         </div>
       </section>
+
+      <ResaleReconcilePanel refreshToken={reconcileRefreshToken} onPrefillReturn={handlePrefillReturn} />
 
       <section className="space-y-4" aria-labelledby="resale-sale-candidate-title">
         <h2 id="resale-sale-candidate-title" className="font-black text-slate-900">可登记的候选订单</h2>

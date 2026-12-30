@@ -28,7 +28,12 @@ import type {
   ResaleRepriceResult,
 } from '../types';
 import { formatUnixSeconds } from '../format';
+import { fetchResaleDraftPricingSummaries } from '../reconcileApi';
 import ResaleDrafts from './ResaleDrafts';
+
+vi.mock('../reconcileApi', /* reconcileApiMockFactory 提供生效价汇总接口替身，使页面级测试只驱动本地请求而无需真实网络。 */ () => ({
+  fetchResaleDraftPricingSummaries: vi.fn(),
+}));
 
 vi.mock('../api', /* resaleDraftsApiMockFactory 提供上架草稿页面所需的全部接口替身。 */ () => ({
   createResaleDraft: vi.fn(),
@@ -69,6 +74,8 @@ const recommendMock = vi.mocked(recommendDraftCategory);
 const repriceMock = vi.mocked(repriceResaleDraft);
 // repriceEventsMock 是改价审计列表读取的可控替身；该端点只读本地数据，不产生任何平台请求。
 const repriceEventsMock = vi.mocked(listResaleRepriceEvents);
+// pricingSummariesMock 是生效价汇总读取的可控替身；默认返回空列表以兼容无改价记录的既有用例。
+const pricingSummariesMock = vi.mocked(fetchResaleDraftPricingSummaries);
 
 // draftLocation 是草稿与发货地选择器共用的完整发货地；八个字段全部非空以通过发布门禁。
 const draftLocation: ResaleDraftLocation = {
@@ -240,6 +247,7 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     recommendMock.mockResolvedValue({ catId: 'cat-9', catName: '平板电脑', channelCatId: 'chan-9', tbCatId: 'tb-9' });
     repriceMock.mockResolvedValue(repriceResult);
     repriceEventsMock.mockResolvedValue([]);
+    pricingSummariesMock.mockResolvedValue([]);
     alertSpy = vi.spyOn(window, 'alert').mockImplementation(/* alertStub 禁止页面使用原生弹窗，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生弹窗'); });
     confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(/* confirmStub 禁止页面使用原生确认框，任何回归都直接抛错。 */ () => { throw new Error('禁止使用原生确认框'); });
   });
@@ -775,14 +783,16 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(screen.getByText('iPad Pro 11 256G 几乎全新')).toBeTruthy();
     expect(screen.getByText('AirPods Pro 2 全新未拆')).toBeTruthy();
     expect(screen.getByText('已上架的 AirPods Pro 2')).toBeTruthy();
-    expect(screen.getByText('已下架的 AirPods Pro 2')).toBeTruthy();
+    // 默认隐藏已下架草稿：归档开关未勾选时已下架卡片及其状态徽标不渲染。
+    const delistedVisibility = screen.getByLabelText('显示已下架草稿') as HTMLInputElement;
+    expect(delistedVisibility.checked).toBe(false);
+    expect(screen.queryByText('已下架的 AirPods Pro 2')).toBeNull();
     expect(screen.getByText('结果不确定的草稿')).toBeTruthy();
     expect(screen.getAllByText('草稿')).toHaveLength(2);
     expect(screen.getAllByText('已上架')).toHaveLength(1);
-    expect(screen.getAllByText('已下架')).toHaveLength(1);
+    expect(screen.queryByText('已下架')).toBeNull();
     expect(screen.getAllByText('结果不确定')).toHaveLength(1);
     expect(screen.getByText('已上架商品：item-9001 · https://example.invalid/item/9001')).toBeTruthy();
-    expect(screen.getByText(`已下架：${formatUnixSeconds(1700000400)}；草稿已锁定，对应采购单已转为已放弃。`)).toBeTruthy();
     expect(screen.getByText('远端结果不确定，禁止自动重放，必须人工核对后再处理。')).toBeTruthy();
     expect(screen.getByText('发布前还缺：类目三项、发货地、实拍图')).toBeTruthy();
 
@@ -791,26 +801,37 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(screen.getAllByRole('button', { name: '删除' })).toHaveLength(2);
     expect(screen.getAllByRole('button', { name: '下架' })).toHaveLength(1);
 
-    expect(screen.getAllByText('售价')).toHaveLength(5);
-    expect(screen.getAllByText('原价')).toHaveLength(5);
-    expect(screen.getAllByText('邮费')).toHaveLength(5);
-    expect(screen.getAllByText('库存')).toHaveLength(5);
-    expect(screen.getAllByText('发货地')).toHaveLength(5);
-    expect(screen.getAllByText('类目')).toHaveLength(5);
-    expect(screen.getAllByText('实拍图')).toHaveLength(5);
-    expect(screen.getAllByText('频道类目')).toHaveLength(5);
+    expect(screen.getAllByText('售价')).toHaveLength(4);
+    expect(screen.getAllByText('原价')).toHaveLength(4);
+    expect(screen.getAllByText('邮费')).toHaveLength(4);
+    expect(screen.getAllByText('库存')).toHaveLength(4);
+    expect(screen.getAllByText('发货地')).toHaveLength(4);
+    expect(screen.getAllByText('类目')).toHaveLength(4);
+    expect(screen.getAllByText('实拍图')).toHaveLength(4);
+    expect(screen.getAllByText('频道类目')).toHaveLength(4);
     expect(screen.getByText('¥1999.00')).toBeTruthy();
     expect(screen.getByText('不展示原价')).toBeTruthy();
-    expect(screen.getAllByText('¥1299.00')).toHaveLength(4);
+    expect(screen.getAllByText('¥1299.00')).toHaveLength(3);
     expect(screen.getByText('包邮')).toBeTruthy();
-    expect(screen.getAllByText('固定邮费 ¥12.00')).toHaveLength(4);
+    expect(screen.getAllByText('固定邮费 ¥12.00')).toHaveLength(3);
     expect(screen.getByText('尚未选择发货地')).toBeTruthy();
-    expect(screen.getAllByText('浙江省 杭州市 西湖区 西溪大厦')).toHaveLength(4);
+    expect(screen.getAllByText('浙江省 杭州市 西湖区 西溪大厦')).toHaveLength(3);
     expect(screen.getByText('未填类目')).toBeTruthy();
     expect(screen.getByText('未填')).toBeTruthy();
     expect(screen.getByText('尚无实拍图')).toBeTruthy();
-    expect(screen.getAllByText('2 张实拍图')).toHaveLength(4);
+    expect(screen.getAllByText('2 张实拍图')).toHaveLength(3);
+    expect(screen.getAllByText('采购单 #7 · 上架账号 cookie-a')).toHaveLength(4);
+
+    // 勾选「显示已下架草稿」后已下架卡片恢复可见，仍保持锁定且无任何操作按钮。
+    fireEvent.click(delistedVisibility);
+    expect(delistedVisibility.checked).toBe(true);
+    expect(screen.getByText('已下架的 AirPods Pro 2')).toBeTruthy();
+    expect(screen.getByText('已下架')).toBeTruthy();
+    expect(screen.getByText(`已下架：${formatUnixSeconds(1700000400)}；草稿已锁定，对应采购单已转为已放弃。`)).toBeTruthy();
+    expect(screen.getAllByText('售价')).toHaveLength(5);
     expect(screen.getAllByText('采购单 #7 · 上架账号 cookie-a')).toHaveLength(5);
+    expect(screen.getAllByRole('button', { name: '编辑' })).toHaveLength(2);
+    expect(draftsMock).toHaveBeenCalledTimes(1);
   });
 
   test('下架确认被取消时不发起下架请求', /* 当前回调验证下架会真实改变平台在售状态，因此必须得到显式确认。 */ async () => {
@@ -912,6 +933,49 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(delistMock).not.toHaveBeenCalled();
+  });
+
+  test('草稿卡片并列展示当前平台生效价与改价次数，无改价记录的草稿不显示额外行', /* 当前回调验证生效价为元字符串直接展示，未确认改价次数如实呈现且不污染无改价草稿。 */ async () => {
+    draftsMock.mockResolvedValue([readyDraft, publishedDraft]);
+    pricingSummariesMock.mockResolvedValue([
+      { draftId: publishedDraft.id, originalPrice: '899.00', effectivePrice: '799.00', repriceCount: 3, uncertainCount: 1 },
+    ]);
+    render(<ResaleDrafts />);
+    await waitFor(/* summaryAssertion 等待生效价汇总加载并渲染到已上架草稿卡片。 */ () => {
+      expect(screen.getByText('当前平台生效价：¥799.00 · 已生效改价 3 次（含 1 次未确认改价）')).toBeTruthy();
+    });
+    expect(screen.getByText('AirPods Pro 2 全新未拆')).toBeTruthy();
+    // visibleCards 是当前渲染的草稿卡片元素；只有有改价汇总的那张才应包含生效价行。
+    const visibleCards = screen.getAllByText('售价').map(/* cardLabel 是单张卡片中的售价标签节点。 */ label => label.closest('article'));
+    expect(visibleCards).toHaveLength(2);
+    expect(visibleCards[0]?.textContent).not.toContain('当前平台生效价：');
+    expect(visibleCards[1]?.textContent).toContain('当前平台生效价：¥799.00');
+    expect(screen.queryByText('当前平台生效价：¥799.00.00')).toBeNull();
+  });
+
+  test('生效价汇总读取失败只显示轻量提示且草稿编辑按钮仍可用', /* 当前回调验证汇总降级不阻断草稿主流程。 */ async () => {
+    pricingSummariesMock.mockRejectedValue(new Error('汇总查询超时'));
+    render(<ResaleDrafts />);
+    await waitFor(/* degradeNotice 等待汇总失败轻量提示出现。 */ () => {
+      expect(screen.getByText('当前平台生效价汇总暂时加载失败：汇总查询超时')).toBeTruthy();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    // editButton 是可编辑草稿卡片上的编辑按钮；点击后应正常打开编辑器。
+    const editButton = screen.getAllByRole('button', { name: '编辑' })[0] as HTMLButtonElement;
+    expect(editButton.disabled).toBe(false);
+    fireEvent.click(editButton);
+    await waitFor(/* dialogAssertion 等待编辑弹窗打开。 */ () => expect(screen.getByRole('dialog')).toBeTruthy());
+  });
+
+  test('列表只有已下架草稿时默认隐藏并提示可勾选查看，勾选后恢复显示', /* 当前回调验证全部被过滤时不会误显「还没有草稿」。 */ async () => {
+    draftsMock.mockResolvedValue([delistedDraft]);
+    render(<ResaleDrafts />);
+    await waitFor(/* hiddenEmpty 等待已隐藏空态提示出现。 */ () => {
+      expect(screen.getByText('当前可见列表为空，已下架草稿已被隐藏；可勾选上方「显示已下架草稿」查看。')).toBeTruthy();
+    });
+    expect(screen.queryByText('还没有上架草稿，先选一条已通过验货的采购单生成一条吧。')).toBeNull();
+    fireEvent.click(screen.getByLabelText('显示已下架草稿'));
+    expect(screen.getByText('已下架的 AirPods Pro 2')).toBeTruthy();
   });
 
   test('没有上架草稿时展示空态而不是加载失败', /* 当前回调验证空列表不会被当成错误。 */ async () => {
@@ -1270,10 +1334,11 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(auditItems[0].textContent).not.toContain('已向平台发出改价请求');
     expect(auditItems[0].textContent).toContain(formatUnixSeconds(1700000500));
     expect(auditItems[0].textContent).toContain('采购单 #7 · 草稿 #23 · 账号 cookie-a · 商品 item-9001');
-    expect(auditItems[0].textContent).toContain('改前 ¥899.00 → 目标 ¥799.00 · 冻结底价 ¥700.00');
+    expect(auditItems[0].textContent).toContain('改前 ¥899.00 → 生效价 ¥799.00 · 冻结底价 ¥700.00');
     expect(auditItems[1].textContent).toContain('本地闸门拦下');
     expect(auditItems[1].textContent).toContain('平台零请求');
     expect(auditItems[1].textContent).toContain('距上次改价不足 120 秒，本次尝试被本地频率闸门拦下');
+    expect(auditItems[1].textContent).toContain('改前 ¥0.00 → 价格未变 · 冻结底价 ¥700.00');
     expect(screen.getByRole('button', { name: '收起改价审计' })).toBeTruthy();
   });
 
@@ -1295,7 +1360,29 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(auditItems[0].textContent).not.toContain('平台拒绝');
     expect(auditItems[0].textContent).not.toContain('已向平台发出改价请求');
     expect(auditItems[0].textContent).toContain('平台侧本地闸门拦下改价（平台零写请求，价格未变）');
-    expect(auditItems[0].textContent).toContain('改前 ¥999.99 → 目标 ¥0.00 · 冻结底价 ¥700.00');
+    expect(auditItems[0].textContent).toContain('改前 ¥999.99 → 价格未变 · 冻结底价 ¥700.00');
+  });
+
+  test('结果不确定的审计按回读价是否为零区分未确认价格与价格未变', /* 当前回调验证不确定结果绝不能被误写成生效价，零回读也不能被渲染成零元生效。 */ async () => {
+    // uncertainReadbackEvent 是平台结果不确定但回读到非零价格的审计行，只能标为未确认回读价。
+    const uncertainReadbackEvent: ResaleRepriceEvent = { ...appliedRepriceEvent, id: 304, status: 'uncertain', reason: '平台改价结果不确定，人工核对前禁止重放' };
+    // uncertainZeroEvent 是平台结果不确定且没有非零回读价的审计行，只能标为价格未变。
+    const uncertainZeroEvent: ResaleRepriceEvent = { ...gateRejectedRepriceEvent, id: 305, status: 'uncertain', afterPrice: '0.00', reason: '未获得可确认的回读价' };
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceEventsMock.mockResolvedValue([uncertainReadbackEvent, uncertainZeroEvent]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '查看改价审计' }));
+    await waitFor(/* auditAssertion 等待两条不确定审计读取完成。 */ () => expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything()));
+
+    // auditItems 是两条不确定审计行，顺序与服务端返回保持一致。
+    const auditItems = within(screen.getByRole('list')).getAllByRole('listitem');
+    expect(auditItems).toHaveLength(2);
+    expect(auditItems[0].textContent).toContain('改前 ¥899.00 → 未确认回读价 ¥799.00 · 冻结底价 ¥700.00');
+    expect(auditItems[0].textContent).not.toContain('生效价');
+    expect(auditItems[1].textContent).toContain('改前 ¥999.99 → 价格未变 · 冻结底价 ¥700.00');
+    expect(auditItems[1].textContent).not.toContain('生效价');
   });
 
   test('改价审计读取失败时渲染页内段落而不是第二个错误横幅', /* 当前回调验证审计失败不得污染草稿列表的错误状态，否则页面会出现两个无法区分的失败来源。 */ async () => {

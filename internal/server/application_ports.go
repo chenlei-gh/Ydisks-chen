@@ -534,6 +534,10 @@ type ApplicationPorts struct {
 	// 同样追加在末尾以保持上方字段的列对齐段完整，并且同样刻意不进 validate 的必需列表：
 	// 四个能力都是可选增强，未装配时对应端点落固定文案而不是让整个 Server 无法启动。
 	resaleAssistance ResaleAssistancePort
+	// resaleReconcile 是自动成交与退款对账开关及人工待办用例；可选，未装配时对应端点返回 500。
+	resaleReconcile ResaleReconcilePort
+	// draftPricingSummary 是草稿生效价与改价次数汇总用例；可选，未装配时对应端点返回 500。
+	draftPricingSummary ResaleDraftPricingSummaryPort
 }
 
 // ApplicationPortsInput 是组合根向 HTTP transport 交付的完整应用 Port 快照。
@@ -593,6 +597,10 @@ type ApplicationPortsInput struct {
 	// ResaleAssistance 是转卖辅助能力用例；同样追加在末尾以保持上方字段的列对齐段完整。
 	// 允许为 nil：组合根未接入视觉/OCR/去噪/定价能力时四个端点落固定文案，契约里的错误响应仍然成立。
 	ResaleAssistance ResaleAssistancePort
+	// ResaleReconcile 是自动成交与退款对账用例；允许为 nil，不进 validate 的必需列表。
+	ResaleReconcile ResaleReconcilePort
+	// DraftPricingSummary 是草稿生效价汇总用例；允许为 nil，不进 validate 的必需列表。
+	DraftPricingSummary ResaleDraftPricingSummaryPort
 }
 
 // NewApplicationPorts 将组合根已经验证的用例依赖冻结为 Server 私有快照。
@@ -612,8 +620,10 @@ func NewApplicationPorts(input ApplicationPortsInput) *ApplicationPorts {
 		analytics: input.Analytics, automationIssues: input.AutomationIssues, automationAudit: input.AutomationAudit, automationRules: input.AutomationRules,
 		cards: input.Cards, deliveryTemplates: input.DeliveryTemplates, apiRequestTester: input.APIRequestTester, publishAutomationRules: input.PublishAutomationRules, defaultReplies: input.DefaultReplies, itemGreetings: input.ItemGreetings, library: input.Library,
 		keywords: input.Keywords, settings: input.Settings, admin: input.Admin, runtimeLogs: input.RuntimeLogs, resale: input.Resale, itemKnowledgeResync: input.ItemKnowledgeResync,
-		readiness:        input.Readiness,
-		resaleAssistance: input.ResaleAssistance,
+		readiness:           input.Readiness,
+		resaleAssistance:    input.ResaleAssistance,
+		resaleReconcile:     input.ResaleReconcile,
+		draftPricingSummary: input.DraftPricingSummary,
 	}
 }
 

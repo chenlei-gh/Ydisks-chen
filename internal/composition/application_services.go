@@ -153,6 +153,10 @@ type Services struct {
 	// resaleAssistance 是转卖辅助能力（验货视觉预填、面单 OCR、行情去噪校准、三档定价建议）聚合；
 	// nil 表示四个能力都未接入，四个端点各自返回「能力未接入」。
 	resaleAssistance *ResaleAssistanceServices
+	// resaleReconcile 是自动成交与退款对账应用服务；nil 表示未装配，HTTP 端点落 500 且不触发后台对账。
+	resaleReconcile *resaleapp.ReconcileService
+	// draftPricingSummary 是草稿生效价汇总应用服务；nil 表示未装配。
+	draftPricingSummary *resaleapp.DraftPricingSummaryService
 }
 
 // LifecycleContext 返回已启动协调器拥有的进程生命周期 Context，供组合层 transport adapter 注册后台 worker。
@@ -386,6 +390,28 @@ type TransportPorts struct {
 	// ResaleAssistance 是转卖辅助能力端口；同样追加在末尾以保持上方字段的列对齐段完整。
 	// 字段类型刻意声明为接口而非具体指针，理由与 Readiness 相同。
 	ResaleAssistance ResaleAssistancePort
+	// ResaleReconcile 是自动成交与退款对账窄端口；用接口承接避免 typed-nil。
+	ResaleReconcile ResaleReconcilePort
+	// DraftPricingSummary 是草稿生效价汇总窄端口；用接口承接避免 typed-nil。
+	DraftPricingSummary ResaleDraftPricingSummaryPort
+}
+
+// ResaleReconcilePort 是组合层向 transport 投影的自动成交与退款对账窄端口，与 server.ResaleReconcilePort 结构化兼容。
+type ResaleReconcilePort interface {
+	// GetReconcileEnabled 读取指定用户的自动对账开关。
+	GetReconcileEnabled(ctx context.Context, userID int64) (bool, error)
+	// SetReconcileEnabled 写入指定用户的自动对账开关。
+	SetReconcileEnabled(ctx context.Context, userID int64, enabled bool) error
+	// ListReconcileCases 按状态过滤返回指定用户的对账待办。
+	ListReconcileCases(ctx context.Context, userID int64, statusFilter string) ([]resaleapp.ReconcileCase, error)
+	// SetReconcileCaseStatus 将指定待办置为 resolved 或 dismissed。
+	SetReconcileCaseStatus(ctx context.Context, userID, caseID int64, status string) (resaleapp.ReconcileCase, error)
+}
+
+// ResaleDraftPricingSummaryPort 是组合层向 transport 投影的草稿生效价汇总窄端口，与 server 侧同名端口结构化兼容。
+type ResaleDraftPricingSummaryPort interface {
+	// ListDraftPricingSummaries 返回指定用户有过改价的草稿生效价汇总。
+	ListDraftPricingSummaries(ctx context.Context, userID int64) ([]resaleapp.DraftPricingSummary, error)
 }
 
 // ResaleAssistancePort 是组合层向 transport 投影的转卖辅助能力窄端口。
@@ -443,6 +469,16 @@ func (services *Services) TransportPorts() TransportPorts {
 	if services.resaleAssistance != nil {
 		resaleAssistancePort = services.resaleAssistance
 	}
+	// resaleReconcilePort 是显式判 nil 后再装入接口的对账端口，杜绝 typed-nil。
+	var resaleReconcilePort ResaleReconcilePort
+	if services.resaleReconcile != nil {
+		resaleReconcilePort = services.resaleReconcile
+	}
+	// draftPricingSummaryPort 是显式判 nil 后再装入接口的草稿生效价汇总端口，同样杜绝 typed-nil。
+	var draftPricingSummaryPort ResaleDraftPricingSummaryPort
+	if services.draftPricingSummary != nil {
+		draftPricingSummaryPort = services.draftPricingSummary
+	}
 	return TransportPorts{
 		Orders: services.orders, OrderRefreshJobs: services.orderRefreshJobs, ItemSinglePublish: services.itemSinglePublish,
 		ItemBatchPreview: services.itemBatchPreview, ItemBatchManagement: services.itemBatchManagement,
@@ -458,6 +494,7 @@ func (services *Services) TransportPorts() TransportPorts {
 		Cards: services.cards, APICardTester: services.apiCardTester, PublishAutomationRules: services.publishAutomationRules, DefaultReplies: services.defaultReplies, ItemGreetings: services.itemGreetings, Library: services.library,
 		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale, KnowledgeResync: knowledgeResyncPort,
 		Readiness: readinessPort, ResaleAssistance: resaleAssistancePort,
+		ResaleReconcile: resaleReconcilePort, DraftPricingSummary: draftPricingSummaryPort,
 	}
 }
 
@@ -576,6 +613,7 @@ func New(dependencies Dependencies) (*Services, error) {
 	// resaleAssistance 是转卖辅助能力聚合；它按同一组依赖工厂重新构造适配器，不复用 buildResaleService 的局部实例。
 	// 四个能力都是可选增强：装配失败只让对应端点返回「能力未接入」，不阻断进程启动。
 	services.resaleAssistance = buildResaleAssistanceService(dependencies, libraryService)
+	buildResaleReconcileServices(dependencies, services)
 	return services, nil
 }
 
