@@ -1326,7 +1326,7 @@ const repriceResult: ResaleRepriceResult = {
 // appliedRepriceEvent 是已生效的改价审计行；platformContacted 为 true 表示平台确实收到了改价请求。
 const appliedRepriceEvent: ResaleRepriceEvent = {
   id: 301, purchaseId: 1, draftId: 31, cookieId: 'cookie-1', itemId: 'item-1',
-  beforePrice: '899.00', afterPrice: '799.00', floorPrice: '700.00', status: 'applied', platformContacted: true,
+  beforePrice: '899.00', afterPrice: '799.00', floorPrice: '700.00', status: 'applied', platformContacted: true, source: 'manual',
   reason: '已向平台发出恰好一次改价请求并取得成功回执', createdAt: 1700000500,
 };
 

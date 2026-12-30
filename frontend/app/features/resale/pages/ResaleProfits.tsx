@@ -18,6 +18,7 @@ import type {
   ResaleProfitTotals,
   ResaleProfitsProps,
 } from '../types';
+import { ResaleStaleWorkspace } from '../staleAdvice/ResaleStaleWorkspace';
 
 /**
  * ProfitTotalsGrid 展示一组完整的毛利金额。
@@ -200,6 +201,8 @@ const ResaleProfits: React.FC<ResaleProfitsProps> = ({ onOpenReprice }) => {
           )}
         </div>
       </section>
+
+      <ResaleStaleWorkspace pressures={pressures} />
     </div>
   );
 };

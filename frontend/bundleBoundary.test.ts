@@ -100,6 +100,9 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   // ReadinessPanel 页面承载开卖就绪自检的快照读取、显式深度检测与草拟写入三组状态，
   // 连同同一 feature 的三个展示组件与 Hook 一起按路由下载，32 KiB 预算覆盖整页的按需下载量。
   ReadinessPanel: 32 * 1024,
+  // resale-stale-advice 是第十四批新增的滞销调价参谋、换题文案建议与白名单托管面板共享分片，只追加该 key，不改任何既有预算。
+  // 设计初值预算 24 KiB（24576 字节），精简后生产构建实测 23421 字节，按定稿明示授权收紧到 23 KiB（余量 131 字节）。
+  'resale-stale-advice': 23 * 1024,
 };
 
 describe('frontend production bundle boundary', /* 当前回调验证生产入口包体和页面分片。 */ () => {

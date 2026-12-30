@@ -63,6 +63,8 @@ type RepriceEvent struct {
 	Reason string
 	// CreatedAtUnix 是事件时间（Unix 秒），由本服务按注入时钟写入，持久层不得改写。
 	CreatedAtUnix int64
+	// Source 是改价来源（RepriceSourceManual 手动或 RepriceSourceManaged 托管）；空串在持久化与读取时归一为 RepriceSourceManual。
+	Source string
 }
 
 // RepriceRepository 是改价审计与频率统计端口，由本包（消费者）定义。
@@ -87,6 +89,12 @@ type DraftRepriceInput struct {
 	DraftID int64
 	// ItemID 是平台商品标识；空串必须被拒绝，不得降级为「按标题猜商品」。
 	ItemID string
+	// Source 是改价来源（RepriceSourceManual 或 RepriceSourceManaged）；空串由适配器与审计按手动来源处理。
+	Source string
+	// BackgroundPacing 为 true 时要求适配器在会话建立前以 mtop.WithBackgroundPacing 标记上下文，走后台 ≥5 秒节流间隔；手动路径为 false。
+	BackgroundPacing bool
+	// MaxSingleDropBps 是单次最大降幅硬上限（万分比）；>0 时适配器在写请求前额外做一次平台快照预检拦截超降幅与非降价，0 保持手动路径零新增请求。
+	MaxSingleDropBps int64
 }
 
 // DraftRepriceResult 是一次改价的结果。
@@ -117,6 +125,14 @@ type DraftRepricer interface {
 	// 平台明确拒绝或可证明平台未收到请求时必须返回普通错误，不得包装不确定哨兵。
 	RepriceDraft(ctx context.Context, input DraftRepriceInput, newPriceCents int64) (DraftRepriceResult, error)
 }
+
+// 改价来源编码：区分使用者手动触发改价与白名单托管改价，审计列表据此展示来源徽标并共用同一套频率配额。
+const (
+	// RepriceSourceManual 表示由使用者显式确认触发的手动改价。
+	RepriceSourceManual = "manual"
+	// RepriceSourceManaged 表示由白名单托管降价单轮触发且通过全部托管护栏的自动改价。
+	RepriceSourceManaged = "managed"
+)
 
 // 改价错误哨兵：分类一旦确定就不能被后续步骤改写，尤其是不确定必须与普通拒绝严格区分。
 var (

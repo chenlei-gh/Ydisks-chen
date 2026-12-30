@@ -923,7 +923,7 @@ func TestResaleRepriceRepositoryRoundTripsEvents(t *testing.T) {
 	applied := resaleapp.RepriceEvent{
 		UserID: owner.ID, PurchaseID: 7, DraftID: 9, CookieID: "cid", ItemID: "item-1",
 		BeforePriceCents: 19800, AfterPriceCents: 19700, FloorPriceCents: 14457,
-		Status: resaleapp.RepriceStatusApplied, PlatformContacted: true,
+		Status: resaleapp.RepriceStatusApplied, Source: resaleapp.RepriceSourceManual, PlatformContacted: true,
 		Reason: "超过压货天数，按冻结底价保护下降价", CreatedAtUnix: 1700000100,
 	}
 	// stored、appendErr 保存写入后的副本与失败原因。

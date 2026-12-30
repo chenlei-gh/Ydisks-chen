@@ -538,6 +538,10 @@ type ApplicationPorts struct {
 	resaleReconcile ResaleReconcilePort
 	// draftPricingSummary 是草稿生效价与改价次数汇总用例；可选，未装配时对应端点返回 500。
 	draftPricingSummary ResaleDraftPricingSummaryPort
+	// resaleStaleAdvice 是滞销调价参谋与换题建议用例；可选，未装配时对应端点返回 500。
+	resaleStaleAdvice ResaleStaleAdvicePort
+	// resaleManagedReprice 是白名单受护栏托管降价用例；可选，未装配时对应端点返回 500。
+	resaleManagedReprice ResaleManagedRepricePort
 }
 
 // ApplicationPortsInput 是组合根向 HTTP transport 交付的完整应用 Port 快照。
@@ -601,6 +605,10 @@ type ApplicationPortsInput struct {
 	ResaleReconcile ResaleReconcilePort
 	// DraftPricingSummary 是草稿生效价汇总用例；允许为 nil，不进 validate 的必需列表。
 	DraftPricingSummary ResaleDraftPricingSummaryPort
+	// ResaleStaleAdvice 是滞销调价参谋与换题建议用例；允许为 nil，不进 validate 的必需列表。
+	ResaleStaleAdvice ResaleStaleAdvicePort
+	// ResaleManagedReprice 是白名单托管降价用例；允许为 nil，不进 validate 的必需列表。
+	ResaleManagedReprice ResaleManagedRepricePort
 }
 
 // NewApplicationPorts 将组合根已经验证的用例依赖冻结为 Server 私有快照。
@@ -620,10 +628,12 @@ func NewApplicationPorts(input ApplicationPortsInput) *ApplicationPorts {
 		analytics: input.Analytics, automationIssues: input.AutomationIssues, automationAudit: input.AutomationAudit, automationRules: input.AutomationRules,
 		cards: input.Cards, deliveryTemplates: input.DeliveryTemplates, apiRequestTester: input.APIRequestTester, publishAutomationRules: input.PublishAutomationRules, defaultReplies: input.DefaultReplies, itemGreetings: input.ItemGreetings, library: input.Library,
 		keywords: input.Keywords, settings: input.Settings, admin: input.Admin, runtimeLogs: input.RuntimeLogs, resale: input.Resale, itemKnowledgeResync: input.ItemKnowledgeResync,
-		readiness:           input.Readiness,
-		resaleAssistance:    input.ResaleAssistance,
-		resaleReconcile:     input.ResaleReconcile,
-		draftPricingSummary: input.DraftPricingSummary,
+		readiness:            input.Readiness,
+		resaleAssistance:     input.ResaleAssistance,
+		resaleReconcile:      input.ResaleReconcile,
+		draftPricingSummary:  input.DraftPricingSummary,
+		resaleStaleAdvice:    input.ResaleStaleAdvice,
+		resaleManagedReprice: input.ResaleManagedReprice,
 	}
 }
 

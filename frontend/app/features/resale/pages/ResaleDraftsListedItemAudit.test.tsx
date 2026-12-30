@@ -90,14 +90,14 @@ const AUDIT_READ_FAILURE_PREFIX = '改价审计读取失败：';
 // listedItemRepriceEvent 是来自老商品（无草稿）路径的改价审计行；draftId 恒为 0，页面必须把它与草稿改价区分展示。
 const listedItemRepriceEvent: ResaleRepriceEvent = {
   id: 401, purchaseId: 7, draftId: 0, cookieId: 'cookie-a', itemId: 'item-9001',
-  beforePrice: '169.00', afterPrice: '152.10', floorPrice: '110.00', status: 'applied', platformContacted: true,
+  beforePrice: '169.00', afterPrice: '152.10', floorPrice: '110.00', status: 'applied', platformContacted: true, source: 'manual',
   reason: '已向平台发出恰好一次改价请求并取得成功回执', createdAt: 1700000800,
 };
 
 // draftRepriceEvent 是来自草稿路径的改价审计行；draftId 非 0 时页面必须继续渲染草稿主键而不是来源标签。
 const draftRepriceEvent: ResaleRepriceEvent = {
   id: 402, purchaseId: 8, draftId: 23, cookieId: 'cookie-a', itemId: 'item-9002',
-  beforePrice: '899.00', afterPrice: '799.00', floorPrice: '700.00', status: 'applied', platformContacted: true,
+  beforePrice: '899.00', afterPrice: '799.00', floorPrice: '700.00', status: 'applied', platformContacted: true, source: 'manual',
   reason: '已向平台发出恰好一次改价请求并取得成功回执', createdAt: 1700000900,
 };
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pressly/goose/v3"
 )
@@ -480,6 +481,102 @@ func TestResaleAIUsageVisionOcrDenoiseTaskTypes(t *testing.T) {
 			t.Fatalf("用量聚合不符: %+v", summary)
 		}
 		if summary.TaskType != ResaleAIUsageTaskVision && summary.TaskType != ResaleAIUsageTaskOcr && summary.TaskType != ResaleAIUsageTaskDenoise {
+			t.Fatalf("出现非预期任务类型分组: %+v", summary)
+		}
+		seen[summary.TaskType] = true
+	}
+	// taskType 是当前核对是否出现在聚合结果中的新任务类型。
+	for _, taskType := range newTasks {
+		if !seen[taskType] {
+			t.Fatalf("聚合结果缺少任务分组 %s: %+v", taskType, summaries)
+		}
+	}
+}
+
+// TestResaleAIUsageStaleTipRetitleTaskTypes 验证第十四批新增的滞销提示与滞销换题任务类型可记账、可聚合，且列宽不越界。
+// 两类任务必须与既有五种取值互不相同，避免托管降价成本被并入其它分组；
+// 账号级取值与未知取值仍必须被拒绝，常量写入 VARCHAR(16) 列前必须同时校验字节数与字符数。
+func TestResaleAIUsageStaleTipRetitleTaskTypes(t *testing.T) {
+	// s、cleanup 是已完成全量迁移的临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是当前用量测试使用的请求上下文。
+	ctx := context.Background()
+	// userID 是产生本组转卖任务调用的使用者主键。
+	userID := seedResaleUser(t, s, "resale-usage-stale-tip-retitle")
+	// ledger 是直接指向临时库连接池的转卖用量账本。
+	ledger := &ResaleAIUsage{DB: s.DB}
+
+	// newTasks 是本测试覆盖的两种新任务类型，顺序固定用于按序断言聚合分组。
+	newTasks := []string{ResaleAIUsageTaskStaleTip, ResaleAIUsageTaskRetitle}
+	// taskType 是当前循环正在核对的任务类型常量。
+	for _, taskType := range newTasks {
+		if len(taskType) > 16 || utf8.RuneCountInString(taskType) > 16 {
+			t.Fatalf("任务类型超出 16 字符列宽: %q (bytes=%d runes=%d)", taskType, len(taskType), utf8.RuneCountInString(taskType))
+		}
+		if !isResaleAIUsageTaskType(taskType) {
+			t.Fatalf("任务类型应在白名单内: %q", taskType)
+		}
+	}
+	// 两个新常量不得与既有五种取值重复，避免聚合时被合并到同一分组。
+	// existingTasks 是本批之前已登记的全部转卖任务类型，用于确认新旧取值互斥。
+	existingTasks := []string{ResaleAIUsageTaskParse, ResaleAIUsageTaskDraft, ResaleAIUsageTaskVision, ResaleAIUsageTaskOcr, ResaleAIUsageTaskDenoise}
+	// taskType 是当前正在与既有取值比对的新任务类型。
+	for _, taskType := range newTasks {
+		// existing 是当前参与互斥比对的既有任务类型。
+		for _, existing := range existingTasks {
+			if taskType == existing {
+				t.Fatalf("新增任务类型与既有取值重复: %q", taskType)
+			}
+		}
+	}
+	if ResaleAIUsageTaskStaleTip == ResaleAIUsageTaskRetitle {
+		t.Fatalf("新增任务类型常量必须互不相同: staleTip=%q retitle=%q", ResaleAIUsageTaskStaleTip, ResaleAIUsageTaskRetitle)
+	}
+	// rejectedTasks 是不得进入转卖账本的取值：账号级任务类型、空串与未知取值都必须拒绝。
+	rejectedTasks := []string{"text", "vision", "", "resale_unknown"}
+	// taskType 是当前循环正在核对是否被拒绝的任务类型。
+	for _, taskType := range rejectedTasks {
+		if isResaleAIUsageTaskType(taskType) {
+			t.Fatalf("非法任务类型不应通过白名单: %q", taskType)
+		}
+		// err 是写入非法任务类型时账本返回的校验错误。
+		if err := ledger.Record(ctx, ResaleAIUsageRecord{
+			UserID: userID, Provider: "ai.example.test", Model: "managed-model", TaskType: taskType, Status: "success",
+		}); err == nil {
+			t.Fatalf("非法任务类型必须被拒绝写入: %q", taskType)
+		}
+	}
+
+	// taskType 是本次循环写入并随后核对的任务类型。
+	for _, taskType := range newTasks {
+		// err 是写入该任务类型的一条成功用量记录时的数据库错误。
+		if err := ledger.Record(ctx, ResaleAIUsageRecord{
+			UserID: userID, Provider: "ai.example.test", Model: "managed-model", TaskType: taskType,
+			PromptTokens: 12, CompletionTokens: 6, TotalTokens: 18, DurationMS: 25, Status: "success",
+		}); err != nil {
+			t.Fatalf("记录 %s 用量: %v", taskType, err)
+		}
+	}
+
+	// today 是按 UTC 生成的用量日期，查询边界与账本日期采用同一时区。
+	today := time.Now().UTC().Format("2006-01-02")
+	// summaries、summaryErr 分别保存日用量汇总及查询错误。
+	summaries, summaryErr := ledger.DailySummaryForUser(ctx, userID, today, today)
+	if summaryErr != nil {
+		t.Fatalf("查询日用量: %v", summaryErr)
+	}
+	if len(summaries) != len(newTasks) {
+		t.Fatalf("应得到 %d 个任务分组: %+v", len(newTasks), summaries)
+	}
+	// seen 记录聚合结果中已经出现的任务类型，用于确认两类新任务都各自成组且不串组。
+	seen := map[string]bool{}
+	// summary 是当前正在核对的任务分组用量。
+	for _, summary := range summaries {
+		if summary.Model != "managed-model" || summary.Calls != 1 || summary.FailedCalls != 0 || summary.TotalTokens != 18 {
+			t.Fatalf("用量聚合不符: %+v", summary)
+		}
+		if summary.TaskType != ResaleAIUsageTaskStaleTip && summary.TaskType != ResaleAIUsageTaskRetitle {
 			t.Fatalf("出现非预期任务类型分组: %+v", summary)
 		}
 		seen[summary.TaskType] = true

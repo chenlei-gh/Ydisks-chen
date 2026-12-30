@@ -23,11 +23,22 @@ var errResaleRepriceUnsupported = errors.New("当前平台客户端不支持在�
 // 只能按不确定处理交人工核对，绝不能当成成功或当成「价格未变」。
 var errResaleRepriceMissingResult = errors.New("平台未给出在售改价结果，无法核对是否生效")
 
+// errResaleRepricePrecheckUnsupported 表示托管预检需要的只读详情能力在当前平台客户端上不可用。
+// 这属于部署能力缺陷而不是商品条件不成立：必须按零请求错误上报并让托管链路熔断，绝不能包装成本地闸门，
+// 否则应用层会把它误判成「商品不满足条件」并停用单品，而真正的问题是客户端缺能力。
+var errResaleRepricePrecheckUnsupported = errors.New("当前平台客户端不支持读取在售商品详情，无法完成托管改价预检")
+
+// errResaleRepricePrecheckNoPrice 表示托管预检没有从平台快照拿到有效现价。
+// 没有可信现价就无法确认降价方向与幅度，只能按零请求拒绝；它同样不是本地闸门，应用层据此熔断而不是停用单品。
+var errResaleRepricePrecheckNoPrice = errors.New("托管改价预检未获取到有效平台现价")
+
 // ResaleRepricer 把应用层受控在售改价端口适配到账号凭证与平台改价端点。
 //
 // 频率约束（不可放宽）：一次 RepriceDraft 调用最多对应一次平台改价调用，适配器内不循环、不并发、不批量、不重试。
-// 平台改价方法内部已包含「读快照 → 写编辑 → 回读确认」三次请求，适配器不得再额外读取商品详情，
-// 否则同一次用户操作会多出平台请求，直接抬高风控概率。
+// 平台改价方法内部已包含「读快照 → 写编辑 → 回读确认」三次请求。手动路径（MaxSingleDropBps == 0）不额外读取，
+// 固定 3 次 MTOP；托管路径（MaxSingleDropBps > 0）在写请求前至多增加 1 次只读 EditItemDetail 快照预检，
+// 合计至多 4 次 MTOP。预检只读取一次、不重试、不循环，并且必须先于写请求，用来在平台现价上复核
+// 「只降不涨」与「单次最大降幅」两条应用层无法在本地确认的事实。
 // 频率、日上限、底价与熔断全部由应用层负责：适配器一旦自行判定就会与应用层闸门出现两套口径，
 // 端口返回值覆盖底价会击穿成本下限。
 //
@@ -74,7 +85,9 @@ func (r *ResaleRepricer) validate() error {
 // RepriceDraft 用账号凭证对一件在售商品执行一次受控降价。
 //
 // ctx 是调用方上下文，取消时平台调用随之取消；input 携带执行账号与平台商品标识；
-// newPriceCents 是改价目标价，单位为分，由应用层闸门确认后传入，本适配器不做任何价格判定。
+// newPriceCents 是改价目标价，单位为分，由应用层闸门确认后传入。手动路径下本适配器不做任何价格判定；
+// 托管路径（input.MaxSingleDropBps > 0）下额外用平台快照现价复核只降不涨与单次最大降幅，仍不做底价判定。
+// input.BackgroundPacing 为 true 时，上下文在读取凭证前即标记为后台批量访问，本次全部 MTOP 请求走 ≥5 秒节流间隔。
 // 返回值是改价结果与错误：成功时 BeforePriceCents 与 AppliedPriceCents 必须原样取自平台结果，
 // FloorPriceCents 一律留 0 —— 底价由应用层本地闸门确认，端口返回值覆盖它会破坏成本下限。
 //
@@ -93,6 +106,15 @@ func (r *ResaleRepricer) RepriceDraft(ctx context.Context, input resaleapp.Draft
 	if strings.TrimSpace(input.ItemID) == "" {
 		return resaleapp.DraftRepriceResult{}, errors.New("在售改价缺少平台商品标识")
 	}
+	// ctx 为 nil 时兜底为 Background：下游 Cookie 会话派生与平台调用都依赖非空上下文，nil 会在凭证读取处 panic。
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 后台节流标记必须在 r.begin 之前打到上下文上：begin 派生的 requestContext 会继承它，
+	// 本次预检与改价的全部 MTOP 请求才都能按后台 ≥5 秒间隔排队。手动路径不打标记，保持交互式间隔。
+	if input.BackgroundPacing {
+		ctx = mtop.WithBackgroundPacing(ctx)
+	}
 	// client 是当前注入的平台客户端实例。
 	client := r.clientProvider()
 	if client == nil {
@@ -108,6 +130,20 @@ func (r *ResaleRepricer) RepriceDraft(ctx context.Context, input resaleapp.Draft
 	snapshot, beginErr := r.begin(ctx, normalizedCookieID)
 	if beginErr != nil {
 		return resaleapp.DraftRepriceResult{}, beginErr
+	}
+	// 托管路径（MaxSingleDropBps > 0）先做一次只读快照预检：平台现价可能已相对本地记录漂移，
+	// 只有读到平台此刻的售价才能确认目标价确实严格低于它、且降幅不超过单次上限。
+	// 预检未通过时写请求绝不发出；返回的错误按本地闸门（四道闸门）或零请求（其它）分类，绝不包装成成功。
+	if input.MaxSingleDropBps > 0 {
+		// precheckErr 保存托管预检的失败原因；非 nil 时写请求绝不发出。
+		if precheckErr := r.precheckManagedReprice(snapshot.requestContext, client, snapshot.initial.Value, input.ItemID, newPriceCents, input.MaxSingleDropBps); precheckErr != nil {
+			// persistErr 保存预检阶段的凭证写回结果；预检请求同样可能引起 Set-Cookie 轮换，写回失败与预检错误一并返回。
+			// 与写路径一致：写回失败只通过 errors.Join 附加，不得翻转预检错误的分类。
+			if persistErr := r.persist(ctx, snapshot.initial, snapshot.session, ""); persistErr != nil {
+				return resaleapp.DraftRepriceResult{}, errors.Join(precheckErr, persistErr)
+			}
+			return resaleapp.DraftRepriceResult{}, precheckErr
+		}
 	}
 	// result、repriceErr 保存唯一一次平台调用的结果与错误；本方法不因任何错误再调用第二次。
 	result, repriceErr := pricer.EditItemPrice(snapshot.requestContext, snapshot.initial.Value, input.ItemID, newPriceCents)
@@ -301,3 +337,79 @@ func (r *ResaleRepricer) persist(ctx context.Context, initial db.CookiePlatformR
 
 // 编译期确认适配器满足应用层端口。
 var _ resaleapp.DraftRepricer = (*ResaleRepricer)(nil)
+
+// resaleRepriceOnSaleStatus 是平台 editDetail 快照里的在售状态取值；与平台层写路径的判定常量保持同一字面值。
+// 平台层常量未导出，这里只能以字面值复刻，任何一方改动都必须同步核对另一方。
+const resaleRepriceOnSaleStatus = "0"
+
+// precheckManagedReprice 是托管路径（MaxSingleDropBps > 0）的写前只读快照预检。
+//
+// ctx 是已携带 Cookie 会话与后台节流标记的请求上下文；client 是当前平台客户端，只从中断言读取能力；
+// cookiesStr 是本次请求的扁平凭证，只交给平台调用；itemID 是平台商品标识；
+// newPriceCents 是目标价（分）；maxSingleDropBps 是单次最大降幅（万分比）。
+//
+// 本函数恰好发起至多一次只读 EditItemDetail，不重试、不循环；未通过时写请求绝不发出。
+// 错误分类与写路径 EditItemPrice 内部四道闸门完全一致，复用同一套翻译函数，让应用层对
+// 「平台零写请求的商品条件拒绝」与「其它一切异常」保持同一判定口径：
+//  1. 客户端不具备读取能力、平台未返回快照、快照无有效现价 → 普通零请求错误（ErrItemEditNotSent），不是本地闸门；
+//  2. 读取快照本身失败 → 按写路径同一映射函数翻译（零请求 / 平台拒绝 / 不确定），不是本地闸门；
+//  3. 四道闸门（虚拟类目、多规格、非在售、非严格降价或超降幅）→ 本地闸门哨兵，附平台快照现价。
+//
+// 四道闸门的判定条件必须与 mtop.EditItemPrice 内部逐字一致，否则同一条商品会在预检与写路径得到不同结论。
+func (r *ResaleRepricer) precheckManagedReprice(ctx context.Context, client MTOPClient, cookiesStr, itemID string, newPriceCents, maxSingleDropBps int64) error {
+	// detailer、detailable 表示该客户端是否具备读取可编辑详情的能力；不具备时无法预检，只能按零请求拒绝。
+	detailer, detailable := client.(mtop.ItemEditDetailer)
+	if !detailable {
+		return errors.Join(mtop.ErrItemEditNotSent, errResaleRepricePrecheckUnsupported)
+	}
+	// detail、detailErr 保存唯一一次只读快照及其失败原因。
+	detail, detailErr := detailer.EditItemDetail(ctx, cookiesStr, strings.TrimSpace(itemID))
+	if detailErr != nil {
+		// 读取失败按写路径同一映射函数翻译：读取路径不会产生四道闸门错误，因此结果必然不是本地闸门。
+		return mapResaleRepriceError(detailErr)
+	}
+	// detail 为 nil 或快照现价非正都意味着拿不到可信的平台现价，无法确认降价方向与幅度，只能按零请求拒绝。
+	if detail == nil || detail.PriceCents <= 0 {
+		return errors.Join(mtop.ErrItemEditNotSent, errResaleRepricePrecheckNoPrice)
+	}
+	// gateErr 保存命中的闸门翻译结果；nil 表示四道闸门全部通过，可以进入写请求。
+	if gateErr := resaleRepricePrecheckGate(detail, newPriceCents, maxSingleDropBps); gateErr != nil {
+		return gateErr
+	}
+	return nil
+}
+
+// resaleRepricePrecheckGate 按平台层写路径的闸门顺序判定托管预检是否被四道闸门之一拦下。
+// detail 是只读快照；newPriceCents 是目标价（分）；maxSingleDropBps 是单次最大降幅（万分比）。
+// 返回值是应用层本地闸门错误（含哨兵、闸门事实与零请求标记）；全部通过时返回 nil。
+// 判定顺序固定为虚拟类目 → 多规格 → 非在售 → 非严格降价或超降幅，与 mtop.EditItemPrice 一致，
+// 同一商品同时命中多道时报告的必须是平台层实际会拒绝的那一道。
+func resaleRepricePrecheckGate(detail *mtop.ItemEditDetail, newPriceCents, maxSingleDropBps int64) error {
+	// kind 保存本次命中的闸门类型；零值表示尚未命中。
+	var kind resaleapp.RepriceLocalGateKind
+	switch {
+	case detail.IsVirtual:
+		kind = resaleapp.RepriceGateVirtualCategory
+	case detail.HasSKU:
+		kind = resaleapp.RepriceGateMultiSKU
+	case detail.ItemStatus != resaleRepriceOnSaleStatus:
+		kind = resaleapp.RepriceGateNotOnSale
+	case newPriceCents >= detail.PriceCents:
+		kind = resaleapp.RepriceGateNotDecrease
+	case newPriceCents < detail.PriceCents-(detail.PriceCents*maxSingleDropBps)/10000:
+		// 超出单次最大降幅同样归入「只降不涨」闸门：两者都是价格方向/幅度类拦截，且 Kind 是四值闭集不可扩展。
+		// Detail 只写固定中文说明，不拼任何平台字段原值。
+		return errors.Join(
+			resaleapp.ErrRepriceLocalGate,
+			&resaleapp.RepriceLocalGateError{Kind: resaleapp.RepriceGateNotDecrease, BeforePriceCents: detail.PriceCents, Detail: "目标价超出单次最大降幅"},
+			mtop.ErrItemEditNotSent,
+		)
+	default:
+		return nil
+	}
+	return errors.Join(
+		resaleapp.ErrRepriceLocalGate,
+		&resaleapp.RepriceLocalGateError{Kind: kind, BeforePriceCents: detail.PriceCents},
+		mtop.ErrItemEditNotSent,
+	)
+}

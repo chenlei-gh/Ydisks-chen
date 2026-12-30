@@ -1015,6 +1015,8 @@ export interface ResaleRepriceEvent {
   status: ResaleRepriceStatus;
   /** platformContacted 表示本次尝试是否联系过平台（含读取快照）；应用层本地闸门拦下时为 false。 */
   platformContacted: boolean;
+  /** source 是改价来源：manual 手动改价，managed 托管改价。 */
+  source: 'manual' | 'managed';
   /** reason 是可直接展示的中文原因摘要；不含任何凭证与商品标题正文。 */
   reason: string;
   /** createdAt 是事件时间（Unix 秒）。 */

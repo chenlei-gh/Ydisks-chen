@@ -16,6 +16,10 @@ vi.mock('../api', /* resaleProfitsApiMockFactory 只提供毛利看板与压货�
   summarizeResaleProfits: vi.fn(),
 }));
 
+vi.mock('../staleAdvice/ResaleStaleWorkspace', /* 隔离滞销参谋工作台测试替身，避免本页 ../api 部分 mock 缺导出或触发额外托管列表读取。 */ () => ({
+  ResaleStaleWorkspace: (/* ResaleStaleWorkspace 是不渲染 DOM 的测试替身组件，保持毛利与压货页原断言只聚焦本页内容。 */ () => null),
+}));
+
 // profitsMock 是毛利看板读取请求的可控替身。
 const profitsMock = vi.mocked(summarizeResaleProfits);
 // pressuresMock 是压货提醒读取请求的可控替身。

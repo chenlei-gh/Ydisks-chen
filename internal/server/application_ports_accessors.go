@@ -164,6 +164,16 @@ func (server *Server) draftPricingSummaryApplication() ResaleDraftPricingSummary
 	return server.applicationServiceSet().draftPricingSummary
 }
 
+// resaleStaleAdviceApplication 返回滞销调价参谋与换题建议用例；返回值可能为 nil 接口，调用方必须先判空再使用。
+func (server *Server) resaleStaleAdviceApplication() ResaleStaleAdvicePort {
+	return server.applicationServiceSet().resaleStaleAdvice
+}
+
+// resaleManagedRepriceApplication 返回白名单托管降价用例；返回值可能为 nil 接口，调用方必须先判空再使用。
+func (server *Server) resaleManagedRepriceApplication() ResaleManagedRepricePort {
+	return server.applicationServiceSet().resaleManagedReprice
+}
+
 // applicationServiceSet 返回构造期注入的不可变 Port 快照；零值 Server 不会隐式装配业务服务。
 func (server *Server) applicationServiceSet() *ApplicationPorts {
 	if server == nil || server.applications == nil {

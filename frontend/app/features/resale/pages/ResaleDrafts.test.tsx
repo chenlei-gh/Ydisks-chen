@@ -164,14 +164,14 @@ const skippedRepriceResult: ResaleRepriceResult = {
 // appliedRepriceEvent 是已生效的改价审计行；平台零请求的行与它必须被使用者一眼区分。
 const appliedRepriceEvent: ResaleRepriceEvent = {
   id: 301, purchaseId: 7, draftId: 23, cookieId: 'cookie-a', itemId: 'item-9001',
-  beforePrice: '899.00', afterPrice: '799.00', floorPrice: '700.00', status: 'applied', platformContacted: true,
+  beforePrice: '899.00', afterPrice: '799.00', floorPrice: '700.00', status: 'applied', platformContacted: true, source: 'manual',
   reason: '已向平台发出恰好一次改价请求并取得成功回执', createdAt: 1700000500,
 };
 
 // skippedRepriceEvent 是被本地闸门拦下的改价审计行；platformContacted 为 false 表示平台零请求，价格没有变动。
 const skippedRepriceEvent: ResaleRepriceEvent = {
   id: 302, purchaseId: 7, draftId: 23, cookieId: 'cookie-a', itemId: 'item-9001',
-  beforePrice: '0.00', afterPrice: '799.00', floorPrice: '700.00', status: 'skipped', platformContacted: false,
+  beforePrice: '0.00', afterPrice: '799.00', floorPrice: '700.00', status: 'skipped', platformContacted: false, source: 'manual',
   reason: '距上次改价不足 120 秒，本次尝试被本地频率闸门拦下', createdAt: 1700000600,
 };
 
@@ -179,7 +179,7 @@ const skippedRepriceEvent: ResaleRepriceEvent = {
 // 标题文案不得出现「平台拒绝 · 已向平台发出改价请求」这种与原因行自相矛盾的组合。
 const gateRejectedRepriceEvent: ResaleRepriceEvent = {
   id: 303, purchaseId: 8, draftId: 24, cookieId: 'cookie-a', itemId: 'item-9002',
-  beforePrice: '999.99', afterPrice: '0.00', floorPrice: '700.00', status: 'rejected', platformContacted: true,
+  beforePrice: '999.99', afterPrice: '0.00', floorPrice: '700.00', status: 'rejected', platformContacted: true, source: 'manual',
   reason: '平台侧本地闸门拦下改价（平台零写请求，价格未变）：类目名命中虚拟或服务类关键词', createdAt: 1700000700,
 };
 
@@ -1383,6 +1383,24 @@ describe('ResaleDrafts 页面组合行为', /* 当前测试组验证上架草稿
     expect(auditItems[0].textContent).not.toContain('生效价');
     expect(auditItems[1].textContent).toContain('改前 ¥999.99 → 价格未变 · 冻结底价 ¥700.00');
     expect(auditItems[1].textContent).not.toContain('生效价');
+  });
+
+  test('改价审计仅在托管来源记录上显示托管徽标', /* 当前回调验证托管改价与手动改价可在只读审计列表中一眼区分。 */ async () => {
+    // managedRepriceEvent 是托管单轮产生的已生效改价审计行。
+    const managedRepriceEvent: ResaleRepriceEvent = { ...appliedRepriceEvent, id: 306, source: 'managed', reason: '托管改价已生效并经回读确认' };
+    draftsMock.mockResolvedValue([publishedDraft]);
+    repriceEventsMock.mockResolvedValue([managedRepriceEvent, appliedRepriceEvent]);
+    render(<ResaleDrafts />);
+    await waitFor(/* draftsAssertion 等待草稿列表首屏请求完成。 */ () => expect(draftsMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '查看改价审计' }));
+    await waitFor(/* auditAssertion 等待审计读取完成。 */ () => expect(repriceEventsMock).toHaveBeenCalledWith(50, expect.anything()));
+
+    // auditItems 是审计列表中的两条尝试，首行为托管、次行为手动。
+    const auditItems = within(screen.getByRole('list')).getAllByRole('listitem');
+    expect(auditItems).toHaveLength(2);
+    expect(within(auditItems[0]).queryByText('托管')).not.toBeNull();
+    expect(within(auditItems[1]).queryByText('托管')).toBeNull();
   });
 
   test('改价审计读取失败时渲染页内段落而不是第二个错误横幅', /* 当前回调验证审计失败不得污染草稿列表的错误状态，否则页面会出现两个无法区分的失败来源。 */ async () => {

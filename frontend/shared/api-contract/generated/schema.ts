@@ -1749,6 +1749,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/managed-reprice/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取白名单托管降价全局设置与账号熔断状态 */
+        get: operations["getApiV1ResaleManagedRepriceSettings"];
+        /** 设置白名单托管降价全局开关 */
+        put: operations["putApiV1ResaleManagedRepriceSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/managed-reprice/policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出当前用户的托管降价白名单策略 */
+        get: operations["getApiV1ResaleManagedRepricePolicies"];
+        /** 新增或更新单品托管降价白名单策略 */
+        put: operations["putApiV1ResaleManagedRepricePolicies"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/managed-reprice/circuits/{cookie_id}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 人工确认复位账号托管熔断 */
+        post: operations["postApiV1ResaleManagedRepriceCircuitsBycookie_idReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/managed-reprice/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 手动触发一轮受护栏托管降价检查 */
+        post: operations["postApiV1ResaleManagedRepriceRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}/stale-advice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 生成单张采购单的滞销阶梯调价建议（零改价） */
+        post: operations["postApiV1ResalePurchasesBypurchase_idStaleAdvice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/purchases/{purchase_id}/copy-advice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 生成单张采购单的换题文案建议（零写回） */
+        post: operations["postApiV1ResalePurchasesBypurchase_idCopyAdvice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/resale/reconcile/settings": {
         parameters: {
             query?: never;
@@ -6033,6 +6137,12 @@ export interface components {
              * @enum {string}
              */
             status: "applied" | "rejected" | "uncertain" | "skipped";
+            /**
+             * @description 改价来源：manual 手动改价，managed 白名单托管改价
+             * @example manual
+             * @enum {string}
+             */
+            source: "manual" | "managed";
             /** @description 本次尝试是否真的向平台发出了请求；本地闸门拦下时为 false */
             platform_contacted: boolean;
             /** @description 中文原因摘要；不含任何凭证与商品标题正文 */
@@ -6369,6 +6479,455 @@ export interface components {
              * @example 0
              */
             uncertain_count: number;
+        };
+        ResaleManagedCircuitResponse: {
+            /**
+             * @description 熔断所属的平台账号标识
+             * @example acc1
+             */
+            cookie_id: string;
+            /**
+             * @description 该账号的托管熔断是否处于打开（禁止自动改价）状态
+             * @example false
+             */
+            circuit_open: boolean;
+            /**
+             * @description 最近一次熔断或复位的中文原因摘要，不含凭证
+             * @example
+             */
+            reason: string;
+            /**
+             * Format: int64
+             * @description 触发熔断的采购单主键；非采购单触发时为 0
+             * @example 0
+             */
+            trigger_purchase_id: number;
+            /**
+             * Format: int64
+             * @description 最近一次熔断时间，Unix 秒；未熔断为 0
+             * @example 0
+             */
+            tripped_at: number;
+            /**
+             * Format: int64
+             * @description 最近一次人工复位时间，Unix 秒；未复位过为 0
+             * @example 0
+             */
+            reset_at: number;
+            /**
+             * Format: int64
+             * @description 熔断记录最近更新时间，Unix 秒
+             * @example 1767000000
+             */
+            updated_at: number;
+        };
+        ResaleManagedRepriceSettingsResponse: {
+            /**
+             * @description 当前用户白名单托管降价全局开关；默认 false，关闭时单轮托管不发起任何改价
+             * @example false
+             */
+            enabled: boolean;
+            /** @description 当前用户各账号的持久熔断状态列表，非 null 数组 */
+            circuits: components["schemas"]["ResaleManagedCircuitResponse"][];
+        };
+        ResaleManagedRepriceSettingsRequest: {
+            /**
+             * @description 目标全局托管开关；必须显式提供 true 或 false，缺失返回 400
+             * @example false
+             */
+            enabled: boolean;
+        };
+        ResaleManagedPolicyResponse: {
+            /**
+             * Format: int64
+             * @description 托管白名单策略主键
+             * @example 1
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description 关联采购单主键
+             * @example 12
+             */
+            purchase_id: number;
+            /**
+             * @description 商品所属平台账号标识
+             * @example acc1
+             */
+            cookie_id: string;
+            /**
+             * @description 平台在售商品标识
+             * @example item-100
+             */
+            item_id: string;
+            /**
+             * @description 采购单商品标题
+             * @example 不锈钢保温杯
+             */
+            title: string;
+            /**
+             * @description 单品设定的最低托管价，元字符串，两位小数
+             * @example 120.00
+             */
+            min_price: string;
+            /**
+             * @description 当前三级回退参考价，元字符串，两位小数；无参考价时为 "0.00"
+             * @example 150.00
+             */
+            current_price: string;
+            /**
+             * @description 采购单当前冻结成本底价，元字符串，两位小数
+             * @example 110.00
+             */
+            floor_price: string;
+            /**
+             * @description 有效底价 max(冻结成本底价，单品最低托管价)，元字符串
+             * @example 120.00
+             */
+            effective_floor: string;
+            /**
+             * @description 单次最大降幅，基点（100 表示 1%，范围 1–500）
+             * @example 300
+             */
+            max_single_drop_bps: number;
+            /**
+             * @description 同一商品两次托管改价的最小间隔天数
+             * @example 3
+             */
+            min_interval_days: number;
+            /**
+             * @description 该单品是否已加入托管白名单并启用
+             * @example false
+             */
+            enabled: boolean;
+            /**
+             * @description 该商品所属账号当前是否处于托管熔断状态
+             * @example false
+             */
+            circuit_open: boolean;
+            /**
+             * @description 所属账号是否已开启自动擦亮（只读展示，本功能不触发擦亮）
+             * @example true
+             */
+            polish_enabled: boolean;
+            /**
+             * Format: int64
+             * @description 最近擦亮时间 Unix 秒；从未擦亮为 0
+             * @example 0
+             */
+            last_polish_at: number;
+            /**
+             * @description 最近擦亮日期文本（YYYY-MM-DD）；无记录为空串
+             * @example
+             */
+            last_polish_date: string;
+            /**
+             * Format: int64
+             * @description 策略首次创建时间，Unix 秒
+             * @example 1767000000
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description 策略最近更新时间，Unix 秒
+             * @example 1767000100
+             */
+            updated_at: number;
+        };
+        ResaleManagedPolicyUpsertRequest: {
+            /**
+             * Format: int64
+             * @description 目标采购单主键，必须属于当前用户且已上架
+             * @example 12
+             */
+            purchase_id: number;
+            /**
+             * @description 单品最低托管价，元字符串（最多两位小数且大于 0）
+             * @example 120.00
+             */
+            min_price: string;
+            /**
+             * @description 单次最大降幅基点，允许范围 1–500
+             * @example 300
+             */
+            max_single_drop_bps: number;
+            /**
+             * @description 同一商品最小改价间隔天数，允许范围 1–30
+             * @example 3
+             */
+            min_interval_days: number;
+            /**
+             * @description 是否启用该单品托管白名单；必须显式提供，缺失返回 400
+             * @example false
+             */
+            enabled: boolean;
+        };
+        ResaleManagedCircuitResetRequest: {
+            /**
+             * @description 人工确认复位熔断；必须为 true，缺失或为 false 返回 400
+             * @example true
+             */
+            confirm: boolean;
+        };
+        /** @description 托管单轮执行请求体；不接受任何业务参数，允许空 body 或空对象 {}，拒绝未知字段。 */
+        ResaleManagedRunRequest: Record<string, never>;
+        ResaleManagedRunResponse: {
+            /**
+             * Format: int64
+             * @description 本轮托管检查开始时间，Unix 秒
+             * @example 1767000000
+             */
+            started_at: number;
+            /**
+             * Format: int64
+             * @description 本轮托管检查结束时间，Unix 秒
+             * @example 1767000005
+             */
+            finished_at: number;
+            /**
+             * @description 本轮是否真正进入平台改价链路（未选中或预筛跳过均为 false）
+             * @example false
+             */
+            attempted: boolean;
+            /**
+             * @description 本轮预筛检查过的启用白名单策略数量
+             * @example 1
+             */
+            scanned_policies: number;
+            /**
+             * @description 本轮因本地闸门跳过的启用策略数量
+             * @example 1
+             */
+            skipped_local: number;
+            /**
+             * Format: int64
+             * @description 本轮处理或最后尝试的策略主键；未选中为 0
+             * @example 0
+             */
+            policy_id: number;
+            /**
+             * Format: int64
+             * @description 本轮处理或最后尝试的采购单主键；未选中为 0
+             * @example 0
+             */
+            purchase_id: number;
+            /**
+             * @description 本轮处理商品的账号标识；未选中为空串
+             * @example
+             */
+            cookie_id: string;
+            /**
+             * @description 本轮处理商品的平台标识；未选中为空串
+             * @example
+             */
+            item_id: string;
+            /**
+             * @description 本轮结果状态：applied 生效、rejected 本地/平台明确拒绝、uncertain 结果不确定已熔断、skipped 本地跳过
+             * @example skipped
+             * @enum {string}
+             */
+            status: "applied" | "rejected" | "uncertain" | "skipped";
+            /**
+             * @description 本轮计算或计划执行的目标价，元字符串；未计算为 "0.00"
+             * @example 0.00
+             */
+            target_price: string;
+            /**
+             * @description 平台确认改价前售价，元字符串；未确认或不确定为 "0.00"
+             * @example 0.00
+             */
+            before_price: string;
+            /**
+             * @description 平台确认改价后售价，元字符串；未确认或未生效为 "0.00"
+             * @example 0.00
+             */
+            after_price: string;
+            /**
+             * @description 本轮中文原因摘要，不含凭证或上游原始错误文本
+             * @example 托管全局开关未开启
+             */
+            reason: string;
+            /**
+             * @description 本轮是否触发了账号托管熔断（含进程内兜底熔断）
+             * @example false
+             */
+            circuit_tripped: boolean;
+            /**
+             * @description 本轮是否已向通知端口提交发送请求
+             * @example false
+             */
+            notified: boolean;
+        };
+        ResaleStaleLadderRungResponse: {
+            /**
+             * @description 阶梯档位序号（1 起）
+             * @example 1
+             */
+            level: number;
+            /**
+             * @description 相对当前压货天数建议等待的天数
+             * @example 3
+             */
+            after_days: number;
+            /**
+             * @description 本档建议目标价，元字符串，绝不低于有效底价
+             * @example 145.00
+             */
+            target_price: string;
+            /**
+             * Format: int64
+             * @description 相对参考价的目标累计降幅，基点
+             * @example 300
+             */
+            discount_bps: number;
+            /**
+             * @description 本档是否已触底有效底价（触底即被底价钳位）
+             * @example false
+             */
+            floor_hit: boolean;
+        };
+        ResaleStaleAdviceResponse: {
+            /**
+             * Format: int64
+             * @description 采购单主键
+             * @example 12
+             */
+            purchase_id: number;
+            /**
+             * @description 参考价，元字符串
+             * @example 150.00
+             */
+            reference_price: string;
+            /**
+             * @description 冻结成本底价，元字符串
+             * @example 110.00
+             */
+            floor_price: string;
+            /**
+             * @description 有效底价 max(冻结成本底价，单品最低托管价)，元字符串
+             * @example 110.00
+             */
+            effective_floor: string;
+            /**
+             * @description 经买家出价软校准后的起算锚点价，元字符串
+             * @example 148.00
+             */
+            anchor_price: string;
+            /**
+             * @description 去噪后参与阶梯计算的有效行情样本数
+             * @example 12
+             */
+            sample_count: number;
+            /**
+             * @description 从本地买家真实消息提取的最高明确出价，元字符串；未识别为 "0.00"
+             * @example 145.00
+             */
+            buyer_max_offer: string;
+            /**
+             * @description 当前已压货天数
+             * @example 10
+             */
+            pressure_days: number;
+            /**
+             * @description 阶梯模式：robust_ladder 鲁棒分位阶梯，fallback_ladder 冷启动回退阶梯
+             * @example robust_ladder
+             * @enum {string}
+             */
+            mode: "robust_ladder" | "fallback_ladder";
+            /**
+             * @description 当前参考价是否仍高于有效底价且存在可执行降价空间
+             * @example true
+             */
+            can_reprice: boolean;
+            /** @description 三档分段常数降价阶梯（非 null 数组） */
+            rungs: components["schemas"]["ResaleStaleLadderRungResponse"][];
+            /**
+             * @description 所属账号是否开启自动擦亮（只读展示）
+             * @example true
+             */
+            polish_enabled: boolean;
+            /**
+             * Format: int64
+             * @description 最近擦亮时间，Unix 秒；从未擦亮为 0
+             * @example 0
+             */
+            last_polish_at: number;
+            /**
+             * @description 最近擦亮日期文本；无记录为空串
+             * @example
+             */
+            last_polish_date: string;
+            /**
+             * @description 可直接展示的调价建议说明；AI 文案通过价格白名单校验时采用 AI 文本，否则为规则说明
+             * @example 参考价 150.00 元，有效底价 110.00 元，建议按三档阶梯小幅调价。
+             */
+            summary: string;
+            /**
+             * @description 建议说明文本来源：ai 模型生成且校验通过，rule 本地确定性规则
+             * @example rule
+             * @enum {string}
+             */
+            text_source: "ai" | "rule";
+            /**
+             * @description AI 降级或边界说明（固定中文类别，不含密钥或上游原始错误文本）；无特殊说明为空串
+             * @example
+             */
+            ai_note: string;
+        };
+        ResaleCopyAdviceResponse: {
+            /**
+             * Format: int64
+             * @description 采购单主键
+             * @example 12
+             */
+            purchase_id: number;
+            /**
+             * @description 建议标题（不超过 60 字），供人工复制使用
+             * @example 九成新不锈钢保温杯 便携大容量
+             */
+            title: string;
+            /**
+             * @description 建议描述正文，逐字保留原瑕疵说明，供人工复制使用
+             * @example 不锈钢保温杯，日常通勤适用。
+             *     【瑕疵说明】杯底有一处轻微划痕，不影响使用。
+             */
+            description: string;
+            /**
+             * @description 商品当前上架原标题
+             * @example 保温杯 闲置出
+             */
+            original_title: string;
+            /**
+             * @description 必须原样保留的瑕疵事实文本
+             * @example 杯底有一处轻微划痕，不影响使用。
+             */
+            original_flaw: string;
+            /**
+             * @description 建议描述是否完整保留了原瑕疵说明（恒应为 true）
+             * @example true
+             */
+            flaw_preserved: boolean;
+            /**
+             * @description 整卡文本来源：ai 标题与描述均通过校验，rule 本地规则回退
+             * @example rule
+             * @enum {string}
+             */
+            text_source: "ai" | "rule";
+            /**
+             * @description AI 降级说明（固定中文类别，不含密钥或原始报错）；无降级为空串
+             * @example
+             */
+            ai_note: string;
+            /**
+             * @description 平台标题/描述写回是否开放；本批恒为 false（接口未实测）
+             * @example false
+             */
+            writeback_available: boolean;
+            /**
+             * @description 汇总进入提示词的买家高频提问主题条数
+             * @example 3
+             */
+            buyer_topic_count: number;
         };
         ErrorResponse: {
             code: string;
@@ -15126,6 +15685,476 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleManagedRepriceSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleManagedRepriceSettingsResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ResaleManagedRepriceSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleManagedRepriceSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleManagedRepriceSettingsResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleManagedRepricePolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleManagedPolicyResponse"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ResaleManagedRepricePolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleManagedPolicyUpsertRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleManagedPolicyResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleManagedRepriceCircuitsBycookie_idReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cookie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleManagedCircuitResetRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleManagedCircuitResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleManagedRepriceRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResaleManagedRunRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleManagedRunResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchasesBypurchase_idStaleAdvice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleStaleAdviceResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResalePurchasesBypurchase_idCopyAdvice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                purchase_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleCopyAdviceResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

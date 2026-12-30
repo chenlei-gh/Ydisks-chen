@@ -170,6 +170,11 @@ export default defineConfig({
           ) {
             return 'resale-reconcile';
           }
+          // 第十四批新增的滞销调价参谋、换题文案建议与白名单托管面板独立成静态分片；
+          // 页面受架构门禁约束使用顶层静态 import，由 manualChunks 隔离体积并避免挤占 ResaleProfits 主分片预算。
+          if (modulePath.includes('/app/features/resale/staleAdvice/')) {
+            return 'resale-stale-advice';
+          }
           // 第十二批新增的候选带图录入、视觉预填、去噪与三档建议的适配器、Hook、类型与面板共用独立静态分片；
           // 选品池、行情、验货与接口适配器分片余量均已不足 1.2 KiB，独立成块避免挤爆既有预算。
           if (

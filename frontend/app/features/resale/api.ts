@@ -52,6 +52,17 @@ import { ApiError, type RequestControlOptions } from '../../../shared/http/clien
 // 转发契约请求执行器与辅助链路传输类型，供同 feature 的 assistApi.ts 统一经本适配器出口访问，满足 architecturecheck 的 transport 边界。
 export { contractClient, runContractRequest };
 export type {
+  ResaleManagedCircuitResponseTransport,
+  ResaleManagedCircuitResetRequestTransport,
+  ResaleManagedPolicyResponseTransport,
+  ResaleManagedPolicyUpsertRequestTransport,
+  ResaleManagedRepriceSettingsRequestTransport,
+  ResaleManagedRepriceSettingsResponseTransport,
+  ResaleManagedRunRequestTransport,
+  ResaleManagedRunResponseTransport,
+  ResaleStaleAdviceResponseTransport,
+  ResaleStaleLadderRungResponseTransport,
+  ResaleCopyAdviceResponseTransport,
   ResaleCandidateCreateRequestTransport,
   ResaleConformalPriceBandTransport,
   ResaleDenoiseSampleResultTransport,
@@ -930,6 +941,7 @@ export const toRepriceEvent = (dto: ResaleRepriceEventTransport): ResaleRepriceE
   floorPrice: dto.floor_price,
   status: dto.status,
   platformContacted: dto.platform_contacted,
+  source: dto.source,
   reason: dto.reason,
   createdAt: dto.created_at,
 });

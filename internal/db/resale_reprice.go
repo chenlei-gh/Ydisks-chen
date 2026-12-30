@@ -32,6 +32,8 @@ type ResaleRepriceEvent struct {
 	FloorPriceCents int64
 	// Status 是本次尝试的状态，取值 applied / rejected / uncertain / skipped；取值合法性由应用层校验。
 	Status string
+	// Source 是改价来源（manual 手动 / managed 托管）；空串在写入与读取时统一归一为 manual，兼容存量与既有手动路径。
+	Source string
 	// PlatformContacted 表示本次尝试是否真的向平台发出了请求；本地闸门拦下（skipped）时为 false。
 	PlatformContacted bool
 	// Reason 是中文原因摘要，禁止含任何账号凭证或商品标题正文；空串表示调用方未给出原因。
@@ -53,7 +55,7 @@ type ResaleRepriceEvents struct {
 // resaleRepriceEventColumns 是读取改价事件时统一使用的列清单。
 // 列顺序必须与 scanResaleRepriceEvent 的扫描顺序完全一致，改动时两处同步。
 const resaleRepriceEventColumns = `id,user_id,purchase_id,draft_id,cookie_id,item_id,` +
-	`before_price_cents,after_price_cents,floor_price_cents,status,platform_contacted,reason,created_at_unix`
+	`before_price_cents,after_price_cents,floor_price_cents,status,source,platform_contacted,reason,created_at_unix`
 
 // resaleRepriceEventDefaultLimit 是调用方未给出有效条数时返回的事件条数。
 // 与应用层熔断闸门的扫描窗口口径一致（单账号单日上限为 10 次，200 条足以覆盖数周内的全部尝试）；
@@ -75,7 +77,7 @@ func scanResaleRepriceEvent(scanner interface{ Scan(...any) error }) (ResaleRepr
 	// err 保存扫描该行时遇到的列类型或空值错误。
 	err := scanner.Scan(&event.ID, &event.UserID, &event.PurchaseID, &event.DraftID,
 		&event.CookieID, &event.ItemID, &event.BeforePriceCents, &event.AfterPriceCents,
-		&event.FloorPriceCents, &event.Status, &event.PlatformContacted, &event.Reason, &event.CreatedAtUnix)
+		&event.FloorPriceCents, &event.Status, &event.Source, &event.PlatformContacted, &event.Reason, &event.CreatedAtUnix)
 	return event, err
 }
 
@@ -88,14 +90,19 @@ func scanResaleRepriceEvent(scanner interface{ Scan(...any) error }) (ResaleRepr
 // 取主键统一走仓库既有的 insertReturningID：PostgreSQL 用 INSERT ... RETURNING id，
 // SQLite 与 MySQL 用 LastInsertId。本仓储不自行按驱动类型分流，避免与其它仓储的方言判定出现两套口径。
 func (r *ResaleRepriceEvents) Append(ctx context.Context, event ResaleRepriceEvent) (ResaleRepriceEvent, error) {
+	// source 是归一后的改价来源；空串按历史与手动路径约定归为 manual。
+	source := event.Source
+	if source == "" {
+		source = "manual"
+	}
 	// id、insertErr 保存新写入事件的自增主键与写入错误；写入失败必须如实返回，不得吞掉审计事实。
 	id, insertErr := insertReturningID(ctx, r.DB, r.Dialect,
 		`INSERT INTO resale_reprice_events
 		 (user_id, purchase_id, draft_id, cookie_id, item_id, before_price_cents, after_price_cents,
-		  floor_price_cents, status, platform_contacted, reason, created_at_unix)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		  floor_price_cents, status, source, platform_contacted, reason, created_at_unix)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		event.UserID, event.PurchaseID, event.DraftID, event.CookieID, event.ItemID,
-		event.BeforePriceCents, event.AfterPriceCents, event.FloorPriceCents, event.Status,
+		event.BeforePriceCents, event.AfterPriceCents, event.FloorPriceCents, event.Status, source,
 		event.PlatformContacted, event.Reason, event.CreatedAtUnix)
 	if insertErr != nil {
 		return ResaleRepriceEvent{}, fmt.Errorf("追加改价审计事件失败: %w", insertErr)
@@ -103,6 +110,7 @@ func (r *ResaleRepriceEvents) Append(ctx context.Context, event ResaleRepriceEve
 	// stored 是补上主键后的副本；入参其余字段一律原样保留，本层不改写调用方给定的审计事实。
 	stored := event
 	stored.ID = id
+	stored.Source = source
 	return stored, nil
 }
 

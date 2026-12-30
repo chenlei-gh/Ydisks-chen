@@ -157,6 +157,10 @@ type Services struct {
 	resaleReconcile *resaleapp.ReconcileService
 	// draftPricingSummary 是草稿生效价汇总应用服务；nil 表示未装配。
 	draftPricingSummary *resaleapp.DraftPricingSummaryService
+	// resaleStaleAdvice 是滞销调价与换题参谋服务；nil 表示未装配。
+	resaleStaleAdvice *resaleapp.StaleAdviceService
+	// resaleManagedReprice 是白名单托管降价服务；nil 表示未装配。
+	resaleManagedReprice *resaleapp.ManagedRepriceService
 }
 
 // LifecycleContext 返回已启动协调器拥有的进程生命周期 Context，供组合层 transport adapter 注册后台 worker。
@@ -394,6 +398,10 @@ type TransportPorts struct {
 	ResaleReconcile ResaleReconcilePort
 	// DraftPricingSummary 是草稿生效价汇总窄端口；用接口承接避免 typed-nil。
 	DraftPricingSummary ResaleDraftPricingSummaryPort
+	// ResaleStaleAdvice 是滞销调价与换题参谋窄端口；用接口承接避免 typed-nil。
+	ResaleStaleAdvice ResaleStaleAdvicePort
+	// ResaleManagedReprice 是白名单托管降价窄端口；用接口承接避免 typed-nil。
+	ResaleManagedReprice ResaleManagedRepricePort
 }
 
 // ResaleReconcilePort 是组合层向 transport 投影的自动成交与退款对账窄端口，与 server.ResaleReconcilePort 结构化兼容。
@@ -479,6 +487,16 @@ func (services *Services) TransportPorts() TransportPorts {
 	if services.draftPricingSummary != nil {
 		draftPricingSummaryPort = services.draftPricingSummary
 	}
+	// resaleStaleAdvicePort 是显式判 nil 后再装入接口的参谋端口，杜绝 typed-nil。
+	var resaleStaleAdvicePort ResaleStaleAdvicePort
+	if services.resaleStaleAdvice != nil {
+		resaleStaleAdvicePort = services.resaleStaleAdvice
+	}
+	// resaleManagedRepricePort 是显式判 nil 后再装入接口的托管端口，同样杜绝 typed-nil。
+	var resaleManagedRepricePort ResaleManagedRepricePort
+	if services.resaleManagedReprice != nil {
+		resaleManagedRepricePort = services.resaleManagedReprice
+	}
 	return TransportPorts{
 		Orders: services.orders, OrderRefreshJobs: services.orderRefreshJobs, ItemSinglePublish: services.itemSinglePublish,
 		ItemBatchPreview: services.itemBatchPreview, ItemBatchManagement: services.itemBatchManagement,
@@ -494,7 +512,7 @@ func (services *Services) TransportPorts() TransportPorts {
 		Cards: services.cards, APICardTester: services.apiCardTester, PublishAutomationRules: services.publishAutomationRules, DefaultReplies: services.defaultReplies, ItemGreetings: services.itemGreetings, Library: services.library,
 		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale, KnowledgeResync: knowledgeResyncPort,
 		Readiness: readinessPort, ResaleAssistance: resaleAssistancePort,
-		ResaleReconcile: resaleReconcilePort, DraftPricingSummary: draftPricingSummaryPort,
+		ResaleReconcile: resaleReconcilePort, DraftPricingSummary: draftPricingSummaryPort, ResaleStaleAdvice: resaleStaleAdvicePort, ResaleManagedReprice: resaleManagedRepricePort,
 	}
 }
 
@@ -614,6 +632,7 @@ func New(dependencies Dependencies) (*Services, error) {
 	// 四个能力都是可选增强：装配失败只让对应端点返回「能力未接入」，不阻断进程启动。
 	services.resaleAssistance = buildResaleAssistanceService(dependencies, libraryService)
 	buildResaleReconcileServices(dependencies, services)
+	buildResaleManagedRepriceServices(dependencies, services) // 装配滞销调价/换题参谋与白名单托管降价（可选降级，不阻断启动）
 	return services, nil
 }
 

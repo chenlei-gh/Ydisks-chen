@@ -121,3 +121,25 @@ export type ResaleReconcileCaseStatusRequestTransport = components['schemas']['R
 export type ResaleReconcileCaseResponseTransport = components['schemas']['ResaleReconcileCaseResponse'];
 /** ResaleDraftPricingSummaryResponseTransport 表示生成的草稿生效价汇总响应；金额单位为元字符串。 */
 export type ResaleDraftPricingSummaryResponseTransport = components['schemas']['ResaleDraftPricingSummaryResponse'];
+/** ResaleManagedCircuitResponseTransport 表示生成的账号托管熔断状态响应；circuit_open 为 true 时该账号托管暂停。 */
+export type ResaleManagedCircuitResponseTransport = components['schemas']['ResaleManagedCircuitResponse'];
+/** ResaleManagedRepriceSettingsResponseTransport 表示生成的托管全局设置响应；enabled 默认 false，circuits 为非 null 数组。 */
+export type ResaleManagedRepriceSettingsResponseTransport = components['schemas']['ResaleManagedRepriceSettingsResponse'];
+/** ResaleManagedRepriceSettingsRequestTransport 表示生成的托管全局开关请求；enabled 必须显式提供。 */
+export type ResaleManagedRepriceSettingsRequestTransport = components['schemas']['ResaleManagedRepriceSettingsRequest'];
+/** ResaleManagedPolicyResponseTransport 表示生成的单品托管白名单策略响应；金额均为元字符串。 */
+export type ResaleManagedPolicyResponseTransport = components['schemas']['ResaleManagedPolicyResponse'];
+/** ResaleManagedPolicyUpsertRequestTransport 表示生成的单品托管白名单写入请求；min_price 为元字符串，金额上下限由服务端校验。 */
+export type ResaleManagedPolicyUpsertRequestTransport = components['schemas']['ResaleManagedPolicyUpsertRequest'];
+/** ResaleManagedCircuitResetRequestTransport 表示生成的托管熔断人工复位请求；confirm 必须为 true。 */
+export type ResaleManagedCircuitResetRequestTransport = components['schemas']['ResaleManagedCircuitResetRequest'];
+/** ResaleManagedRunRequestTransport 表示生成的托管单轮执行请求；不接受业务参数，仅允许空对象。 */
+export type ResaleManagedRunRequestTransport = components['schemas']['ResaleManagedRunRequest'];
+/** ResaleManagedRunResponseTransport 表示生成的托管单轮执行结果；金额为元字符串，circuit_tripped 为 true 表示触发熔断。 */
+export type ResaleManagedRunResponseTransport = components['schemas']['ResaleManagedRunResponse'];
+/** ResaleStaleLadderRungResponseTransport 表示生成的单档调价阶梯响应；target_price 为元字符串且不低于有效底价。 */
+export type ResaleStaleLadderRungResponseTransport = components['schemas']['ResaleStaleLadderRungResponse'];
+/** ResaleStaleAdviceResponseTransport 表示生成的滞销调价参谋响应；金额为元字符串，rungs 为非 null 数组。 */
+export type ResaleStaleAdviceResponseTransport = components['schemas']['ResaleStaleAdviceResponse'];
+/** ResaleCopyAdviceResponseTransport 表示生成的换题文案建议响应；writeback_available 恒为 false，不提供平台写回。 */
+export type ResaleCopyAdviceResponseTransport = components['schemas']['ResaleCopyAdviceResponse'];

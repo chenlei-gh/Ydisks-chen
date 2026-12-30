@@ -47,6 +47,7 @@ func resaleRepriceEventRow(event resaleapp.RepriceEvent) db.ResaleRepriceEvent {
 		AfterPriceCents:   event.AfterPriceCents,
 		FloorPriceCents:   event.FloorPriceCents,
 		Status:            event.Status,
+		Source:            event.Source,
 		PlatformContacted: event.PlatformContacted,
 		Reason:            event.Reason,
 		CreatedAtUnix:     event.CreatedAtUnix,
@@ -54,8 +55,13 @@ func resaleRepriceEventRow(event resaleapp.RepriceEvent) db.ResaleRepriceEvent {
 }
 
 // resaleRepriceEventModel 把数据库改价审计行转换为应用层事件。
-// row 是数据库审计行；返回值是应用层审计事件，金额单位保持为分。
+// row 是数据库审计行；返回值是应用层审计事件，金额单位保持为分；历史空来源归一为 manual。
 func resaleRepriceEventModel(row db.ResaleRepriceEvent) resaleapp.RepriceEvent {
+	// source 是归一后的来源编码；历史空值归一为手动改价。
+	source := row.Source
+	if source == "" {
+		source = resaleapp.RepriceSourceManual
+	}
 	return resaleapp.RepriceEvent{
 		ID:                row.ID,
 		UserID:            row.UserID,
@@ -67,6 +73,7 @@ func resaleRepriceEventModel(row db.ResaleRepriceEvent) resaleapp.RepriceEvent {
 		AfterPriceCents:   row.AfterPriceCents,
 		FloorPriceCents:   row.FloorPriceCents,
 		Status:            row.Status,
+		Source:            source,
 		PlatformContacted: row.PlatformContacted,
 		Reason:            row.Reason,
 		CreatedAtUnix:     row.CreatedAtUnix,

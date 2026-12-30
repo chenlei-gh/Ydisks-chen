@@ -100,5 +100,16 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Put("/api/v1/resale/reconcile/settings", s.putResaleReconcileSettings)
 		r.Get("/api/v1/resale/reconcile/cases", s.listResaleReconcileCases)
 		r.Put("/api/v1/resale/reconcile/cases/{case_id}/status", s.putResaleReconcileCaseStatus)
+
+		// 滞销调价/换题参谋与白名单托管降价：参谋只读本地事实并返回文案建议（不提供换题写回路由）；
+		// 托管单轮只在用户手动触发时执行且单轮最多推进一件商品，熔断只能由人工显式确认复位。
+		r.Get("/api/v1/resale/managed-reprice/settings", s.getResaleManagedRepriceSettings)
+		r.Put("/api/v1/resale/managed-reprice/settings", s.putResaleManagedRepriceSettings)
+		r.Get("/api/v1/resale/managed-reprice/policies", s.listResaleManagedPolicies)
+		r.Put("/api/v1/resale/managed-reprice/policies", s.upsertResaleManagedPolicy)
+		r.Post("/api/v1/resale/managed-reprice/circuits/{cookie_id}/reset", s.resetResaleManagedCircuit)
+		r.Post("/api/v1/resale/managed-reprice/run", s.runResaleManagedReprice)
+		r.Post("/api/v1/resale/purchases/{purchase_id}/stale-advice", s.adviseResaleStaleLadder)
+		r.Post("/api/v1/resale/purchases/{purchase_id}/copy-advice", s.adviseResaleCopy)
 	})
 }

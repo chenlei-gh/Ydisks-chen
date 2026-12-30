@@ -36,7 +36,7 @@ const ResaleRepriceAudit: React.FC<ResaleRepriceAuditProps> = ({ repriceEvents, 
       <ol className="mt-4 space-y-2 text-xs">
         {repriceEvents.map(/* event 是当前审计列表中的单条改价尝试记录。 */ event => (
           <li key={event.id} className="rounded-2xl bg-slate-50 p-3">
-            <p className="font-bold text-slate-900">{formatRepriceStatus(event.status)} · {formatRepricePlatformContact(event.platformContacted)} · {formatUnixSeconds(event.createdAt)}</p>
+            <p className="font-bold text-slate-900">{formatRepriceStatus(event.status)} · {formatRepricePlatformContact(event.platformContacted)} · {formatUnixSeconds(event.createdAt)}{event.source === 'managed' && <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-800">托管</span>}</p>
             <p className="mt-1 text-slate-600">采购单 #{event.purchaseId} · {event.draftId === 0 ? RESALE_REPRICE_SOURCE_LISTED_ITEM : `草稿 #${event.draftId}`} · 账号 {event.cookieId || '未确认'} · 商品 {event.itemId || '未确认'}</p>
             <p className="mt-1 text-slate-600">改前 {formatYuan(event.beforePrice)} → {formatRepriceAuditPrice(event)} · 冻结底价 {formatYuan(event.floorPrice)}</p>
             <p className="mt-1 text-slate-600">{event.reason}</p>

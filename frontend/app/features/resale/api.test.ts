@@ -798,7 +798,7 @@ const repriceResponseTransport = {
 const repriceEventTransport = {
   id: 51, purchase_id: 3, draft_id: 23, cookie_id: 'cookie-1', item_id: 'item-9001',
   before_price: '169.00', after_price: '152.10', floor_price: '110.00',
-  status: 'applied' as const, platform_contacted: true, reason: '改价已生效', created_at: 1700000900,
+  status: 'applied' as const, platform_contacted: true, reason: '改价已生效', source: 'manual' as const, created_at: 1700000900,
 };
 
 // saleDraft 是成交登记测试使用的最小合法草稿；只有订单标识与成交时间可写，成交金额与订单状态一律由服务端从本地订单事实读取。
@@ -1061,7 +1061,7 @@ describe('成交登记、退货对账与毛利核算 API 适配器', /* 第四�
     expect(toRepriceEvent(repriceEventTransport)).toEqual({
       id: 51, purchaseId: 3, draftId: 23, cookieId: 'cookie-1', itemId: 'item-9001',
       beforePrice: '169.00', afterPrice: '152.10', floorPrice: '110.00',
-      status: 'applied', platformContacted: true, reason: '改价已生效', createdAt: 1700000900,
+      status: 'applied', platformContacted: true, source: 'manual', reason: '改价已生效', createdAt: 1700000900,
     });
     expect(toRepriceEvent({ ...repriceEventTransport, status: 'uncertain', platform_contacted: true, reason: '平台未明确返回生效价格' })).toMatchObject({
       status: 'uncertain', platformContacted: true,

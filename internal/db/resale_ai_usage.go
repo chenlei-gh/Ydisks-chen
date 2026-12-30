@@ -22,6 +22,10 @@ const (
 	ResaleAIUsageTaskOcr = "resale_ocr"
 	// ResaleAIUsageTaskDenoise 是行情样本 AI 去噪的用量任务类型。
 	ResaleAIUsageTaskDenoise = "resale_denoise"
+	// ResaleAIUsageTaskStaleTip 是滞销提示（托管降价的滞销事实解读与话术建议）的用量任务类型。
+	ResaleAIUsageTaskStaleTip = "resale_stale_tip"
+	// ResaleAIUsageTaskRetitle 是滞销换题（为滞销商品重写标题描述）的用量任务类型；与上架写稿分开统计。
+	ResaleAIUsageTaskRetitle = "resale_retitle"
 )
 
 // ResaleAIUsageRecord 是一次转卖 AI 模型请求的用量摘要，不包含提示词、响应正文或凭证。
@@ -32,7 +36,7 @@ type ResaleAIUsageRecord struct {
 	Provider string
 	// Model 是本次实际使用的模型名称；轻量层与重型层可能不同，必须记录实际发出的那个。
 	Model string
-	// TaskType 是本次调用的用途，只能是本包登记的五种转卖任务类型之一。
+	// TaskType 是本次调用的用途，只能是本包登记的七种转卖任务类型之一。
 	TaskType string
 	// PromptTokens 是本次请求消耗的输入 token 数；上游不返回用量时为 0。
 	PromptTokens int
@@ -49,12 +53,13 @@ type ResaleAIUsageRecord struct {
 }
 
 // isResaleAIUsageTaskType 判断任务类型是否属于本包登记的转卖任务类型闭集。
-// taskType 是已裁剪首尾空白的任务类型取值；只接受本文件声明的五个常量，
+// taskType 是已裁剪首尾空白的任务类型取值；只接受本文件声明的七个常量，
 // 账号级的 text/intent 等取值必须被拒绝，避免两类账本口径混用。
 func isResaleAIUsageTaskType(taskType string) bool {
 	switch taskType {
 	case ResaleAIUsageTaskParse, ResaleAIUsageTaskDraft, ResaleAIUsageTaskVision,
-		ResaleAIUsageTaskOcr, ResaleAIUsageTaskDenoise:
+		ResaleAIUsageTaskOcr, ResaleAIUsageTaskDenoise,
+		ResaleAIUsageTaskStaleTip, ResaleAIUsageTaskRetitle:
 		return true
 	default:
 		return false
@@ -69,7 +74,7 @@ type ResaleAIUsageDailySummary struct {
 	Provider string
 	// Model 是实际使用的模型名称。
 	Model string
-	// TaskType 是转卖用途，取值为本包登记的五种转卖任务类型之一。
+	// TaskType 是转卖用途，取值为本包登记的七种转卖任务类型之一。
 	TaskType string
 	// Calls 是该分组的调用总次数（含失败）。
 	Calls int64

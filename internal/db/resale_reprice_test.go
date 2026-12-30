@@ -24,6 +24,7 @@ func sampleResaleRepriceEvent(userID int64, cookieID string, createdAtUnix int64
 		AfterPriceCents:   16200,
 		FloorPriceCents:   14457,
 		Status:            status,
+		Source:            "manual",
 		PlatformContacted: platformContacted,
 		Reason:            "超过压货天数，按冻结底价保护下降价",
 		CreatedAtUnix:     createdAtUnix,

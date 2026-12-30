@@ -61,6 +61,8 @@ type resaleRepriceEventResponse struct {
 	// Status 是本次尝试的状态：applied（已生效）、rejected（平台明确拒绝或零写请求）、
 	// uncertain（结果不确定，永久禁止自动重放）或 skipped（被本地闸门拦下，零平台请求）。
 	Status string `json:"status"`
+	// Source 是改价来源：manual（手动）或 managed（托管）；历史空值统一输出 manual。
+	Source string `json:"source"`
 	// PlatformContacted 表示本次尝试是否真的向平台发出了请求；本地闸门拦下时为 false。
 	PlatformContacted bool `json:"platform_contacted"`
 	// Reason 是中文原因摘要；不含任何凭证与商品标题正文。
@@ -97,10 +99,20 @@ func newResaleRepriceEventResponse(event resaleapp.RepriceEvent) resaleRepriceEv
 		AfterPrice:        resaleapp.FormatCents(event.AfterPriceCents),
 		FloorPrice:        resaleapp.FormatCents(event.FloorPriceCents),
 		Status:            event.Status,
+		Source:            resaleRepriceEventSource(event.Source),
 		PlatformContacted: event.PlatformContacted,
 		Reason:            event.Reason,
 		CreatedAt:         event.CreatedAtUnix,
 	}
+}
+
+// resaleRepriceEventSource 归一改价事件来源；空串（如测试直接构造的历史字面量）按手动改价输出。
+// source 是应用层事件来源编码；返回值是 non-empty 的 manual 或 managed 编码（未知非空值原样保留由契约校验拦截）。
+func resaleRepriceEventSource(source string) string {
+	if source == "" {
+		return resaleapp.RepriceSourceManual
+	}
+	return source
 }
 
 // newResaleRepriceEventResponses 把应用层审计事件切片转换为响应 DTO 切片；空结果必须返回 [] 而不是 null。

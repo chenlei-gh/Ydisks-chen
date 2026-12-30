@@ -221,6 +221,7 @@ func ServerDependencies(services *composition.Services, base HTTPDependencies, s
 			ItemKnowledgeResync: ports.KnowledgeResync, Readiness: ports.Readiness,
 			ResaleAssistance: ports.ResaleAssistance,
 			ResaleReconcile:  ports.ResaleReconcile, DraftPricingSummary: ports.DraftPricingSummary,
+			ResaleStaleAdvice: ports.ResaleStaleAdvice, ResaleManagedReprice: ports.ResaleManagedReprice,
 		}),
 	}, nil
 }
