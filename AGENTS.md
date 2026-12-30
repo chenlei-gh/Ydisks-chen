@@ -441,3 +441,13 @@ Only an explicit user instruction in the current task can authorize a change. Wh
 - Update `frontend/vite.config.ts` if API route prefixes change.
 - Rebuild the frontend after source changes so embedded assets stay current.
 - Keep protocol and database behavior covered by focused tests.
+
+## 成本感知路由钩子（可选）
+
+- 涉及多文件实现、架构权衡、不可逆改动或长调研时，先加载 `cost-aware-router` 并按其 `SKILL.md` 输出 `> \* 路由决策`（含 `L0–L4`、`D0–D3` 理由与未派发约束）。
+- 任务共享契约/核心文件时，先由主代理串行收口共享文件，再评估剩余独立文件的并行派发（最多 3 并发，写集互不重叠）；不得仅以“同包编译耦合”默认放弃拆分。
+- 派发 `executor` 写代码前，若 `car` 可用先跑一次 `car models --rank` 读取档位、单价与 `role_denylist`；严禁把禁用 `executor` 的高价旗舰模型派去写代码（仅限方案/审查/核实/讨论）。
+- 命中高影响/不可逆/实质不确定性/互斥方案且工具无法廉价验证时，自发加载 `multi-model-deliberation`（无需等待用户点名讨论）。
+- 准备停下来询问用户前，先过自主决策门控 `A0–A4`（`car autonomy decide --input <json>`，`A4` 或 `execution_allowed: false` 退出码为 `2`，不得派发执行；`has_authorization` 默认 `false` 为 fail-closed）：工具可验且无业务规则/意图缺口时直接验证（`A0`），低风险/沿用惯例自主决定（`A1`），技术不确定性交高级模型复核/审议（`A2/A3`，收敛后在已核验授权范围内自动继续）；仅缺失授权、未核验精确范围的 `external_write`/`destructive`、未成文业务规则或关键意图缺失时走 `A4` 问用户（模型意见不算授权；`external_write`/`destructive` 须 `has_authorization: true` 且 `authorization_scope_verified: true` 经人工核验后才视为已授权）。模型席位不足导致审议不完整时同样阻断派发，须刷新可用模型重新路由，不得把部分席位或 `proposed_models` 当作完整审议执行。未阻塞子任务须确认写集不重叠（`subtasks_disjoint: true`）且已获授权（`unblocked_subtasks_authorized: true`）才继续，并在最后合并提问。
+- 若本轮发生过 `spawn_agent`、重试、升级或 `D1–D3` 审议，收尾前执行 `car sample record`；真实触发的非平凡 `A0–A4` 门控在结果明确后用同一 `decision_id` 执行 `car autonomy record`（只记实际调用模型与实际结果；不可用/未授权时显式写明 `记录已跳过：<原因>`）。
+- 发生上下文压缩（Compaction）后，涉及任务约束与并行授权须重读磁盘权威文档，不信任摘要复述。
