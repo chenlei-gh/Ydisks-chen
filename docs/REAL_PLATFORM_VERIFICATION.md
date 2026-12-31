@@ -18,7 +18,7 @@
 | 项目 | 前置条件 | 验证方式 | 当前状态 |
 |---|---|---|---|
 | 账号登录与凭证续期（协议级续期、扫码登录） | 测试账号、明确授权、隔离环境 | 观察登录/续期流程、风控提示与状态落库 | 未执行 |
-| 滑块验证码（已冻结行为） | Chromium + Playwright runtime、测试账号触发 | 按 `docs/slider-captcha-frozen-spec.md` 记录结果；不修改冻结实现 | 未执行；本机缺 Chromium |
+| 滑块验证码（已冻结行为） | Chromium + Playwright runtime、测试账号触发 | 按 `docs/slider-captcha-frozen-spec.md` 记录结果；不修改冻结实现 | 未执行（真号未授权；本地 Chromium 运行时已就绪） |
 | 订单 WebSocket 事件（付款、待刀成、待发货） | 测试账号可接收真实订单事件 | 记录事件顺序、持久化阶段与运行恢复 | 未执行 |
 | 砍价免拼与自动发货顺序 | 二人小刀测试订单、账号“自动免拼”与“自动确认发货”开关可控 | 验证免拼只在“待刀成”调用、发卡后才确认发货 | 未执行；不得用模拟事件冒充真实平台 |
 | 卡密/模板自动发货与补发 | 测试订单、测试卡密库存 | 核对库存预占/结算、未知结果隔离与人工核对 | 未执行 |
@@ -35,7 +35,7 @@
 
 ## 4. 准备状态登记
 
-- Chromium/Playwright runtime：**未就绪**（本机仅存在 `~/Library/Caches/ms-playwright-go/1.61.1` 的 driver，`~/Library/Caches/ms-playwright` 下无浏览器目录）。
+- Chromium/Playwright runtime：**本地已就绪**（2026-12-31 实测：`~/Library/Caches/ms-playwright-go/1.61.1` 与 `~/Library/Caches/ms-playwright/{chromium-1228,chromium_headless_shell-1228,ffmpeg-1011}` 均存在，`make cover-browser` 通过，`34.480s` / `64.0%` 语句覆盖率；真实平台滑块仍未实测）。
 - 测试账号与授权：**未提供**。
 - MySQL/PostgreSQL：本地 Docker 不可用，需 CI `multidb` 或外部实例。
 
