@@ -337,13 +337,6 @@ func (s *bridgeServer) authorized(r *http.Request) bool {
 	return len(header) == len(expected) && subtle.ConstantTimeCompare([]byte(header), []byte(expected)) == 1
 }
 
-// resolveItemPath 保留原路径解析签名，优先按规格复合键匹配白名单，未命中时回退到商品键。
-func (s *bridgeServer) resolveItemPath(itemID, specValue string) (string, bool) {
-	// remotePath、matched 保存忽略条目覆盖参数后的路径解析结果。
-	remotePath, _, matched := s.resolveItemMapping(itemID, specValue)
-	return remotePath, matched
-}
-
 // resolveItemMapping 同时解析白名单路径与条目分享覆盖；规格级 override 优先于商品级默认值。
 func (s *bridgeServer) resolveItemMapping(itemID, specValue string) (string, ItemShareOverride, bool) {
 	if itemID == "" {

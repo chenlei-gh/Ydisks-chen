@@ -1,0 +1,309 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// fakeProactiveRepo 实现主动开聊测试所需的最小归属查询仓储。
+type fakeProactiveRepo struct {
+	owned bool
+}
+
+// ListMessages 返回空消息列表。
+func (f fakeProactiveRepo) ListMessages(context.Context, int64, string, string, int64, int) ([]Message, error) {
+	return nil, nil
+}
+
+// ListSessions 返回空会话列表。
+func (f fakeProactiveRepo) ListSessions(context.Context, int64, string, int) ([]Session, error) {
+	return nil, nil
+}
+
+// ListSessionPage 返回空分页结果。
+func (f fakeProactiveRepo) ListSessionPage(context.Context, int64, string, *SessionCursor, int) (SessionPage, error) {
+	return SessionPage{}, nil
+}
+
+// DeleteEmptySessions 在测试中不做任何操作。
+func (f fakeProactiveRepo) DeleteEmptySessions(context.Context, string) error { return nil }
+
+// UpdateSessionIdentity 在测试中不做任何操作。
+func (f fakeProactiveRepo) UpdateSessionIdentity(context.Context, string, string, string, string, string) error {
+	return nil
+}
+
+// ExistsOwned 返回测试预设的账号归属状态。
+func (f fakeProactiveRepo) ExistsOwned(context.Context, int64, string) (bool, error) {
+	return f.owned, nil
+}
+
+// MarkRead 在测试中不做任何操作。
+func (f fakeProactiveRepo) MarkRead(context.Context, int64, string, string) error { return nil }
+
+// fakeProactiveOutgoing 记录创建与状态更新调用。
+type fakeProactiveOutgoing struct {
+	created   int
+	aiContext int
+	statuses  []string
+}
+
+// CreateOutgoing 返回状态为 sending 的模拟消息。
+func (f *fakeProactiveOutgoing) CreateOutgoing(_ context.Context, session Session, text string) (Message, error) {
+	f.created++
+	return Message{AccountID: session.AccountID, ChatID: session.ChatID, MessageKey: "msg-1", Content: text, Status: "sending"}, nil
+}
+
+// CreateOutgoingMedia 返回模拟媒体消息。
+func (f *fakeProactiveOutgoing) CreateOutgoingMedia(_ context.Context, session Session, messageType, content string) (Message, error) {
+	return Message{AccountID: session.AccountID, ChatID: session.ChatID, MessageKey: "msg-m", MessageType: messageType, Content: content, Status: "sending"}, nil
+}
+
+// SetOutgoingStatus 记录更新后的状态。
+func (f *fakeProactiveOutgoing) SetOutgoingStatus(_ context.Context, accountID, key, status string) (Message, error) {
+	f.statuses = append(f.statuses, status)
+	return Message{AccountID: accountID, MessageKey: key, Status: status}, nil
+}
+
+// RecordManualAIContext 统计是否错误地污染了 AI 上下文。
+func (f *fakeProactiveOutgoing) RecordManualAIContext(context.Context, Session, string) error {
+	f.aiContext++
+	return nil
+}
+
+// fakeProactiveSender 模拟在线账号发送器。
+type fakeProactiveSender struct {
+	err  error
+	sent int
+}
+
+// SendText 记录发送调用并返回预设错误。
+func (f *fakeProactiveSender) SendText(context.Context, string, string, string, string) error {
+	f.sent++
+	return f.err
+}
+
+// SendImage 返回 nil。
+func (f *fakeProactiveSender) SendImage(context.Context, string, string, string, int64, int, int, string) error {
+	return nil
+}
+
+// fakeProactiveSenderProvider 返回固定在线发送器。
+type fakeProactiveSenderProvider struct {
+	sender Sender
+}
+
+// Sender 返回测试发送器。
+func (p fakeProactiveSenderProvider) Sender(string) (Sender, bool) {
+	return p.sender, p.sender != nil
+}
+
+// fakeSellerReader 模拟按需读取商品卖家 ID。
+type fakeSellerReader struct {
+	sellerID string
+	err      error
+	calls    int
+}
+
+// FetchSellerID 计数并返回预设卖家 ID 或错误。
+func (f *fakeSellerReader) FetchSellerID(context.Context, string, string) (string, error) {
+	f.calls++
+	return f.sellerID, f.err
+}
+
+// fakeExistingFinder 模拟本地已有会话查重。
+type fakeExistingFinder struct {
+	session Session
+	found   bool
+}
+
+// FindExistingSessionByPeerAndItem 返回预设会话命中结果。
+func (f fakeExistingFinder) FindExistingSessionByPeerAndItem(context.Context, int64, string, string, string) (Session, bool, error) {
+	if !f.found {
+		return Session{}, false, ErrProactiveRecordNotFound
+	}
+	return f.session, true, nil
+}
+
+// fakeSessionCreator 模拟新建闲鱼会话端口。
+type fakeSessionCreator struct {
+	chatID string
+	err    error
+	calls  int
+}
+
+// CreateSession 计数并返回预设会话 ID 或错误。
+func (f *fakeSessionCreator) CreateSession(context.Context, string, string, string) (string, error) {
+	f.calls++
+	return f.chatID, f.err
+}
+
+// fakeProactiveStore 模拟内存中的主动开聊持久化仓储。
+type fakeProactiveStore struct {
+	records  map[string]ProactiveOutreachRecord
+	reserves int
+	last     ProactiveOutreachRecord
+}
+
+// GetByRequestKey 按幂等键读取记录。
+func (s *fakeProactiveStore) GetByRequestKey(_ context.Context, _ int64, key string) (ProactiveOutreachRecord, error) {
+	// rec、ok 是内存记录查找结果。
+	rec, ok := s.records[key]
+	if !ok {
+		return ProactiveOutreachRecord{}, ErrProactiveRecordNotFound
+	}
+	return rec, nil
+}
+
+// Reserve 模拟原子预留。
+func (s *fakeProactiveStore) Reserve(_ context.Context, input ProactiveOutreachReserveInput) (ProactiveOutreachRecord, bool, error) {
+	s.reserves++
+	// rec、ok 保存按幂等键查找既有模拟记录的结果。
+	if rec, ok := s.records[input.RequestKey]; ok {
+		return rec, true, nil
+	}
+	// rec 是新建的 reserved 占位记录。
+	rec := ProactiveOutreachRecord{
+		ID: int64(s.reserves), UserID: input.UserID, AccountID: input.AccountID,
+		ItemID: input.ItemID, SellerID: input.SellerID, RequestKey: input.RequestKey,
+		Status: ProactiveStatusReserved, CreatedAtUnix: input.NowUnix, UpdatedAtUnix: input.NowUnix,
+	}
+	s.records[input.RequestKey] = rec
+	s.last = rec
+	return rec, false, nil
+}
+
+// UpdateStatus 更新模拟记录状态。
+func (s *fakeProactiveStore) UpdateStatus(_ context.Context, id int64, status, chatID, messageKey, errorKind string, nowUnix int64) error {
+	for key /* rec 是当前遍历的记录。 */, rec := range s.records {
+		if rec.ID == id {
+			rec.Status = status
+			if chatID != "" {
+				rec.ChatID = chatID
+			}
+			if messageKey != "" {
+				rec.MessageKey = messageKey
+			}
+			rec.ErrorKind = errorKind
+			rec.UpdatedAtUnix = nowUnix
+			s.records[key] = rec
+			s.last = rec
+		}
+	}
+	return nil
+}
+
+// TestStartProactiveChatNoCreatorSkipsQuota 验证未命中已有会话且无 SessionCreator 时返回 503 且不占配额。
+func TestStartProactiveChatNoCreatorSkipsQuota(t *testing.T) {
+	// store 是本用例使用的模拟持久化仓储。
+	store := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// seller 是模拟按需商品详情读取器。
+	seller := &fakeSellerReader{sellerID: "seller-1"}
+	// outgoing 是模拟本地外发消息仓储。
+	outgoing := &fakeProactiveOutgoing{}
+	// sender 是模拟平台消息发送器。
+	sender := &fakeProactiveSender{}
+	// service 挂载空 SessionCreator。
+	service := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, outgoing, fakeProactiveSenderProvider{sender: sender}, nil),
+		ProactiveChatConfig{
+			Store: store, SellerReader: seller, ExistingSessions: fakeExistingFinder{}, SessionCreator: nil,
+			Now: func() time.Time { return time.Unix(1700000000, 0) },
+		},
+	)
+	// err 是主动开聊返回的预期不可用错误。
+	_, err := service.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", RequestKey: "req-1", Text: "您好，请问还在吗",
+	})
+	if !errors.Is(err, ErrSessionCreatorUnavailable) {
+		t.Fatalf("期望 ErrSessionCreatorUnavailable，实际: %v", err)
+	}
+	if store.reserves != 0 || sender.sent != 0 || seller.calls != 1 {
+		t.Fatalf("不应占用配额或发信: reserves=%d sent=%d sellerCalls=%d", store.reserves, sender.sent, seller.calls)
+	}
+}
+
+// TestStartProactiveChatReusesExistingAndSkipsAIContext 验证命中本地会话时复用发信且不污染 AI 上下文。
+func TestStartProactiveChatReusesExistingAndSkipsAIContext(t *testing.T) {
+	// store 是本用例使用的模拟持久化仓储。
+	store := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// seller 是模拟按需商品详情读取器。
+	seller := &fakeSellerReader{sellerID: "seller-1"}
+	// outgoing 是模拟本地外发消息仓储。
+	outgoing := &fakeProactiveOutgoing{}
+	// sender 是模拟平台消息发送器。
+	sender := &fakeProactiveSender{}
+	// service 装配本地已有会话复用，无 SessionCreator。
+	service := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, outgoing, fakeProactiveSenderProvider{sender: sender}, nil),
+		ProactiveChatConfig{
+			Store: store, SellerReader: seller,
+			ExistingSessions: fakeExistingFinder{found: true, session: Session{AccountID: "acc-1", ChatID: "cid-existing", PeerUserID: "seller-1", ItemID: "item-1"}},
+			SessionCreator:   nil,
+			Now:              func() time.Time { return time.Unix(1700000000, 0) },
+		},
+	)
+	// result、err 是首次复用发送结果。
+	result, err := service.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", RequestKey: "req-reuse", Text: "你好",
+	})
+	if err != nil || !result.Reused || result.Record.Status != ProactiveStatusReused || result.Record.ChatID != "cid-existing" {
+		t.Fatalf("期望复用已有会话发送成功: result=%+v err=%v", result, err)
+	}
+	if outgoing.aiContext != 0 {
+		t.Fatalf("主动开聊不得写入买家自动回复 AI 上下文: %d", outgoing.aiContext)
+	}
+	// replay、replayErr 验证相同幂等键直接回放，不再次读商品或发信。
+	replay, replayErr := service.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", RequestKey: "req-reuse", Text: "你好",
+	})
+	if replayErr != nil || !replay.IdempotentReplay || seller.calls != 1 || sender.sent != 1 {
+		t.Fatalf("幂等回放异常: replay=%+v err=%v sellerCalls=%d sent=%d", replay, replayErr, seller.calls, sender.sent)
+	}
+}
+
+// TestStartProactiveChatCreatorRiskAndUncertain 验证建会风控熔断与发信不确定状态落库。
+func TestStartProactiveChatCreatorRiskAndUncertain(t *testing.T) {
+	// store 是风控与不确定状态测试共用的模拟仓储。
+	store := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// creator 是模拟返回风控拦截的会话创建器。
+	creator := &fakeSessionCreator{err: ErrProactiveRiskBlocked}
+	// outgoing 是模拟本地外发消息仓储。
+	outgoing := &fakeProactiveOutgoing{}
+	// sender 是模拟平台消息发送器。
+	sender := &fakeProactiveSender{}
+	// riskService 测试建会遇风控触发熔断。
+	riskService := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, outgoing, fakeProactiveSenderProvider{sender: sender}, nil),
+		ProactiveChatConfig{
+			Store: store, ExistingSessions: fakeExistingFinder{}, SessionCreator: creator,
+			Now: func() time.Time { return time.Unix(1700000000, 0) },
+		},
+	)
+	// err 保存建会触发风控时的返回错误。
+	if _, err := riskService.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", SellerID: "seller-1", RequestKey: "req-risk", Text: "你好",
+	}); !errors.Is(err, ErrProactiveRiskBlocked) || store.last.Status != ProactiveStatusBlockedRisk {
+		t.Fatalf("期望风控熔断落库: err=%v status=%s", err, store.last.Status)
+	}
+	// uncertainSender 模拟发信结果不确定。
+	uncertainSender := &fakeProactiveSender{err: ErrSendUncertain}
+	// okCreator 返回新建会话标识。
+	okCreator := &fakeSessionCreator{chatID: "cid-new"}
+	// uncertainService 测试发信不确定状态收口。
+	uncertainService := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, outgoing, fakeProactiveSenderProvider{sender: uncertainSender}, nil),
+		ProactiveChatConfig{
+			Store: store, ExistingSessions: fakeExistingFinder{}, SessionCreator: okCreator,
+			Now: func() time.Time { return time.Unix(1700000100, 0) },
+		},
+	)
+	// err 保存发信结果不确定时的返回错误。
+	if _, err := uncertainService.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-2", SellerID: "seller-2", RequestKey: "req-uncertain", Text: "你好",
+	}); !errors.Is(err, ErrSendUncertain) || store.last.Status != ProactiveStatusUncertain {
+		t.Fatalf("期望 uncertain 落库: err=%v status=%s", err, store.last.Status)
+	}
+}

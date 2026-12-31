@@ -540,6 +540,14 @@ func testOpenAPIChatSendSuccess(t *testing.T) {
 	itemSendRecorder := httptest.NewRecorder()
 	handler.ServeHTTP(itemSendRecorder, itemSendRequest)
 	assertOpenAPIRecordedSuccessResponse(t, itemSendRequest, itemSendRecorder)
+	// proactiveRequest 是主动开聊版本化请求，走确定性测试端口验证成功响应契约。
+	proactiveRequest := httptest.NewRequest(http.MethodPost, "/api/v1/chat/proactive", strings.NewReader(`{"account_id":"acc1","item_id":"item-contract","request_key":"req-contract","text":"hello"}`))
+	proactiveRequest.Header.Set("Content-Type", "application/json")
+	proactiveRequest.AddCookie(sessionCookie)
+	// proactiveRecorder 保存主动开聊创建响应。
+	proactiveRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(proactiveRecorder, proactiveRequest)
+	assertOpenAPIRecordedSuccessResponse(t, proactiveRequest, proactiveRecorder)
 }
 
 // testOpenAPIItemSyncSuccess 使用本地 MTOP 返回商品列表，验证全量和分页同步响应。
@@ -797,6 +805,21 @@ func (contractChatPort) ItemCatalogAvailable() bool { return true }
 
 // ItemSendingAvailable 报告测试端口支持商品卡片发送。
 func (contractChatPort) ItemSendingAvailable() bool { return true }
+
+// ProactiveChatAvailable 报告测试端口支持主动开聊契约验证。
+func (contractChatPort) ProactiveChatAvailable() bool { return true }
+
+// StartProactiveChat 返回确定性的复用成功结果，供 OpenAPI 成功响应契约校验使用。
+func (contractChatPort) StartProactiveChat(context.Context, chatapp.StartProactiveChatInput) (chatapp.StartProactiveChatResult, error) {
+	return chatapp.StartProactiveChatResult{
+		Record: chatapp.ProactiveOutreachRecord{
+			ID: 1, AccountID: "acc1", ItemID: "item-contract", SellerID: "seller-contract",
+			ChatID: "chat", RequestKey: "req-contract", Status: chatapp.ProactiveStatusReused, MessageKey: "contract-proactive",
+		},
+		Reused:  true,
+		Message: &chatapp.Message{AccountID: "acc1", ChatID: "chat", MessageKey: "contract-proactive", Direction: "outgoing", MessageType: "text", Content: "hello", Status: "sent"},
+	}, nil
+}
 
 // ListChatItems 返回确定性商品页，供 OpenAPI 成功响应验证使用。
 func (contractChatPort) ListChatItems(context.Context, chatapp.ChatItemQuery) (chatapp.ChatItemPage, error) {

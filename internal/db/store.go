@@ -95,6 +95,8 @@ type Store struct {
 	// SecurityAudit 保存敏感配置访问审计记录。
 	SecurityAudit *SecurityAuditLogs
 	Chats         *ChatStore
+	// ProactiveChat 保存主动开聊底座的幂等预留、频控熔断与审计仓储。
+	ProactiveChat *ProactiveChatOutreach
 	AccountTasks  *AccountTaskStore
 	Admin         *AdminQueries
 	Analytics     *AnalyticsQueries
@@ -187,6 +189,7 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		RiskLogs:                &RiskControlLogs{DB: db, Dialect: dialect},
 		SecurityAudit:           &SecurityAuditLogs{DB: db},
 		Chats:                   &ChatStore{DB: db, Dialect: dialect},
+		ProactiveChat:           &ProactiveChatOutreach{DB: db, Dialect: dialect},
 		AccountTasks:            &AccountTaskStore{DB: db, Dialect: dialect},
 		Admin:                   &AdminQueries{DB: db},
 		Analytics:               &AnalyticsQueries{DB: db},

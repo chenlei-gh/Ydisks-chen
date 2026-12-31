@@ -1,0 +1,249 @@
+package adapter
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	chatapp "xianyu-go/internal/application/chat"
+	"xianyu-go/internal/db"
+	"xianyu-go/internal/xianyu/cookierefresh"
+	"xianyu-go/internal/xianyu/mtop"
+)
+
+// errChatItemDetailUnsupported 表示当前注入的平台客户端未实现按需商品详情只读能力。
+var errChatItemDetailUnsupported = errors.New("当前平台客户端不支持商品详情读取")
+
+// ChatItemSellerReader 将 mtop.ItemDetailReader 适配为主动开聊按需获取 SellerID 的端口。
+// 凭证读取与乐观写回严格沿用 ResaleMarketSearcher 模式，全程走账号级 MTOP 节流，绝不泄露凭证。
+type ChatItemSellerReader struct {
+	// store 提供账号凭证锁、读取与乐观写回。
+	store *db.Store
+	// clientProvider 返回当前可用的平台客户端；生产环境严禁注入绕开节流的 HTTP 客户端。
+	clientProvider func() mtop.Client
+}
+
+// NewChatItemSellerReader 创建主动开聊按需卖家 ID 读取适配器。
+func NewChatItemSellerReader(store *db.Store, clientProvider func() mtop.Client) *ChatItemSellerReader {
+	return &ChatItemSellerReader{store: store, clientProvider: clientProvider}
+}
+
+// FetchSellerID 按账号与商品标识执行一次受控的详情读取并返回 SellerID。
+// 遇到风控或会话失效时映射为 chatapp.ErrProactiveRiskBlocked，由应用层立即中止且不重试。
+func (r *ChatItemSellerReader) FetchSellerID(ctx context.Context, accountID, itemID string) (string, error) {
+	if r == nil || r.store == nil || r.store.Cookies == nil || r.clientProvider == nil {
+		return "", errors.New("商品详情卖家读取适配器未初始化")
+	}
+	// normalizedAccountID 是去除首尾空白后的账号定位标识。
+	normalizedAccountID := strings.TrimSpace(accountID)
+	// normalizedItemID 是去除首尾空白后的商品定位标识。
+	normalizedItemID := strings.TrimSpace(itemID)
+	if normalizedAccountID == "" || normalizedItemID == "" {
+		return "", errors.New("账号或商品标识不能为空")
+	}
+	// client 是当前可用的平台客户端实例。
+	client := r.clientProvider()
+	if client == nil {
+		return "", errors.New("商品详情平台客户端未装配")
+	}
+	// reader、supported 校验平台客户端是否实现独立的 ItemDetailReader 能力；断言放在读取凭证之前。
+	reader, supported := client.(mtop.ItemDetailReader)
+	if !supported {
+		return "", errChatItemDetailUnsupported
+	}
+	// unlock 仅保护凭证快照读取，平台 I/O 必须在锁外执行。
+	unlock := r.store.LockAccountCredentials(normalizedAccountID)
+	// initial、loadErr 保存请求前的平台凭证视图。
+	initial, loadErr := r.store.Cookies.GetCookiePlatformRuntimeData(ctx, normalizedAccountID)
+	if loadErr != nil {
+		unlock()
+		return "", fmt.Errorf("读取商品详情账号凭证失败: %w", loadErr)
+	}
+	if !hasStoredCredential(initial) {
+		unlock()
+		return "", errors.New("账号凭证不可用")
+	}
+	// requestContext、session 保存本次请求的 Cookie 会话快照。
+	requestContext, session := withCookieSnapshot(ctx, initial)
+	unlock()
+	// result、fetchErr 执行唯一一次受节流的按需详情读取；绝不在本方法内重试风控或会话失效。
+	result, fetchErr := reader.FetchItemDetail(requestContext, initial.Value, normalizedItemID)
+	// updatedCookies 仅用于持久化，严禁写入日志、错误或响应。
+	updatedCookies := ""
+	if result != nil {
+		updatedCookies = result.UpdatedCookies
+	}
+	// persistErr 在锁内复核凭证指纹并按需乐观写回更新后的 Cookie。
+	persistErr := r.persistCookies(ctx, initial, session, updatedCookies)
+	if fetchErr != nil {
+		if mtop.IsRiskVerificationErr(fetchErr) || mtop.IsSessionExpiredErr(fetchErr) {
+			if persistErr != nil {
+				return "", errors.Join(fmt.Errorf("%w: %v", chatapp.ErrProactiveRiskBlocked, fetchErr), persistErr)
+			}
+			return "", fmt.Errorf("%w: %v", chatapp.ErrProactiveRiskBlocked, fetchErr)
+		}
+		if persistErr != nil {
+			return "", errors.Join(fetchErr, persistErr)
+		}
+		return "", fetchErr
+	}
+	if persistErr != nil {
+		return "", persistErr
+	}
+	if result == nil {
+		return "", errors.New("商品详情接口未返回结果")
+	}
+	return strings.TrimSpace(result.SellerID), nil
+}
+
+// persistCookies 在账号凭证锁内复核指纹并提交基于同一快照产生的 Set-Cookie 更新。
+func (r *ChatItemSellerReader) persistCookies(ctx context.Context, initial db.CookiePlatformRuntimeData, session *mtop.CookieSession, updatedCookies string) error {
+	// unlock 保护最新凭证复核与条件写回，锁内不含任何外部 I/O。
+	unlock := r.store.LockAccountCredentials(initial.ID)
+	defer unlock()
+	// latest、loadErr 读取当前持久化凭证用于并发指纹比对。
+	latest, loadErr := r.store.Cookies.GetCookiePlatformRuntimeData(ctx, initial.ID)
+	if loadErr != nil {
+		return fmt.Errorf("复核商品详情账号凭证失败: %w", loadErr)
+	}
+	if latest.UserID != initial.UserID || latest.Value != initial.Value || latest.MetadataJSON != initial.MetadataJSON {
+		return errChatCredentialChanged
+	}
+	if session != nil {
+		// value、snapshot、changed 保存 Cookie 会话合并状态；禁止写入日志。
+		value, snapshot, changed := session.State()
+		if changed {
+			// metadata 保留非 Cookie 元数据并仅在权威快照存在时写回。
+			metadata := cookierefresh.MetadataWithoutSnapshot(latest.MetadataJSON)
+			if snapshot != nil {
+				metadata = cookierefresh.MetadataWithSnapshot(latest.MetadataJSON, snapshot)
+			}
+			// writeErr 保存乐观写回合并后 Cookie 快照时的持久化错误。
+			if writeErr := r.store.Cookies.UpdateRenewalCookie(ctx, latest.ID, value, metadata, time.Now().Unix()); writeErr != nil {
+				return fmt.Errorf("保存商品详情响应 Cookie: %w", writeErr)
+			}
+			return nil
+		}
+		if snapshot != nil {
+			return nil
+		}
+	}
+	if strings.TrimSpace(updatedCookies) != "" && updatedCookies != latest.Value {
+		// metadata 清除可能过期的快照，避免平面 Cookie 冒充完整 Jar。
+		metadata := cookierefresh.MetadataWithoutSnapshot(latest.MetadataJSON)
+		// writeErr 保存乐观写回平面 Cookie 时的持久化错误。
+		if writeErr := r.store.Cookies.UpdateRenewalCookie(ctx, latest.ID, updatedCookies, metadata, time.Now().Unix()); writeErr != nil {
+			return fmt.Errorf("保存商品详情响应 Cookie: %w", writeErr)
+		}
+	}
+	return nil
+}
+
+// ChatExistingSessionFinder 将 db.ChatStore 适配为主动开聊本地已有会话查重端口。
+type ChatExistingSessionFinder struct {
+	// store 提供本地 chat_sessions 只读查询。
+	store *db.Store
+}
+
+// NewChatExistingSessionFinder 创建本地已有会话查重适配器。
+func NewChatExistingSessionFinder(store *db.Store) chatapp.ExistingSessionFinder {
+	return ChatExistingSessionFinder{store: store}
+}
+
+// FindExistingSessionByPeerAndItem 查询同用户账号下匹配卖家和商品的已有会话。
+func (f ChatExistingSessionFinder) FindExistingSessionByPeerAndItem(ctx context.Context, userID int64, accountID, peerUserID, itemID string) (chatapp.Session, bool, error) {
+	if f.store == nil || f.store.Chats == nil {
+		return chatapp.Session{}, false, chatapp.ErrProactiveRecordNotFound
+	}
+	// found、err 是本地会话查询结果。
+	found, err := f.store.Chats.FindExistingSessionByPeerAndItem(ctx, userID, accountID, peerUserID, itemID)
+	if errors.Is(err, db.ErrNotFound) {
+		return chatapp.Session{}, false, chatapp.ErrProactiveRecordNotFound
+	}
+	if err != nil {
+		return chatapp.Session{}, false, err
+	}
+	if found == nil || strings.TrimSpace(found.ChatID) == "" {
+		return chatapp.Session{}, false, chatapp.ErrProactiveRecordNotFound
+	}
+	return chatapp.Session{
+		AccountID: found.CookieID, ChatID: found.ChatID, PeerUserID: found.BuyerID,
+		PeerName: found.BuyerName, PeerAvatar: found.BuyerAvatar,
+		AccountRole: found.AccountRole, AutoReplyMode: found.AutoReplyMode,
+		BuyerUserID: found.BuyerUserID, SellerUserID: found.SellerUserID,
+		RoleItemID: found.RoleItemID, RoleSource: found.RoleSource,
+		ItemID: found.ItemID, ItemTitle: found.ItemTitle, ItemImageURL: found.ItemImageURL,
+		LastMessage: found.LastMessage, LastMessageAt: found.LastMessageAt, UnreadCount: found.UnreadCount,
+	}, true, nil
+}
+
+// ProactiveOutreachRepository 将 db.ProactiveChatOutreach 适配为聊天应用层端口。
+type ProactiveOutreachRepository struct {
+	// store 保存共享数据库聚合入口。
+	store *db.Store
+}
+
+// NewProactiveOutreachRepository 创建主动开聊持久化仓储适配器。
+func NewProactiveOutreachRepository(store *db.Store) chatapp.ProactiveOutreachStore {
+	if store == nil || store.ProactiveChat == nil {
+		return nil
+	}
+	return ProactiveOutreachRepository{store: store}
+}
+
+// GetByRequestKey 按用户归属和幂等键查询既有记录。
+func (r ProactiveOutreachRepository) GetByRequestKey(ctx context.Context, userID int64, requestKey string) (chatapp.ProactiveOutreachRecord, error) {
+	// rec、err 保存数据库查询结果。
+	rec, err := r.store.ProactiveChat.GetByRequestKey(ctx, userID, requestKey)
+	if errors.Is(err, db.ErrNotFound) {
+		return chatapp.ProactiveOutreachRecord{}, chatapp.ErrProactiveRecordNotFound
+	}
+	if err != nil {
+		return chatapp.ProactiveOutreachRecord{}, err
+	}
+	return toProactiveChatAppRecord(rec), nil
+}
+
+// Reserve 原子预留主动开聊配额，并把数据库频控/熔断错误映射为应用层哨兵错误。
+func (r ProactiveOutreachRepository) Reserve(ctx context.Context, input chatapp.ProactiveOutreachReserveInput) (chatapp.ProactiveOutreachRecord, bool, error) {
+	// res、err 保存单事务预留结果。
+	res, err := r.store.ProactiveChat.Reserve(ctx, db.ProactiveChatReserveInput{
+		UserID: input.UserID, CookieID: input.AccountID, ItemID: input.ItemID,
+		SellerID: input.SellerID, RequestKey: input.RequestKey, NowUnix: input.NowUnix,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrProactiveChatDuplicate):
+			return chatapp.ProactiveOutreachRecord{}, false, fmt.Errorf("%w: %v", chatapp.ErrProactiveDuplicate, err)
+		case errors.Is(err, db.ErrProactiveChatRiskBlocked):
+			return chatapp.ProactiveOutreachRecord{}, false, fmt.Errorf("%w: %v", chatapp.ErrProactiveRiskBlocked, err)
+		case errors.Is(err, db.ErrProactiveChatCooldown),
+			errors.Is(err, db.ErrProactiveChatHourlyLimit),
+			errors.Is(err, db.ErrProactiveChatDailyLimit):
+			return chatapp.ProactiveOutreachRecord{}, false, fmt.Errorf("%w: %v", chatapp.ErrProactiveRateLimited, err)
+		default:
+			return chatapp.ProactiveOutreachRecord{}, false, err
+		}
+	}
+	return toProactiveChatAppRecord(res.Record), res.Existing, nil
+}
+
+// UpdateStatus 回写主动开聊记录状态。
+func (r ProactiveOutreachRepository) UpdateStatus(ctx context.Context, id int64, status, chatID, messageKey, errorKind string, nowUnix int64) error {
+	return r.store.ProactiveChat.UpdateStatus(ctx, id, status, chatID, messageKey, errorKind, nowUnix)
+}
+
+// toProactiveChatAppRecord 将数据库记录转换为非敏感应用层模型。
+func toProactiveChatAppRecord(rec db.ProactiveChatRecord) chatapp.ProactiveOutreachRecord {
+	return chatapp.ProactiveOutreachRecord{
+		ID: rec.ID, UserID: rec.UserID, AccountID: rec.CookieID, ItemID: rec.ItemID,
+		SellerID: rec.SellerID, ChatID: rec.ChatID, RequestKey: rec.RequestKey,
+		Status: rec.Status, MessageKey: rec.MessageKey, ErrorKind: rec.ErrorKind,
+		CreatedAtUnix: rec.CreatedAtUnix, UpdatedAtUnix: rec.UpdatedAtUnix,
+	}
+}
+
+// 编译期验证适配器满足应用层端口。
+var _ chatapp.SellerItemDetailReader = (*ChatItemSellerReader)(nil)

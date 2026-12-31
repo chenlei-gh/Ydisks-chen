@@ -272,6 +272,8 @@ type Service struct {
 	readReporter PlatformReadReporter
 	// itemCatalog 保存个人会话商品查询端口，凭证和平台响应由适配器封装。
 	itemCatalog ChatItemCatalog
+	// proactive 保存主动开聊底座的可选依赖配置，未装配时不影响既有聊天功能。
+	proactive *ProactiveChatConfig
 	// sessionOperations 按账号和会话串行化人工发送与本地删除，不影响不同会话或后台自动化。
 	sessionOperations *sessionOperationGate
 	// identityFailureMu 保护 identityFailures；只做内存读写，不得在持有期间发起平台 I/O。

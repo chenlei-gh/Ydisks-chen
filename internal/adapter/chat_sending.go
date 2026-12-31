@@ -51,6 +51,13 @@ func NewChatSendingApplication(domainService *domainchat.Service, store *db.Stor
 	if libraryImages, libraryErr := NewLibraryImageSource(store); libraryErr == nil {
 		service = chatapp.WithLibraryImages(service, libraryImages.ReadLibraryImage)
 	}
+	// 挂载主动开聊底座；SessionCreator 在核实闲鱼网页版「聊一聊/我想要」抓包协议前保持 nil，绝不编造接口。
+	service = chatapp.WithProactiveChat(service, chatapp.ProactiveChatConfig{
+		Store:            NewProactiveOutreachRepository(store),
+		SellerReader:     NewChatItemSellerReader(store, clientProvider),
+		ExistingSessions: NewChatExistingSessionFinder(store),
+		SessionCreator:   nil,
+	})
 	return chatapp.WithPlatformReadReporter(chatapp.WithChatItemCatalog(service, NewChatItemCatalog(store, clientProvider, manager)), readReporter)
 }
 

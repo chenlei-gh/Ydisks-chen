@@ -793,6 +793,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/chat/proactive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 受频控与幂等保护的主动开聊（优先复用本地已有会话，新建会话待抓包接入） */
+        post: operations["postApiV1ChatProactive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chat/images": {
         parameters: {
             query?: never;
@@ -4655,6 +4672,26 @@ export interface components {
             title: string;
             image_url: string;
             price: string;
+        };
+        ChatProactiveRequest: {
+            account_id: string;
+            item_id: string;
+            seller_id?: string;
+            request_key: string;
+            text: string;
+        };
+        ChatProactiveResponse: {
+            id: number;
+            account_id: string;
+            item_id: string;
+            seller_id: string;
+            chat_id: string;
+            request_key: string;
+            status: string;
+            reused: boolean;
+            idempotent_replay: boolean;
+            message_key?: string;
+            message?: components["schemas"]["ChatMessage"];
         };
         ChatReadRequest: {
             account_id: string;
@@ -12040,6 +12077,111 @@ export interface operations {
                 };
             };
             /** @description 商品发送能力未装配 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ChatProactive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatProactiveRequest"];
+            };
+        };
+        responses: {
+            /** @description 幂等回放 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatProactiveResponse"];
+                };
+            };
+            /** @description 复用或新建会话发送成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatProactiveResponse"];
+                };
+            };
+            /** @description 参数无效 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 未登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 无权操作该执行账号 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 目标重复开聊或账号离线 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 触发冷却、配额上限或风控熔断 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 平台已发送但本地状态保存失败 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 平台详情读取、建会或发信失败 */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 主动开聊未启用或新建会话能力尚未接入 */
             503: {
                 headers: {
                     [name: string]: unknown;

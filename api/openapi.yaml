@@ -2888,6 +2888,27 @@ paths:
         '500': {description: 平台已发送但本地状态收口失败, content: {application/json: {schema: {$ref: '#/components/schemas/ChatSendErrorResponse'}}}}
         '502': {description: 平台发送失败, content: {application/json: {schema: {$ref: '#/components/schemas/ChatSendErrorResponse'}}}}
         '503': {description: 商品发送能力未装配, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+  "/api/v1/chat/proactive":
+    post:
+      operationId: postApiV1ChatProactive
+      summary: 受频控与幂等保护的主动开聊（优先复用本地已有会话，新建会话待抓包接入）
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChatProactiveRequest'}
+      responses:
+        '200': {description: 幂等回放, content: {application/json: {schema: {$ref: '#/components/schemas/ChatProactiveResponse'}}}}
+        '201': {description: 复用或新建会话发送成功, content: {application/json: {schema: {$ref: '#/components/schemas/ChatProactiveResponse'}}}}
+        '400': {description: 参数无效, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '401': {description: 未登录, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '403': {description: 无权操作该执行账号, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '409': {description: 目标重复开聊或账号离线, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '429': {description: 触发冷却、配额上限或风控熔断, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '500': {description: 平台已发送但本地状态保存失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '502': {description: 平台详情读取、建会或发信失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '503': {description: 主动开聊未启用或新建会话能力尚未接入, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
   "/api/v1/chat/images":
     post:
       operationId: postApiV1ChatImages
@@ -13166,6 +13187,30 @@ components:
         title: {type: string, minLength: 1, maxLength: 200}
         image_url: {type: string, maxLength: 2048}
         price: {type: string, minLength: 1, maxLength: 64}
+    ChatProactiveRequest:
+      type: object
+      required: [account_id, item_id, request_key, text]
+      properties:
+        account_id: {type: string, minLength: 1, maxLength: 128}
+        item_id: {type: string, minLength: 1, maxLength: 128}
+        seller_id: {type: string, maxLength: 128}
+        request_key: {type: string, minLength: 1, maxLength: 128}
+        text: {type: string, minLength: 1, maxLength: 2000}
+    ChatProactiveResponse:
+      type: object
+      required: [id, account_id, item_id, seller_id, chat_id, request_key, status, reused, idempotent_replay]
+      properties:
+        id: {type: integer}
+        account_id: {type: string}
+        item_id: {type: string}
+        seller_id: {type: string}
+        chat_id: {type: string}
+        request_key: {type: string}
+        status: {type: string}
+        reused: {type: boolean}
+        idempotent_replay: {type: boolean}
+        message_key: {type: string}
+        message: {$ref: '#/components/schemas/ChatMessage'}
     ChatReadRequest:
       type: object
       required: [account_id, chat_id]

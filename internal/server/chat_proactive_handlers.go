@@ -1,0 +1,150 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+
+	chatapp "xianyu-go/internal/application/chat"
+	"xianyu-go/internal/auth"
+)
+
+// startProactiveChatRequest 是主动开聊接口的具名 HTTP 请求体。
+type startProactiveChatRequest struct {
+	// AccountID 是执行主动开聊的本地账号标识。
+	AccountID string `json:"account_id"`
+	// ItemID 是目标闲鱼商品标识。
+	ItemID string `json:"item_id"`
+	// SellerID 是可选的目标卖家平台标识；为空时按需调用商品详情接口读取。
+	SellerID string `json:"seller_id,omitempty"`
+	// RequestKey 是调用方提供的幂等键，用于防止重复发送首条消息。
+	RequestKey string `json:"request_key"`
+	// Text 是首条问候或询价文本。
+	Text string `json:"text"`
+}
+
+// startProactiveChatResponse 是主动开聊接口的具名非敏感 HTTP 响应体。
+type startProactiveChatResponse struct {
+	// ID 是持久化审计记录主键。
+	ID int64 `json:"id"`
+	// AccountID 是执行账号标识。
+	AccountID string `json:"account_id"`
+	// ItemID 是目标商品标识。
+	ItemID string `json:"item_id"`
+	// SellerID 是解析或传入的目标卖家标识。
+	SellerID string `json:"seller_id"`
+	// ChatID 是复用或新建的会话标识。
+	ChatID string `json:"chat_id"`
+	// RequestKey 是本次请求的幂等键。
+	RequestKey string `json:"request_key"`
+	// Status 是当前主动开聊状态。
+	Status string `json:"status"`
+	// Reused 表示是否复用了本地已有会话。
+	Reused bool `json:"reused"`
+	// IdempotentReplay 表示是否命中既有幂等记录且未再次发送。
+	IdempotentReplay bool `json:"idempotent_replay"`
+	// MessageKey 是本地外发消息幂等键；未创建消息时为空。
+	MessageKey string `json:"message_key,omitempty"`
+	// Message 是已创建的本地外发消息；幂等回放或未发信时为空。
+	Message *chatMessageDTO `json:"message,omitempty"`
+}
+
+// proactiveChatPort 是主动开聊 handler 消费的可选聊天应用能力。
+type proactiveChatPort interface {
+	// ProactiveChatAvailable 报告主动开聊底座是否已装配。
+	ProactiveChatAvailable() bool
+	// StartProactiveChat 执行受频控、幂等与熔断保护的主动开聊。
+	StartProactiveChat(context.Context, chatapp.StartProactiveChatInput) (chatapp.StartProactiveChatResult, error)
+}
+
+// startProactiveChat 处理 POST /api/v1/chat/proactive，向陌生卖家或已有会话发送首条消息。
+func (s *Server) startProactiveChat(w http.ResponseWriter, r *http.Request) {
+	// request 是解码后的具名主动开聊请求。
+	var request startProactiveChatRequest
+	// decodeErr 保存解码主动开聊 JSON 请求体的错误。
+	if decodeErr := decodeJSON(r, &request); decodeErr != nil {
+		writeErrCode(w, http.StatusBadRequest, "chat_proactive_invalid", "请求格式错误", "")
+		return
+	}
+	// proactiveApp、supported 校验当前聊天应用是否装配了主动开聊扩展。
+	proactiveApp, supported := s.chatApplication().(proactiveChatPort)
+	if !supported || !proactiveApp.ProactiveChatAvailable() {
+		writeErrCode(w, http.StatusServiceUnavailable, "chat_proactive_unavailable", "主动开聊服务未启用", "")
+		return
+	}
+	// session 是认证中间件注入的当前管理用户会话。
+	session := auth.SessionFromContext(r.Context())
+	// result、err 调用应用层执行受控主动开聊。
+	result, err := proactiveApp.StartProactiveChat(r.Context(), chatapp.StartProactiveChatInput{
+		UserID:     session.UserID,
+		AccountID:  request.AccountID,
+		ItemID:     request.ItemID,
+		SellerID:   request.SellerID,
+		RequestKey: request.RequestKey,
+		Text:       request.Text,
+	})
+	if err != nil {
+		s.writeProactiveChatError(w, r, request.AccountID, err)
+		return
+	}
+	// response 是非敏感的主动开聊响应体。
+	response := startProactiveChatResponse{
+		ID:               result.Record.ID,
+		AccountID:        result.Record.AccountID,
+		ItemID:           result.Record.ItemID,
+		SellerID:         result.Record.SellerID,
+		ChatID:           result.Record.ChatID,
+		RequestKey:       result.Record.RequestKey,
+		Status:           result.Record.Status,
+		Reused:           result.Reused,
+		IdempotentReplay: result.IdempotentReplay,
+		MessageKey:       result.Record.MessageKey,
+	}
+	if result.Message != nil {
+		// messageDTO 保存已创建的本地外发消息摘要。
+		messageDTO := newChatMessageDTOFromApplication(result.Message)
+		response.Message = &messageDTO
+	}
+	// statusCode 在幂等回放时返回 200，新建或复用发送成功时返回 201。
+	statusCode := http.StatusCreated
+	if result.IdempotentReplay {
+		statusCode = http.StatusOK
+	}
+	writeJSON(w, statusCode, response)
+}
+
+// writeProactiveChatError 将应用层主动开聊错误映射为统一 HTTP 错误包与状态码。
+func (s *Server) writeProactiveChatError(w http.ResponseWriter, r *http.Request, accountID string, err error) {
+	switch {
+	case errors.Is(err, chatapp.ErrProactiveInvalid), errors.Is(err, chatapp.ErrSendInvalidInput):
+		writeErrCode(w, http.StatusBadRequest, "chat_proactive_invalid", "主动开聊参数无效", "")
+	case errors.Is(err, chatapp.ErrProactiveForbidden):
+		writeErrCode(w, http.StatusForbidden, "chat_session_forbidden", "无权操作该执行账号", "")
+	case errors.Is(err, chatapp.ErrProactiveDuplicate):
+		writeErrCode(w, http.StatusConflict, "chat_proactive_duplicate", "同一商品与卖家已发起过主动开聊", "")
+	case errors.Is(err, chatapp.ErrOffline):
+		writeErrCode(w, http.StatusConflict, "chat_account_offline", "账号当前离线，无法发送消息", "")
+	case errors.Is(err, chatapp.ErrProactiveRateLimited):
+		writeErrCode(w, http.StatusTooManyRequests, "chat_proactive_rate_limited", "主动开聊触发冷却或配额上限，请稍后再试", "")
+	case errors.Is(err, chatapp.ErrProactiveRiskBlocked):
+		_ = s.recoverExpiredSession(r.Context(), strings.TrimSpace(accountID), err)
+		writeErrCode(w, http.StatusTooManyRequests, "chat_proactive_risk_blocked", "触发平台风控或会话失效，已暂停该账号主动开聊", "")
+	case errors.Is(err, chatapp.ErrSessionCreatorUnavailable):
+		writeErrCode(w, http.StatusServiceUnavailable, "chat_session_creator_unavailable", "新建闲鱼会话能力尚未接入，且未找到可复用的已有会话", "")
+	case errors.Is(err, chatapp.ErrProactiveUnavailable), errors.Is(err, chatapp.ErrUnavailable):
+		writeErrCode(w, http.StatusServiceUnavailable, "chat_proactive_unavailable", "主动开聊服务未启用", "")
+	case errors.Is(err, chatapp.ErrProactiveSellerNotFound):
+		writeErrCode(w, http.StatusBadGateway, "chat_proactive_seller_not_found", "未能从商品详情获取卖家标识", "")
+	case errors.Is(err, chatapp.ErrProactiveSellerLookup):
+		writeErrCode(w, http.StatusBadGateway, "chat_proactive_seller_lookup_failed", "读取商品详情卖家信息失败", "")
+	case errors.Is(err, chatapp.ErrSendUncertain):
+		writeErrCode(w, http.StatusBadGateway, "chat_proactive_send_uncertain", "首条消息发送结果待确认，请先到闲鱼核对，避免重复发送", "")
+	case errors.Is(err, chatapp.ErrStatusSave):
+		writeErrCode(w, http.StatusInternalServerError, "chat_proactive_status_save_failed", "消息已发送但本地状态保存失败", "")
+	case errors.Is(err, chatapp.ErrProactiveSessionCreate):
+		writeErrCode(w, http.StatusBadGateway, "chat_proactive_session_create_failed", "创建闲鱼聊天会话失败", "")
+	default:
+		writeErrCode(w, http.StatusBadGateway, "chat_proactive_send_failed", "发送主动开聊消息失败", "")
+	}
+}
