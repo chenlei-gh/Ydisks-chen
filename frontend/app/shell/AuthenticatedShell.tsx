@@ -98,6 +98,8 @@ const ResaleDrafts = lazy(/* ResaleDrafts 页面按路由激活时加载。 */ (
 const ResaleSales = lazy(/* ResaleSales 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleSales'));
 // ResaleProfits 是按需加载的毛利与压货页面，避免未访问时载入毛利聚合与压货建议代码。
 const ResaleProfits = lazy(/* ResaleProfits 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleProfits'));
+// ResaleDailyBrief 是按需加载的每日简报与进阶只读模型页面，避免未访问时载入简报与模型面板代码。
+const ResaleDailyBrief = lazy(/* ResaleDailyBrief 页面按路由激活时加载。 */ () => import('../features/resale/pages/ResaleDailyBrief'));
 // LibraryImageIDPicker 供验货页与上架草稿页多选图片库实拍图，仅在打开选择器时加载。
 const LibraryImageIDPicker = lazy(/* 多选图片库选择器随转卖页面路由按需加载。 */ () => import('../features/library/components/LibraryImageIDPicker'));
 // ResaleLocationPicker 供上架草稿页选择发货地，仅在打开选择器时加载。
@@ -186,6 +188,7 @@ export const AppContent: React.FC<AppContentProps> = ({
       case 'resale-drafts': return <ResaleDrafts libraryImageIDPicker={LibraryImageIDPicker} resaleLocationPicker={ResaleLocationPicker} focusPurchaseId={repriceTarget?.purchaseId} onRepriceTargetHandled={onRepriceTargetHandled} />;
       case 'resale-sales': return <ResaleSales />;
       case 'resale-profits': return <ResaleProfits onOpenReprice={onOpenReprice} />;
+      case 'resale-daily-brief': return <ResaleDailyBrief />;
       case 'notifications': return <Notifications isAdmin={isAdmin} />;
       case 'logs': return isAdmin ? <RuntimeLogs /> : <Dashboard />;
       case 'settings': return isAdmin ? <Settings /> : <Dashboard />;

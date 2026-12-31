@@ -20,6 +20,8 @@
 - [Bargain Orders and Delivery Flow](Bargain-Orders-and-Delivery-Flow) · [砍价订单与自动发货流程](砍价订单与自动发货流程.zh-CN)
 - [Request Pacing and Risk Control](Request-Pacing-and-Risk-Control) · [请求频率与风控设计](请求频率与风控设计.zh-CN)
 - [Notification Events](Notification-Events) · [通知事件参考](通知事件参考.zh-CN)
+- [Resale Workbench & Models](Resale-Workbench) · [转卖工作台与统计模型](转卖工作台.zh-CN)
+- [Resale Operations, Backup & Recovery](Resale-Operations) · [转卖运维、备份与恢复](转卖运维与备份.zh-CN)
 - [Admin API](Admin-API) · [管理 API](管理API.zh-CN)
 - [Configuration Reference](Configuration-Reference) · [配置参考](配置参考.zh-CN)
 - [FAQ](FAQ) · [常见问题](常见问题.zh-CN)

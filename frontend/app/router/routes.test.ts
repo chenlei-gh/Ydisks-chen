@@ -18,6 +18,13 @@ describe('应用路由映射', /* 路由映射测试覆盖地址解析、反向�
     expect(routeFromLocation()).toBe('rules');
   });
 
+  test('每日简报地址解析为独立路由标识', /* 当前回调验证第十五批新增地址不会落入未知地址回退。 */ () => {
+    // 模拟浏览器地址栏直接访问每日简报规范路径。
+    Object.defineProperty(globalThis, 'window', { value: { location: { pathname: '/app/resale-daily-brief' } }, configurable: true });
+    expect(routeFromLocation()).toBe('resale-daily-brief');
+    expect(pathByRoute['resale-daily-brief']).toBe('/app/resale-daily-brief');
+  });
+
   test('未知地址安全回退到仪表盘', /* 当前回调验证非法地址不会产生未定义路由。 */ () => {
     Object.defineProperty(globalThis, 'window', { value: { location: { pathname: '/unknown' } }, configurable: true });
     expect(routeFromLocation()).toBe('dashboard');

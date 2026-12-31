@@ -542,6 +542,10 @@ type ApplicationPorts struct {
 	resaleStaleAdvice ResaleStaleAdvicePort
 	// resaleManagedReprice 是白名单受护栏托管降价用例；可选，未装配时对应端点返回 500。
 	resaleManagedReprice ResaleManagedRepricePort
+	// resaleDailyBrief 是每日经营简报用例；可选，未装配时对应端点返回 500。
+	resaleDailyBrief ResaleDailyBriefPort
+	// resaleAdvancedModels 是进阶只读观察模型用例；可选，未装配时对应端点返回 500。
+	resaleAdvancedModels ResaleAdvancedModelsPort
 }
 
 // ApplicationPortsInput 是组合根向 HTTP transport 交付的完整应用 Port 快照。
@@ -609,6 +613,10 @@ type ApplicationPortsInput struct {
 	ResaleStaleAdvice ResaleStaleAdvicePort
 	// ResaleManagedReprice 是白名单托管降价用例；允许为 nil，不进 validate 的必需列表。
 	ResaleManagedReprice ResaleManagedRepricePort
+	// ResaleDailyBrief 是每日经营简报用例；允许为 nil，不进 validate 的必需列表。
+	ResaleDailyBrief ResaleDailyBriefPort
+	// ResaleAdvancedModels 是进阶只读观察模型用例；允许为 nil，不进 validate 的必需列表。
+	ResaleAdvancedModels ResaleAdvancedModelsPort
 }
 
 // NewApplicationPorts 将组合根已经验证的用例依赖冻结为 Server 私有快照。
@@ -634,6 +642,8 @@ func NewApplicationPorts(input ApplicationPortsInput) *ApplicationPorts {
 		draftPricingSummary:  input.DraftPricingSummary,
 		resaleStaleAdvice:    input.ResaleStaleAdvice,
 		resaleManagedReprice: input.ResaleManagedReprice,
+		resaleDailyBrief:     input.ResaleDailyBrief,
+		resaleAdvancedModels: input.ResaleAdvancedModels,
 	}
 }
 

@@ -1749,6 +1749,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/resale/daily-brief/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取每日经营简报开关与推送时间 */
+        get: operations["getApiV1ResaleDailyBriefSettings"];
+        /** 保存每日经营简报开关与推送时间 */
+        put: operations["putApiV1ResaleDailyBriefSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/daily-brief/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询最近的每日经营简报运行记录 */
+        get: operations["getApiV1ResaleDailyBriefRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/daily-brief/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 预览每日经营简报（不写库不发通知） */
+        post: operations["postApiV1ResaleDailyBriefPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/daily-brief/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 立即生成并发送一次手动每日简报 */
+        post: operations["postApiV1ResaleDailyBriefSend"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/advanced-models/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询进阶模型只读观察快照 */
+        get: operations["getApiV1ResaleAdvancedModelsSnapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resale/advanced-models/bocpd": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询低频 BOCPD 变点只读观察结果 */
+        get: operations["getApiV1ResaleAdvancedModelsBocpd"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/resale/managed-reprice/settings": {
         parameters: {
             query?: never;
@@ -6928,6 +7031,873 @@ export interface components {
              * @example 3
              */
             buyer_topic_count: number;
+        };
+        ResaleDailyBriefSettingsResponse: {
+            /**
+             * @description 是否开启每日定时简报
+             * @example false
+             */
+            enabled: boolean;
+            /**
+             * @description 东八区目标推送时间，格式 HH:MM（00:00 至 23:59）
+             * @example 09:00
+             */
+            time: string;
+        };
+        ResaleDailyBriefSettingsRequest: {
+            /**
+             * @description 是否开启每日定时简报
+             * @example false
+             */
+            enabled: boolean;
+            /**
+             * @description 东八区目标推送时间，格式 HH:MM（00:00 至 23:59）
+             * @example 09:00
+             */
+            time: string;
+        };
+        ResaleDailyBriefPreviewRequest: {
+            /**
+             * @description 是否尝试使用 AI 生成经营点评；缺省为 false 走确定性规则点评
+             * @example false
+             */
+            use_ai?: boolean;
+        };
+        /** @description 手动发送简报请求体，仅允许空 body 或空对象，拒绝未知字段 */
+        ResaleDailyBriefEmptyRequest: Record<string, never>;
+        ResaleBriefWindowMetricsResponse: {
+            /**
+             * Format: int64
+             * @description 窗口内成交且未标记退货的单数
+             * @example 12
+             */
+            sale_count: number;
+            /**
+             * @description 窗口毛利（成交额减买入价、买入运费与有效卖出运费），可为负（元字符串，两位小数）
+             * @example 1234.56
+             */
+            gross: string;
+            /**
+             * @description 按安全费率夹取后计算的平台服务费合计（元字符串，两位小数）
+             * @example 1234.56
+             */
+            platform_fee: string;
+            /**
+             * @description 按预期退货损耗率计算的预估损耗合计（元字符串，两位小数）
+             * @example 1234.56
+             */
+            expected_return_loss: string;
+            /**
+             * @description 预估净利（毛利减平台费减预估退货损耗）（元字符串，两位小数）
+             * @example 1234.56
+             */
+            estimated_net: string;
+            /**
+             * Format: int64
+             * @description 窗口内实际发生退货的记录行数
+             * @example 1
+             */
+            window_return_count: number;
+            /**
+             * @description 窗口内实际发生的退货损失金额合计（元字符串，两位小数）
+             * @example 88.00
+             */
+            window_return_loss: string;
+            /**
+             * @description 实际净利（毛利减平台费减窗口实际退货损失，不叠加预估退货损耗）（元字符串，两位小数）
+             * @example 1234.56
+             */
+            actual_net: string;
+            /**
+             * Format: int64
+             * @description 窗口内成交且当前已标记退货的单数
+             * @example 1
+             */
+            returned_sale_count: number;
+            /**
+             * Format: int64
+             * @description 窗口内成交但缺失采购台账关联的成本未知单数
+             * @example 0
+             */
+            unknown_cost_sales: number;
+            /**
+             * Format: int64
+             * @description 窗口内转卖 AI 调用次数
+             * @example 5
+             */
+            resale_calls: number;
+            /**
+             * Format: int64
+             * @description 窗口内转卖 AI 调用失败次数
+             * @example 0
+             */
+            resale_failed_calls: number;
+            /**
+             * Format: int64
+             * @description 窗口内转卖 AI 总 token 消耗
+             * @example 3200
+             */
+            resale_total_tokens: number;
+            /**
+             * Format: int64
+             * @description 窗口内账号级 AI 调用次数
+             * @example 20
+             */
+            account_calls: number;
+            /**
+             * Format: int64
+             * @description 窗口内账号级 AI 调用失败次数
+             * @example 1
+             */
+            account_failed_calls: number;
+            /**
+             * Format: int64
+             * @description 窗口内账号级 AI 总 token 消耗
+             * @example 18000
+             */
+            account_total_tokens: number;
+        };
+        ResaleBriefPressureItemResponse: {
+            /**
+             * Format: int64
+             * @description 采购单主键，仅展示给本人不进入 AI 提示词
+             * @example 42
+             */
+            purchase_id: number;
+            /**
+             * Format: int64
+             * @description 已压货天数
+             * @example 15
+             */
+            pressure_days: number;
+            /**
+             * Format: int64
+             * @description 用户配置的压货天数阈值
+             * @example 10
+             */
+            threshold_days: number;
+            /**
+             * Format: int64
+             * @description 超出阈值的天数
+             * @example 5
+             */
+            over_days: number;
+            /**
+             * @description 截断到最多 80 字符的商品标题
+             * @example iPhone 15 128G
+             */
+            title: string;
+            /**
+             * @description 期望售价（元字符串，两位小数）
+             * @example 4000.00
+             */
+            expected_price: string;
+            /**
+             * @description 成本保护底价（元字符串，两位小数）
+             * @example 3500.00
+             */
+            floor_price: string;
+            /**
+             * @description 规则建议下探后的参考价（元字符串，两位小数）
+             * @example 3850.00
+             */
+            suggested_price: string;
+            /**
+             * @description 相对期望价或底价计算的建议下探金额（元字符串，两位小数）
+             * @example 150.00
+             */
+            actual_drop: string;
+            /**
+             * @description 规则生成的压货提示原因文本
+             * @example 压货 15 天已超过阈值 10 天，建议适度让利
+             */
+            reason: string;
+        };
+        ResaleBriefReconcileItemResponse: {
+            /**
+             * Format: int64
+             * @description 对账待办记录主键
+             * @example 7
+             */
+            id: number;
+            /**
+             * @description 对账差异类型编码
+             * @example refund_mismatch
+             */
+            case_type: string;
+            /**
+             * @description 平台订单号，仅展示给本人不进入 AI 提示词
+             * @example order-20261230-001
+             */
+            order_id: string;
+            /**
+             * @description 对账涉及金额（元字符串，两位小数）
+             * @example 1234.56
+             */
+            amount: string;
+            /**
+             * @description 截断到最多 120 字符的原因说明
+             * @example 平台退款金额与本地记录不一致
+             */
+            reason: string;
+            /**
+             * Format: int64
+             * @description 记录最后更新时间（Unix 秒）
+             * @example 1767148800
+             */
+            updated_at: number;
+        };
+        ResaleBriefAccountHealthResponse: {
+            /**
+             * Format: int64
+             * @description 用户名下账号总数
+             * @example 3
+             */
+            account_total: number;
+            /**
+             * Format: int64
+             * @description 用户名下启用的账号数
+             * @example 2
+             */
+            account_enabled: number;
+            /**
+             * Format: int64
+             * @description 用户名下禁用的账号数
+             * @example 1
+             */
+            account_disabled: number;
+            /**
+             * Format: int64
+             * @description 启用账号中运行时状态为 online 的数量
+             * @example 1
+             */
+            account_online: number;
+            /**
+             * Format: int64
+             * @description 启用账号中运行时状态为 auth_expired 的数量
+             * @example 1
+             */
+            account_auth_expired: number;
+            /**
+             * Format: int64
+             * @description 启用账号中其余运行时状态的数量
+             * @example 0
+             */
+            account_runtime_other: number;
+            /**
+             * @description 运行时状态端口是否成功返回了可用状态映射
+             * @example true
+             */
+            runtime_available: boolean;
+            /**
+             * @description 运行时状态不可用或读取失败时的中文说明，正常可用时为空串
+             * @example
+             */
+            runtime_note: string;
+        };
+        ResaleDailyBriefMetricsResponse: {
+            /**
+             * Format: int64
+             * @description 昨日窗口起点含（Unix 秒）
+             * @example 1767110400
+             */
+            window_start: number;
+            /**
+             * Format: int64
+             * @description 昨日窗口终点不含（Unix 秒）
+             * @example 1767196800
+             */
+            window_end: number;
+            /**
+             * Format: int64
+             * @description 近 7 日窗口起点含（Unix 秒）
+             * @example 1766592000
+             */
+            seven_day_start: number;
+            /**
+             * Format: int64
+             * @description 近 7 日窗口终点不含（Unix 秒）
+             * @example 1767196800
+             */
+            seven_day_end: number;
+            /**
+             * @description 东八区触发日期 YYYY-MM-DD
+             * @example 2026-12-31
+             */
+            run_date: string;
+            /**
+             * @description 统计日即昨日日期 YYYY-MM-DD
+             * @example 2026-12-30
+             */
+            stat_date: string;
+            /** @description 昨日半开窗口经营与 AI 用量指标 */
+            yesterday: components["schemas"]["ResaleBriefWindowMetricsResponse"];
+            /** @description 最近 7 个完整自然日窗口经营与 AI 用量指标 */
+            last_7_days: components["schemas"]["ResaleBriefWindowMetricsResponse"];
+            /**
+             * @description 恒为 false，系统未持久化触底价与高意向评分
+             * @example false
+             */
+            floor_intent_available: boolean;
+            /**
+             * @description 意向计数口径固定说明（不输出买家清单）
+             * @example 系统未持久化触底价与高意向评分，不输出买家清单
+             */
+            floor_intent_note: string;
+            /**
+             * Format: int64
+             * @description 昨日窗口内有非空意向标记的去重会话数（仅参考非买家清单）
+             * @example 4
+             */
+            tagged_conversation_count: number;
+            /**
+             * @description 压货天数阈值大于 0 表示压货提醒已启用
+             * @example true
+             */
+            pressure_enabled: boolean;
+            /**
+             * Format: int64
+             * @description 生效的压货天数阈值，未启用为 0
+             * @example 10
+             */
+            pressure_threshold_days: number;
+            /**
+             * Format: int64
+             * @description 当前超阈值压货采购单精确总数
+             * @example 2
+             */
+            pressure_count: number;
+            /** @description 压货明细前至多 10 条，非 null 数组 */
+            pressure_items: components["schemas"]["ResaleBriefPressureItemResponse"][];
+            /**
+             * Format: int64
+             * @description 待人工核对的对账记录精确总数
+             * @example 1
+             */
+            reconcile_pending_count: number;
+            /** @description 待核对明细前至多 10 条，非 null 数组 */
+            reconcile_items: components["schemas"]["ResaleBriefReconcileItemResponse"][];
+            /**
+             * Format: int64
+             * @description 账号下需要人工处理的自动化运行数
+             * @example 0
+             */
+            automation_needs_review_count: number;
+            /**
+             * Format: int64
+             * @description 账号下处于死信状态的自动化任务数
+             * @example 0
+             */
+            automation_dead_letter_count: number;
+            /**
+             * Format: int64
+             * @description 近 7 日窗口内去噪规则降级批次数
+             * @example 1
+             */
+            denoise_degraded_batches_7d: number;
+            /** @description 账号数量与运行时状态快照 */
+            accounts: components["schemas"]["ResaleBriefAccountHealthResponse"];
+            /**
+             * @description AI 预算账本口径固定披露文本
+             * @example AI 预算请求前拒绝与软拦截未单独落库
+             */
+            ai_budget_note: string;
+        };
+        ResaleDailyBriefRunResponse: {
+            /**
+             * Format: int64
+             * @description 运行记录自增主键，预览未落库时为 0
+             * @example 101
+             */
+            id: number;
+            /**
+             * @description 运行幂等键，定时为 daily:YYYY-MM-DD，手动为 manual: 加随机 hex，预览固定 preview
+             * @example daily:2026-12-31
+             */
+            run_key: string;
+            /**
+             * @description 触发日期 YYYY-MM-DD
+             * @example 2026-12-31
+             */
+            run_date: string;
+            /**
+             * @description 触发来源闭集 scheduled、manual，预览瞬时为 preview（不设 enum 兼容后续扩展）
+             * @example scheduled
+             */
+            trigger_source: string;
+            /**
+             * @description 运行状态落库闭集 running、succeeded、failed，预览瞬时值 preview（不设 enum 兼容历史值）
+             * @example succeeded
+             */
+            status: string;
+            /**
+             * Format: int64
+             * @description 昨日窗口起点含（Unix 秒）
+             * @example 1767110400
+             */
+            window_start: number;
+            /**
+             * Format: int64
+             * @description 昨日窗口终点不含（Unix 秒）
+             * @example 1767196800
+             */
+            window_end: number;
+            /**
+             * @description 点评来源，ai 表示模型生成，rule 表示确定性规则生成
+             * @example rule
+             */
+            text_source: string;
+            /**
+             * @description 简报标题
+             * @example 转卖每日简报 2026-12-30
+             */
+            title: string;
+            /**
+             * @description 完整纯文本简报正文
+             * @example 昨日成交 12 单，预估净利 1234.56 元。
+             */
+            body: string;
+            /**
+             * @description AI 降级或合规说明文本，规则点评且无异常时为空串
+             * @example
+             */
+            ai_note: string;
+            /**
+             * Format: int64
+             * @description 成功提交到通知队列的目标渠道数
+             * @example 1
+             */
+            channel_count: number;
+            /**
+             * @description 是否至少有 1 个渠道成功入队（已提交队列受理语义）
+             * @example true
+             */
+            notified: boolean;
+            /**
+             * @description 失败分类标签闭集或空串，非 failed 状态为空串
+             * @example
+             */
+            error_kind: string;
+            /**
+             * Format: int64
+             * @description 该运行键累计尝试次数，预览为 0
+             * @example 1
+             */
+            attempt_count: number;
+            /**
+             * Format: int64
+             * @description 本轮开始时间（Unix 秒）
+             * @example 1767196800
+             */
+            started_at: number;
+            /**
+             * Format: int64
+             * @description 本轮完成时间（Unix 秒），未完成为 0
+             * @example 1767196802
+             */
+            finished_at: number;
+            /**
+             * Format: int64
+             * @description 行创建时间（Unix 秒）
+             * @example 1767196800
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description 最后更新时间（Unix 秒）
+             * @example 1767196802
+             */
+            updated_at: number;
+        };
+        ResaleDailyBriefResultResponse: {
+            /** @description 本次运行台账记录 */
+            run: components["schemas"]["ResaleDailyBriefRunResponse"];
+            /** @description 本次生成的结构化指标 */
+            metrics: components["schemas"]["ResaleDailyBriefMetricsResponse"];
+        };
+        ResaleJSCategoryItemResponse: {
+            /**
+             * @description 品类名称（按字典序升序输出）
+             * @example 手机
+             */
+            category: string;
+            /**
+             * Format: int64
+             * @description 同时具备有效成交价与期望价的让幅观测条数
+             * @example 20
+             */
+            sample_count: number;
+            /**
+             * Format: int64
+             * @description 该品类全部成交样本行数（含退货与缺期望价行）
+             * @example 24
+             */
+            total_sales: number;
+            /**
+             * Format: int64
+             * @description 原始平均让幅，可正可负（万分比）
+             * @example 320
+             */
+            raw_concession_bps: number;
+            /**
+             * Format: int64
+             * @description 经验贝叶斯收缩后的让幅（万分比）
+             * @example 280
+             */
+            shrunk_concession_bps: number;
+            /**
+             * Format: int64
+             * @description 该品类退货行占比（万分比）
+             * @example 1250
+             */
+            return_rate_bps: number;
+            /**
+             * Format: int64
+             * @description 该品类 KM 售出中位天数，未达到中位数时为 0
+             * @example 9
+             */
+            median_days_to_sell: number;
+            /**
+             * Format: int64
+             * @description 该品类 30 日内累计售出概率（万分比）
+             * @example 6800
+             */
+            sell_prob_30d_bps: number;
+            /**
+             * @description KM 生存曲线是否已降至 0.5 及以下
+             * @example true
+             */
+            median_reached: boolean;
+        };
+        ResaleJSModelResponse: {
+            /**
+             * @description JS 模型状态闭集
+             * @example ready
+             * @enum {string}
+             */
+            status: "locked" | "ready" | "insufficient_categories" | "insufficient_category_samples";
+            /**
+             * @description 状态说明
+             * @example
+             */
+            reason: string;
+            /**
+             * Format: int64
+             * @description 组间正部收缩权重 c 的百分比权重（万分比）
+             * @example 6500
+             */
+            shrink_weight_bps: number;
+            /**
+             * Format: int64
+             * @description 精度加权先验均值 mu（万分比）
+             * @example 260
+             */
+            prior_mean_concession_bps: number;
+            /** @description 各品类收缩明细，非 null 数组 */
+            items: components["schemas"]["ResaleJSCategoryItemResponse"][];
+        };
+        ResaleMVTSignalItemResponse: {
+            /**
+             * Format: int64
+             * @description 采购单主键
+             * @example 42
+             */
+            purchase_id: number;
+            /**
+             * Format: int64
+             * @description 已上架天数（非负整数）
+             * @example 18
+             */
+            pressure_days: number;
+            /**
+             * Format: int64
+             * @description KM 估计的 7 日内售出概率（万分比）
+             * @example 2100
+             */
+            km_7d_sell_prob_bps: number;
+            /**
+             * @description 截断到最多 80 字符的商品标题
+             * @example iPhone 15 128G
+             */
+            title: string;
+            /**
+             * @description 商品类目
+             * @example 手机
+             */
+            category: string;
+            /**
+             * @description 用于出清估算的价格（底价优先其次期望价）（元字符串，两位小数）
+             * @example 1234.56
+             */
+            clear_price: string;
+            /**
+             * @description 立即按出清价卖出后的预估净回款（元字符串，两位小数）
+             * @example 1234.56
+             */
+            clear_proceeds: string;
+            /**
+             * @description 按期望价卖出后的预估净利（元字符串，两位小数）
+             * @example 1234.56
+             */
+            expected_net: string;
+            /**
+             * @description 继续持有 7 日按 KM 售出概率折算的期望收益（元字符串，两位小数）
+             * @example 1234.56
+             */
+            expected_hold_7d_profit: string;
+            /**
+             * @description 立即出清并将回笼资金再投资 7 日的净收益（已扣切换成本）（元字符串，两位小数）
+             * @example 1234.56
+             */
+            liquidate_reinvest_7d_gain: string;
+            /**
+             * @description 出清再投资净收益减去继续持有期望收益的差值（元字符串，两位小数）
+             * @example 1234.56
+             */
+            marginal_advantage: string;
+            /**
+             * @description 建议动作闭集 liquidate 或 hold，模型未 ready 或不可算时可为空串（三值 liquidate、hold、空串，不设 enum）
+             * @example hold
+             */
+            action: string;
+            /**
+             * @description 给出该动作的中文原因说明
+             * @example 7 日售出概率较低但边际优势未达切换阈值
+             */
+            reason: string;
+        };
+        ResaleMVTModelResponse: {
+            /**
+             * @description MVT 模型状态闭集
+             * @example ready
+             * @enum {string}
+             */
+            status: "locked" | "ready" | "insufficient_turnover";
+            /**
+             * @description 状态说明
+             * @example
+             */
+            reason: string;
+            /**
+             * Format: int64
+             * @description 全店资金周转基准日收益率，可为负（万分比）
+             * @example 180
+             */
+            shop_daily_return_bps: number;
+            /**
+             * Format: int64
+             * @description 已售样本平均持有秒数
+             * @example 432000
+             */
+            avg_hold_seconds: number;
+            /**
+             * Format: int64
+             * @description 纳入平均持有耗时统计的有效已售观测条数
+             * @example 35
+             */
+            turnover_sample_count: number;
+            /**
+             * Format: int64
+             * @description 纳入全店资金收益率统计的有效正买入资金样本条数
+             * @example 35
+             */
+            profit_sample_count: number;
+            /**
+             * @description 本次计算使用的切换摩擦成本（元字符串，两位小数）
+             * @example 20.00
+             */
+            switch_cost: string;
+            /** @description 逐件在售候选信号，仅 ready 时非空，非 null 数组 */
+            items: components["schemas"]["ResaleMVTSignalItemResponse"][];
+        };
+        ResaleKellyCategoryItemResponse: {
+            /**
+             * @description 品类名称（按字典序升序输出）
+             * @example 手机
+             */
+            category: string;
+            /**
+             * @description 品类凯利状态闭集
+             * @example ready
+             * @enum {string}
+             */
+            status: "ready" | "insufficient_category_samples";
+            /**
+             * Format: int64
+             * @description 该品类有效资金占用样本条数
+             * @example 15
+             */
+            sample_count: number;
+            /**
+             * Format: int64
+             * @description 单笔平均净收益率（万分比）
+             * @example 1200
+             */
+            mean_return_bps: number;
+            /**
+             * Format: int64
+             * @description 单笔净收益率标准差（含方差下限保护）（万分比）
+             * @example 800
+             */
+            volatility_bps: number;
+            /**
+             * Format: int64
+             * @description 0.25 分数凯利比例，范围 0 至 2500（万分比）
+             * @example 1500
+             */
+            fraction_kelly_bps: number;
+            /**
+             * @description 用户配置的单笔硬上限 max_buy_price_cents，未配置为 0.00（元字符串，两位小数）
+             * @example 5000.00
+             */
+            hard_cap: string;
+            /**
+             * @description 凯利比例建议的单笔仓位金额，未配置硬上限或样本不足时不压低硬上限（元字符串，两位小数）
+             * @example 1200.00
+             */
+            suggested_cap: string;
+            /**
+             * @description 品类级中文说明
+             * @example 按分数凯利与硬上限约束给出只读参考
+             */
+            reason: string;
+        };
+        ResaleKellyModelResponse: {
+            /**
+             * @description 凯利模型整体状态闭集
+             * @example ready
+             * @enum {string}
+             */
+            status: "locked" | "ready" | "insufficient_category_samples";
+            /**
+             * @description 整体状态说明
+             * @example
+             */
+            reason: string;
+            /**
+             * @description 用户是否已配置正数的 max_buy_price_cents 硬上限
+             * @example true
+             */
+            hard_cap_configured: boolean;
+            /**
+             * @description 用户配置的硬上限金额，未配置为 0.00（元字符串，两位小数）
+             * @example 5000.00
+             */
+            hard_cap: string;
+            /** @description 各品类凯利观察明细，非 null 数组 */
+            items: components["schemas"]["ResaleKellyCategoryItemResponse"][];
+        };
+        ResaleAdvancedModelsSnapshotResponse: {
+            /**
+             * Format: int64
+             * @description 当前用户未退货成交总笔数
+             * @example 35
+             */
+            unreturned_sales: number;
+            /**
+             * Format: int64
+             * @description 解锁门槛笔数固定 30
+             * @example 30
+             */
+            required_sales: number;
+            /**
+             * @description 是否已达到 30 笔未退货成交门槛
+             * @example true
+             */
+            gate_reached: boolean;
+            /**
+             * @description 是否有任一明细样本命中单次读取上限而被截断
+             * @example false
+             */
+            truncated: boolean;
+            /**
+             * @description 按固定顺序生成的口径提示，末尾恒含只读声明，非 null 数组
+             * @example [
+             *       "只读观察"
+             *     ]
+             */
+            warnings: string[];
+            /** @description 经验贝叶斯让幅收缩结果 */
+            james_stein: components["schemas"]["ResaleJSModelResponse"];
+            /** @description 边际价值止损观察结果 */
+            mvt: components["schemas"]["ResaleMVTModelResponse"];
+            /** @description 分数凯利资金风控观察结果 */
+            kelly: components["schemas"]["ResaleKellyModelResponse"];
+        };
+        ResaleBOCPDResponse: {
+            /**
+             * @description 规范化后的行情关键词
+             * @example iPhone 15
+             */
+            keyword: string;
+            /**
+             * Format: int64
+             * @description 本次生效的最小跌幅门限（万分比）
+             * @example 1500
+             */
+            min_drop_bps: number;
+            /**
+             * Format: int64
+             * @description 该用户该关键词下已持久化的去噪批次精确总数
+             * @example 18
+             */
+            total_batches: number;
+            /**
+             * Format: int64
+             * @description 通过中位数有效范围过滤后参与计算的批次数
+             * @example 18
+             */
+            observed_batches: number;
+            /**
+             * Format: int64
+             * @description 单次窗口读取的最大批次数上限固定 60
+             * @example 60
+             */
+            window_batch_limit: number;
+            /**
+             * Format: int64
+             * @description 触发变点判断所需的最少有效批次数固定 15
+             * @example 15
+             */
+            required_batches: number;
+            /**
+             * @description BOCPD 状态闭集
+             * @example normal
+             * @enum {string}
+             */
+            status: "insufficient_batches" | "normal" | "alert";
+            /**
+             * Format: int64
+             * @description 恰在最新观测发生变点的后验概率，范围 0 至 10000（万分比）
+             * @example 1200
+             */
+            change_prob_bps: number;
+            /**
+             * @description 参考区间（最新一批之前最近至多 14 批）价格中位数（元字符串，两位小数）
+             * @example 4000.00
+             */
+            reference_median: string;
+            /**
+             * @description 最新一批有效价格中位数（元字符串，两位小数）
+             * @example 3900.00
+             */
+            latest_median: string;
+            /**
+             * Format: int64
+             * @description 最新中位数相对参考中位数的跌幅，上涨时为负（万分比）
+             * @example 250
+             */
+            drop_bps: number;
+            /**
+             * @description 是否同时满足变点概率门限与最小跌幅门限
+             * @example false
+             */
+            alert: boolean;
+            /**
+             * @description 中文结论说明，明确系统只读观察不清空历史样本
+             * @example 未达到变点概率与跌幅双门限
+             */
+            reason: string;
         };
         ErrorResponse: {
             code: string;
@@ -15672,6 +16642,373 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResaleDraft"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleDailyBriefSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDailyBriefSettingsResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ResaleDailyBriefSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResaleDailyBriefSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDailyBriefSettingsResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleDailyBriefRuns: {
+        parameters: {
+            query?: {
+                /** @description 返回最近运行条数，范围 1 到 50，默认 20 */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDailyBriefRunResponse"][];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleDailyBriefPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResaleDailyBriefPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDailyBriefResultResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1ResaleDailyBriefSend: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResaleDailyBriefEmptyRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleDailyBriefResultResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleAdvancedModelsSnapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleAdvancedModelsSnapshotResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ResaleAdvancedModelsBocpd: {
+        parameters: {
+            query: {
+                /** @description 行情关键词，去首尾空白后长度 1 到 60 字符 */
+                keyword: string;
+                /** @description 最小跌幅门限（万分比），范围 500 到 5000，默认 1500 */
+                min_drop_bps?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResaleBOCPDResponse"];
                 };
             };
             /** @description 统一错误响应 */

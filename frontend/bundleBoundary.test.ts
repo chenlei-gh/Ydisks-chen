@@ -103,6 +103,9 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   // resale-stale-advice 是第十四批新增的滞销调价参谋、换题文案建议与白名单托管面板共享分片，只追加该 key，不改任何既有预算。
   // 设计初值预算 24 KiB（24576 字节），精简后生产构建实测 23421 字节，按定稿明示授权收紧到 23 KiB（余量 131 字节）。
   'resale-stale-advice': 23 * 1024,
+  // resale-daily-brief 是第十五批新增的每日简报与进阶模型只读观察共享分片，只追加该 key，不改任何既有预算。
+  // 设计初值预算 32 KiB（32768 字节），生产构建实测 24251 字节，按定稿明示授权收紧到 24 KiB（余量 325 字节，实测严格小于预算）。
+  'resale-daily-brief': 24 * 1024,
 };
 
 describe('frontend production bundle boundary', /* 当前回调验证生产入口包体和页面分片。 */ () => {

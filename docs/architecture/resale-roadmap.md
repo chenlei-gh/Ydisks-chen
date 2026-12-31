@@ -2276,10 +2276,10 @@ item-publish-operation     8597 /   8192  余量  -405  超预算!
 | 第四批：`resaleAmountCentsFromYuan` 对三位及以上小数保守拒绝 | `internal/adapter/resale_sale_repository.go` L56：`len(fractionText) > 2` 时返回 `(0, false)` → `AmountValid=false` → 候选列表不报错但禁用登记、登记路径 400。**不截断也不四舍五入**：截断会让账目与平台原文不一致，舍入会凭空造出差额；宁可让使用者人工核对。平台是否真会返回三位小数未实测 |
 | 第四批：`ErrSaleAlreadyExists` 在 HTTP 路径**可达**（409） | 交接阶段一度误判为不可达，**实测证明可达**：`resale_purchases` 对 `(listed_cookie_id, listed_item_id)` 只有普通索引 `idx_resale_purchases_listed`、**无唯一约束**，因此两张采购单可以共用同一上架账号与上架商品（同一件货退货后重新上架、或使用者重复建单）。此时第二张采购单仍是 `listed`，`RegisterSale` 的状态校验（`purchase.Status != "listed"`）与连接键校验都能通过，最终由 `uk_resale_sales_order` 唯一索引拦成 409。`internal/composition/application_services_resale_test.go` 的 `TestBuildResaleServiceRunsFourthBatchOnRealDatabase` 已用真实数据库验证该路径，且断言事务回滚后第二张采购单仍为 `listed`、名下无销售单 |
 | 第四批：候选 `AlreadyRegistered` 子查询不带用户过滤 | `internal/db/resale_sales.go` L241 的 `EXISTS(SELECT 1 FROM resale_sales s WHERE s.order_id=o.order_id)` 不带 `s.user_id=?`。这**依赖 `uk_resale_sales_order` 是 `(order_id)` 全局唯一**（不包含 `user_id`）：若将来把唯一索引改成 `(user_id, order_id)`，该子查询会跨用户误报「已登记」，必须同步加用户过滤。外层查询已在 SQL 内用 `JOIN cookies c ... c.user_id=?` 与 `o.deleted_at IS NULL` 限制归属，不读也不解密任何凭证 |
-| 第六批（2026-12-26）：下架端点契约未经真实账号实测 | 本批已在未实测情况下完成编码并让全部门禁转绿，但 `mtop.taobao.idle.item.downshelf/2.0/` 的真实响应形态、业务码与风控阈值**均未验证**，且 `spm_pre` / `spm_cnt` 是硬编码的会话相关取值（`internal/xianyu/mtop/downshelf.go`），**能否过风控只有真实账号实测能回答**。因此**不得宣称下架在生产可用**。使用者在真实账号上首次下架前应先手动下架一件无价值的测试商品确认平台接受该请求形态。`internal/xianyu/mtop/downshelf_live_probe_test.go` 是需真实凭证的探针，保持未跟踪、不提交 |
+| 第六批（2026-12-26）：下架端点契约未经真实账号实测 | 本批已在未实测情况下完成编码并让全部门禁转绿，但 `mtop.taobao.idle.item.downshelf/2.0/` 的真实响应形态、业务码与风控阈值**均未验证**，且 `spm_pre` / `spm_cnt` 是硬编码的会话相关取值（`internal/xianyu/mtop/downshelf.go`），**能否过风控只有真实账号实测能回答**。因此**不得宣称下架在生产可用**。使用者在真实账号上首次下架前应先手动下架一件无价值的测试商品确认平台接受该请求形态。`internal/xianyu/mtop/downshelf_live_probe_test.go` 是需真实凭证的探针，保持未跟踪、不提交 **（2026-12-31 校注：2026-12-27 09:58 使用者已在 Linux 实例对实物「保温杯」实测跑通发布→改价→`downshelf` 下架且无残留（使用者实测确认，原始抓包未入库），特定实物类目单次链路已获实测；风控触发边界、异常业务码与 `spm_pre`/`spm_cnt` 跨会话通用性仍未验证。）** |
 | 调研更正（2026-12-26）：在售商品编辑 / 下架端点线索 | 本地 `internal/xianyu/mtop/` 原有 `SoldOrdersAPI`（`mtop.taobao.idle.trade.merchant.sold.get/1.0/`）与待付款订单改价 `adjust_price.go`；**第六批已接入下架端点** `mtop.taobao.idle.item.downshelf/2.0/`（`downshelf.go`，**契约未经真实账号实测**）。**更正本行 2026-12-26 旧说法**：「在售商品编辑端点仍未接入」已过时——**第八批已接入** `mtop.idle.pc.idleitem.editDetail/1.0/`（读）与 `mtop.idle.pc.idleitem.edit/1.0/`（写），见 §6.10 与 §8.2.1。**更正 2026-12-24 旧说法**：此前因上游 `Christ9038/Ydisks-Xianyu-Helper` 的 `EditItemStock` 只封装库存数量编辑，误将 `mtop.idle.pc.idleitem.edit` 表述为「只是库存编辑而非改价」；2026-12-26 外部检索证实 `fancyboi999/goofish-cli`、`JaggerH/stream`、`DoLovya/xianyu-mcp-server` 三个项目均使用 `mtop.idle.pc.idleitem.edit` 修改**在售商品价格/标题/描述**（虚拟类目可能被 `FAIL_BIZ_PC_NOT_SUPPORT_PUBLISH_OR_EDIT` 拦下）。**已在本仓库小号实测通过（2026-12-26，实物类目单规格在售商品，见 §8.2.1）**；虚拟类目、多规格、写频率阈值仍未实测 |
 | 调研约束（2026-12-26）：全自动买进卖出闭环受平台风控与商业风险硬阻塞 | 跨 X/GitHub、arXiv、B 站、微信、抖音、YouTube 六渠道核查确认：当前无稳定合规的「AI 自动选品 → 自动下单付款 → 自动上架 → 自动改价卖出」闭环。闲鱼技术官方公众号已公开 Blink/Flink CEP 实时规则（`卖家发布商品，买家快速拍下商品。M小时内，同一买家超过K次。标记该买家`）；`ai-goofish-monitor` #506 拒接自动下单、#530 查 12 个商品即封控；抖音商业「秒拍」实为锁单+强聊灰产，且低价「个人闲置」高发高仿悲情人设文案、卖家广泛使用运费 999 防秒拍。详见 §8 |
-| 文档缺口（2026-12-26）：`docs/wiki/` 暂无转卖专题页 | 当前 `docs/wiki/` 下尚无转卖工作台相关页面；路线图与实现已完成 9/9 批，后续新批次立项或收口时建议同步补齐面向使用者的运维与风控说明。第八批、第九批均**未补**该缺口 |
+| 文档缺口（2026-12-26）：`docs/wiki/` 暂无转卖专题页 | 当前 `docs/wiki/` 下尚无转卖工作台相关页面；路线图与实现已完成 9/9 批，后续新批次立项或收口时建议同步补齐面向使用者的运维与风控说明。第八批、第九批均**未补**该缺口 **（2026-12-31 校注：第十五批已补齐 `转卖工作台.zh-CN.md`↔`Resale-Workbench.md` 与 `转卖运维与备份.zh-CN.md`↔`Resale-Operations.md` 两对双语专题页，并同步 `_Sidebar.md`、`Home.md`、`Home.zh-CN.md`、`manual/scripts/pages.mjs` 与 `docscheck` `pagePairs` 双语登记。）** |
 | 第八批（2026-12-26）：压货调度自动改价未做 | 本批只交付人工单件改价。压货天数 + 底价保护的**自动降价触发**留待后续批次；理由是 §8.1 永久红线第 3 条「不做高频全站爬取或批量扇出请求」。路线图其他章节**不得**把本批描述为「系统自动降价」。详见 §6.10 |
 | ~~第八批（2026-12-26）：前端无改价界面~~ | **已由第九批收口（2026-12-27）**：`ResaleDrafts.tsx` 已提供改价面板、失败分档提示、`skipped` 守卫、改价审计区块与压货跳转定位；`ResaleProfits.tsx` 已提供「去草稿页处理」跳转入口。第九批新增 18 个 Hook 用例与 1 个页面用例。详见 §6.12 |
 | 第八批（2026-12-26）：平台层载荷辅助函数覆盖率偏低 | `internal/xianyu/mtop/item_edit_payload.go`：`itemEditLikeType` 33.3%、`itemEditBoolLike` 50.0%、`itemEditCloneValue` 71.4%；`internal/xianyu/mtop/item_edit.go`：`itemEditSnapshotPriceCents` 70.0%、`itemEditInt64` 75.0%、`editItemPriceOnce` 75.0%。均为真实平台响应形态驱动的分支，本机无对应真实样本，**未补**（补齐需真实账号多种类目/多形态响应证据） |
@@ -4061,6 +4061,713 @@ go test ./... -count=1
      - **分数凯利单品资金风控**（`arXiv:1612.07194`、`arXiv:1701.02814`）：冷启动期仅用用户配置的单笔硬金额上限（`max_buy_price_cents`）；达 30 单门槛后叠加分数凯利（$\le 0.25\times$）按品类波动率压低高风险单品建议仓位。
      - **低频提醒型 BOCPD 变点观察（降级为辅助提醒，非自动开关）**（`arXiv:0710.3742`）：承认手动低频零星搜索缺乏等间隔高频序列，标准 BOCPD 易被单条异常误触发或漏报；因此仅在单关键词积累 ≥15 批去噪行情快照且叠加最低跌幅幅度门限时，作为「行情疑似跳水，请人工复核旧样本」的辅助告警，**绝不自动清空历史样本**。
 
+##### 9.3.6.1 第十五批设计定稿（2026-12-31 读代码核实后定稿，编码前不可变更的接口与护栏）
+
+**A. 现状与代码事实（已读码核实，定稿依据）**
+
+1. **既有本地表与精确列名（本批零 ALTER 既有表，只新增两张独立表）**：
+   - `resale_sales`：`id`、`user_id`、`purchase_id`、`amount_cents`、`sold_at_unix`、`returned`（整型 0/1，`s.returned=0` 为未退货、`s.returned=1` 为已退货）、`sell_shipping_cents`（为 0 时按 `CostSettings.DefaultSellShippingCents` 兜底）等。`LEFT JOIN resale_purchases p ON p.id=s.purchase_id AND p.user_id=s.user_id` 可取 `p.buy_price_cents`、`p.buy_shipping_cents`、`p.expected_price_cents`、`p.floor_price_cents`、`p.listed_at_unix`、`p.title`、`p.category`。
+   - `resale_purchases`：`status='listed'` 表示在售，`listed_at_unix` 为上架 Unix 秒；`resale_returns`：`user_id`、`occurred_at_unix`、`actual_loss_cents`；`resale_reconcile_cases`：`user_id`、`status`（`'pending'` 为待核对）、`case_type`、`order_id`、`amount_cents`、`reason`、`updated_at_unix`。
+   - `user_settings`：列为 `user_id`、`key`（SQL 保留字，必须用 `dialectQuote(dialect, "key")` 引用）、`value`；`UserSettings.GetForUser` 无行返回 `"", nil`，`SetForUser` 按 `(user_id, key)` upsert。本批用户设置键：`resale_daily_brief_enabled`（存 `"true"` 或 `"false"`，缺省/其它值视为 `false`）、`resale_daily_brief_time`（存 `"HH:MM"`，缺省 `"09:00"`）。
+   - `automation_runs ar JOIN cookies c ON c.id=ar.cookie_id LEFT JOIN automation_rules r ON r.id=ar.rule_id`：待人工处理数条件 `c.user_id=? AND ar.status='needs_review' AND r.deleted_at IS NULL`（与 `automation_recovery.go` `ListIssues` 完全一致）；死信任务数 `automation_pending_tasks apt JOIN cookies c ON c.id=apt.cookie_id` 条件 `c.user_id=? AND apt.status='dead_letter'`。
+   - AI 用量：`resale_ai_usage_records`（含 `user_id`、`status`（`'success'`/`'failed'`）、`total_tokens`、`created_at_unix`）与 `ai_usage_records u JOIN cookies c ON c.id=u.cookie_id`（`c.user_id=?`，`u.status='failed'` 为失败、`u.total_tokens`、`u.created_at_unix`）。`ResaleAIUsageTaskBrief = "resale_brief"`（11 字符 ≤ `task_type VARCHAR(16)`）作为第 8 个转卖任务类型加入 `internal/db/resale_ai_usage.go` 的常量、`isResaleAIUsageTaskType` switch 与 3 处「七种/七个」注释（同步改 `resale_ai_usage_test.go` 补白名单与入账测试）。
+   - 意向标记会话：`ai_conversations conv JOIN cookies c ON c.id=conv.cookie_id AND c.user_id=?`；**严禁用 `conv.user_id` 过滤本地用户**（它是平台买家标识）。`created_at` 为 `TIMESTAMP` 默认 `CURRENT_TIMESTAMP`，查询参数统一传 UTC 格式化字符串 `time.Unix(ts, 0).UTC().Format("2006-01-02 15:04:05")`（与 `CURRENT_TIMESTAMP` 的 UTC 存储格式逐字符可比），条件 `COALESCE(conv.intent,'')<>'' AND conv.created_at >= ? AND conv.created_at < ?`，去重会话数用子查询 `SELECT COUNT(*) FROM (SELECT 1 FROM ... GROUP BY conv.cookie_id, conv.chat_id) t`（三方言兼容，不用多列 `COUNT(DISTINCT a,b)`）。
+   - 账号启用与健康：`cookies c LEFT JOIN cookie_status cs ON cs.cookie_id=c.id`，启用判定与 `Cookies.StatusWithReason` 一致：`cs.enabled IS NULL OR cs.enabled <> 0`（无 `cookie_status` 行视为启用，`enabled` 按 `sql.NullInt64` 扫描判 `!Valid || Int64 != 0`）。只 SELECT `c.id` 与 `cs.enabled`（**严禁 SELECT `value`/Cookie/Token/密码列**）。运行时状态经 `accountapp.RuntimeService.RuntimeStatuses(ctx)` 返回的 `map[string]accountapp.RuntimeStatus` 的 `.State` 字符串读取（`online`/`auth_expired`/其它），绝不调用 `ListEnabledRuntimeCredentials`。
+2. **可复用纯函数与包内符号（已读码核实签名）**：
+   - `CalculateProfit(input ProfitInput) ProfitResult`：`ProfitInput{SaleAmountCents, BuyPriceCents, BuyShippingCents, SellShippingCents int64, PlatformFeeBps, ReturnLossBps int, ActualLossCents int64}`；`ProfitResult` 含 `GrossCents`、`PlatformFeeCents`、`ReturnLossCents`、`EstimatedNetCents`（扣平台费与预期退货损耗）、`ActualNetCents`（扣平台费与实际损失，不含 `ReturnLossCents`）。预估与实际口径**绝不叠加**。
+   - `BuildPressureAdvice(nowUnix, listedAtUnix, expectedPriceCents, floorPriceCents int64, thresholdDays int) (PressureAdvice, bool)`：触发条件为 `thresholdDays > 0 && listedAtUnix > 0 && floorDivide(nowUnix-listedAtUnix, 86400) - thresholdDays > 0`（**严格大于**）；`PressureAdvice` 含 `PressureDays, ThresholdDays, OverDays int`、`ExpectedPriceCents, FloorPriceCents, SuggestedPriceCents, ActualDropCents int64`、`Reason string`。
+   - `liquiditySurvivalByCategory(rows []LiquidityRow, category string) LiquiditySurvivalStats`（`liquidity_km.go`）：返回 `MedianDaysToSell int`、`MedianReached bool`、`SellProb7DaysBps int`、`SellProb30DaysBps int` 等；`LiquidityRow{Category string; ElapsedSeconds int64; Censored bool}`。DB 既有 `ListLiquidityObservations` 已售分支与右删失分支**各 LIMIT `resaleSaleMaxLimit=500`**，本批沿用该既有上限并在 `warnings` 与文档如实声明。
+   - `normalizeMarketKeyword(keyword)`：TrimSpace 后非空且 rune 数 `<= maxMarketKeywordRunes(60)`，否则返回 `*ValidationError`（`invalid(msg)`）；`FormatCents(cents int64) string` 输出元两位小数字符串（负数带 `-`）；`maxScreeningAmountCents = math.MaxInt64 / 10000`（约 9.22e14 分）；`clipVisionRunes(s, limit)` rune 截断（`limit<=0` 原样返回）。
+   - 错误与成本参数：`ErrCostSettingsNotFound` 定义在应用层 `purchases.go`；`CostSettings` 含 `PlatformFeeBps`、`ReturnLossBps`、`DefaultSellShippingCents`、`PressureDays`、`MaxBuyPriceCents`。
+3. **AI 文本适配器与通知机制（已读码核实）**：
+   - 同包 `ResaleStaleTextAI` 提供未导出 `a.call(ctx, userID, userPrompt, systemPrompt, maxTokens) resaleStaleTextCall`（内部 30s `ResaleTextCompletionTimeout`、单次 HTTP、0 重试；`call.err/content/model/baseURL/elapsed/usage`）与 `a.record(ctx, userID, call, taskType, errorKind)`；包内 helper `decodeResaleTextJSONObject`、`resaleAIFailureKind(ctx, err, "")`、`resaleAIErrorKindDecode`、`resaleAIErrorKindEmptyContent`、`newResaleAIStageError`。`NewResaleStaleTextAI(config, recorder)` 与 `NewResaleStaleTextAIWithClientFactory(config, recorder, factory)` 均返回 `*ResaleStaleTextAI`。
+   - 配置读取照 `ResaleStaleAIConfigReader`：键 `ai_api_url`、`ai_model`、`ai_light_model`（TrimSpace 非空优先，读取错误不静默回退，两模型皆空返回空模型名交请求前 config 校验）、密钥 `ai_api_key` 经 `ReadSensitiveSystem(ctx, userID, "ai_api_key", resaleAIAuditAction, "resale_daily_brief")` 带审计读取；`userID<=0` 拒绝。
+   - 通知：`formatEvent(ev)` 输出首行 `【<label>】<Outcome>[ <Title>]`（`ev.Title` TrimSpace 后等于 label 时不重复追加）+ `\n\n级别: <level>` +（`AccountID` 非空时）`\n账号: ...` + `\n时间: YYYY-MM-DD HH:MM:SS` +（`Fields` 非空时按键排序的键值行）+（`Body` TrimSpace 非空时）`\n\n<body>`。`buildOutboxMessages(eligible []db.NotificationChannel, ev, idempotencyKey)` 为每个入选渠道生成一条 `ChannelID: ch.ID` 的 `NotificationOutboxInput`；`EnqueueOutbox` 依赖 `(channel_id, idempotency_key)` 唯一约束忽略重复。`Notifier.repository` 静态类型为 8 方法接口 `Repository`（含 `GetSetting`），本批**不修改该接口**，改用未导出窄接口类型断言；`storeRepository` 添加委托方法。
+   - `NotificationChannel` 查询 SQL 照 `AccountChannels`：`SELECT nc.id, nc.name, nc.type, nc.config, COALESCE(nc.user_id,1), COALESCE(NULLIF(mn.event_types,''), nc.event_types, '') FROM message_notifications mn JOIN cookies c ON c.id=mn.cookie_id JOIN notification_channels nc ON mn.channel_id=nc.id AND nc.user_id=c.user_id WHERE c.user_id=? AND mn.enabled=1 AND nc.enabled=1 ORDER BY nc.id, mn.id`，解密 `n.codec.decrypt("notification-config", strconv.FormatInt(userID, 10), c.Config)`，`c.UserID = userID`，同一渠道多绑定返回多行由调用方按 `ID` 去重判定。
+
+**B. 每日经营简报：窗口、六类指标口径、正文结构与错误分类**
+
+1. **时间窗口纯函数 `DailyBriefWindows(nowUnix int64) (startYesterday, endYesterday, start7d, end7d int64, runDate string)`**：
+   - 固定时区 `time.FixedZone("Asia/Shanghai", 8*3600)`（UTC+8，不受服务器 `TZ` 影响）。`todayStart` 为 `now` 在东八区的当日 `00:00:00`。
+   - 昨日窗口：`[startYesterday, endYesterday)` = `[todayStart.AddDate(0,0,-1), todayStart)`（Unix 秒，SQL 半开区间 `>= start AND < end`）。
+   - 近 7 日窗口：`[start7d, end7d)` = `[todayStart.AddDate(0,0,-7), todayStart)`（最近 7 个**完整**自然日，不含今天未完结时段）。
+   - `runDate = todayStart.Format("2006-01-02")`（东八区触发日，用于定时 `run_key = "daily:" + runDate`）；`metrics.RunDate = runDate`；`metrics.StatDate`（统计日/昨日日期）= `time.Unix(startYesterday, 0).In(loc).Format("2006-01-02")`。
+2. **用户简报设置 `DailyBriefSettings{Enabled bool, Time string}`**：默认 `{Enabled: false, Time: "09:00"}`（存库键缺省即此默认）。`UpdateDailyBriefSettings` 要求 `userID > 0`，`strings.TrimSpace(input.Time)` 必须匹配正则 `^([01][0-9]|2[0-3]):[0-5][0-9]$`（严格两位小时，`"9:00"` 拒绝），不合法返回 `invalid("简报时间须为 HH:MM 格式（00:00-23:59）")`（HTTP 400），不静默改写；合法则 TrimSpace 后保存并返回。读取时若库中时间串不匹配该正则（历史脏数据）回退 `"09:00"` 不报错。目标时间分钟数 = `HH*60 + MM`，东八区当前分钟数 `>=` 目标分钟数即视为「已到点」（配合 `succeeded` 防重与 `run_key` 实现过点补跑）。
+3. **昨日与近 7 日经营窗口指标 `BriefWindowMetrics`**（窗口 `[start, end)`；金额内部一律 `int64` 分，HTTP DTO 转元字符串）：
+   - DB `GetWindowSalesAggregate(ctx, userID, startUnix, endUnix, defaultSellShippingCents int64, platformFeeBps, returnLossBps int)` 返回 `BriefSalesAggregate{SaleCount, GrossCents, PlatformFeeCents, ExpectedReturnLossCents, UnknownCostSales int64}`：
+     - 从 `resale_sales s LEFT JOIN resale_purchases p ON p.id=s.purchase_id AND p.user_id=s.user_id WHERE s.user_id=? AND s.returned=0 AND s.sold_at_unix>=? AND s.sold_at_unix<?` 聚合（不含今天、不含已退货标记单）：
+       - `SaleCount = COUNT(*)`；
+       - `saleSum = COALESCE(SUM(s.amount_cents),0)`；
+       - `buySum = COALESCE(SUM(COALESCE(p.buy_price_cents,0)),0)`、`buyShipSum = COALESCE(SUM(COALESCE(p.buy_shipping_cents,0)),0)`；
+       - `sellShipSum = COALESCE(SUM(CASE WHEN COALESCE(p.sell_shipping_cents,0)<>0 THEN p.sell_shipping_cents ELSE ? END),0)`（`sell_shipping_cents` 列在 `resale_purchases` 表上，已与 `00065`/`00069` 迁移核实；`?` 传 `max(0, defaultSellShippingCents)`）；
+       - `GrossCents = saleSum - buySum - buyShipSum - sellShipSum`（**在 Go 计算，不在 SQL 做跨列算术**，允许为负）；
+       - `PlatformFeeCents` 与 `ExpectedReturnLossCents`：Go 先把 `platformFeeBps`/`returnLossBps` 钳到 `[0, 10000]`，SQL 分别 `COALESCE(SUM(CASE WHEN s.amount_cents > 0 AND s.amount_cents <= ? THEN (s.amount_cents * ?) / 10000 WHEN s.amount_cents > ? THEN ( ? * ? ) / 10000 ELSE 0 END), 0)` 其中金额上限参数传 `maxScreeningAmountCents`（即对每单金额先按 `clampAmountCents` 等价规则夹到 `[0, maxScreeningAmountCents]` 再乘 `safeBps/10000` 向下取整求和，与逐单 `scaleByBps` 数学等价，避免 SQL 乘法溢出与费率口径分叉）；
+       - `UnknownCostSales = COUNT(*) - COUNT(p.id)`（缺失采购台账关联的成交数；这些行的买入价按 0 计入毛利，单独用该计数提示「成本未知单数」）。
+   - `GetWindowReturnAggregate(ctx, userID, startUnix, endUnix) (lossCents, lossRows, returnedSaleCount int64, err error)`：
+     - `lossCents, lossRows`：`SELECT COALESCE(SUM(actual_loss_cents),0), COUNT(*) FROM resale_returns WHERE user_id=? AND occurred_at_unix>=? AND occurred_at_unix<?`；
+     - `returnedSaleCount`：`SELECT COUNT(*) FROM resale_sales WHERE user_id=? AND returned=1 AND sold_at_unix>=? AND sold_at_unix<?`（窗口内成交且当前已标记退货的单数，用于解释为何 `sale_count` 不含它们）。
+   - 应用层组装 `BriefWindowMetrics` 字段：`SaleCount`、`GrossCents`、`PlatformFeeCents`、`ExpectedReturnLossCents`、`EstimatedNetCents = GrossCents - PlatformFeeCents - ExpectedReturnLossCents`、`WindowReturnCount = lossRows`、`WindowReturnLossCents = lossCents`、`ActualNetCents = GrossCents - PlatformFeeCents - WindowReturnLossCents`（注意：`ActualNetCents` 只扣**窗口内实际发生**的退货损失，绝不叠加 `ExpectedReturnLossCents`）、`ReturnedSaleCount = returnedSaleCount`、`UnknownCostSales`、`ResaleCalls`、`ResaleFailedCalls`、`ResaleTotalTokens`、`AccountCalls`、`AccountFailedCalls`、`AccountTotalTokens`。
+   - AI 用量与去噪降级聚合方法 `GetAIUsageSummary(ctx context.Context, userID, windowStartUnix, windowEndUnix, sevenDayStartUnix int64) (BriefAIUsageAggregate, error)` 返回 `BriefAIUsageAggregate{ResaleCalls, ResaleFailedCalls, ResaleTotalTokens, AccountCalls, AccountFailedCalls, AccountTotalTokens, DenoiseDegradedBatches int64}`（7 个 `int64` 字段）：前 6 个 AI 字段按半开窗口 `[windowStartUnix, windowEndUnix)` 统计：转卖 AI 查 `resale_ai_usage_records`（`WHERE user_id=? AND created_at_unix>=? AND created_at_unix<?`，`ResaleCalls=COUNT(*)`、`ResaleFailedCalls=COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),0)`、`ResaleTotalTokens=COALESCE(SUM(total_tokens),0)`）；账号 AI 查 `ai_usage_records ar JOIN cookies c ON c.id=ar.cookie_id`（`WHERE c.user_id=? AND ar.created_at_unix>=? AND ar.created_at_unix<?`，同理算 `AccountCalls/AccountFailedCalls/AccountTotalTokens`；两张表均有 `created_at_unix BIGINT`、`status` 与 `total_tokens` 列，已核实迁移 `00062`/`00076`），`DenoiseDegradedBatches` 按 `[sevenDayStartUnix, windowEndUnix)` 统计 `resale_market_denoise_batches` 中 `user_id=? AND created_at_unix>=? AND created_at_unix<? AND degraded=?`（`degraded` 绑 Go `true`）的批次数。`DailyBriefService` 对昨日窗口调用一次 `GetAIUsageSummary(ctx, userID, startYesterday, endYesterday, start7d)`、对近 7 日窗口调用一次 `GetAIUsageSummary(ctx, userID, start7d, end7d, start7d)`：两次返回的 `DenoiseDegradedBatches` 完全相等，统一取昨日那次写入顶层 `metrics.DenoiseDegradedBatches7d`；两次各自的 6 个 AI 字段分别填入 `Yesterday` 与 `Last7Days` 对应字段。
+   - **`BriefWindowMetrics` 精确字段冻结（共 16 个 `int64` 字段）**：6 个金额字段 `GrossCents`、`PlatformFeeCents`、`ExpectedReturnLossCents`、`EstimatedNetCents`、`WindowReturnLossCents`、`ActualNetCents`；4 个销售计数 `SaleCount`、`WindowReturnCount`、`ReturnedSaleCount`、`UnknownCostSales`；6 个 AI 用量字段 `ResaleCalls`、`ResaleFailedCalls`、`ResaleTotalTokens`、`AccountCalls`、`AccountFailedCalls`、`AccountTotalTokens`。`DenoiseDegradedBatches7d` 只放 `DailyBriefMetrics` 顶层，不在 `BriefWindowMetrics` 内。
+4. **意向参考、压货、对账与自动化待办、账号健康（均为当前时点快照，除意向计数外不按窗口过滤）**：
+   - `FloorIntentAvailable` 恒 `false`；`FloorIntentNote` 固定文案 `"系统未持久化触底价与高意向评分，不输出买家清单；下方计数仅为窗口内有非空意向标记的去重会话数，供参考"`；`TaggedConversationCount` 为**昨日窗口**（`[startYesterday, endYesterday)`）内 `COALESCE(intent,'')<>''` 的去重 `(cookie_id, chat_id)` 会话数。
+   - 压货：`CostSettings.PressureDays`（缺失成本设置按 0）`<=0` 时 `PressureEnabled=false`、`PressureThresholdDays=0`、`PressureCount=0`、`PressureItems=[]`；`>0` 时 `PressureEnabled=true`、`PressureThresholdDays=thresholdDays`（若 `>100000` 截为 `100000` 防乘法溢出）。应用层 `ListPressurePurchaseCandidates(ctx, userID, nowUnix int64, thresholdDays, limit int)`（本处传 `limit=10`；adapter 委托 DB 同名方法返回 `(totalCount int64, rows []PressureCandidateRow, err error)`）DB：`WHERE user_id=? AND status='listed' AND listed_at_unix>0 AND (? - listed_at_unix) >= ?`（参数 `nowUnix, int64(thresholdDays+1)*86400`，与 `floorDivide(now-listed,86400) > threshold` 在整数秒下严格等价），`totalCount` 为同 WHERE 的 `SELECT COUNT(*)`，明细 `ORDER BY listed_at_unix ASC, id ASC LIMIT ?` 取 DB 行，由 adapter 转为应用层 `PressureCandidateRow{PurchaseID int64; Title string; ListedAtUnix, ExpectedPriceCents, FloorPriceCents int64}`（非 nil 切片）；**应用层**对每条调 `BuildPressureAdvice(nowUnix, row.ListedAtUnix, row.ExpectedPriceCents, row.FloorPriceCents, thresholdDays)`（已核实签名在 `profit.go:107`，返回 `(PressureAdvice, bool)`，`ok==false` 的行跳过）组装 `BriefPressureItem{PurchaseID int64; Title string; PressureDays, ThresholdDays, OverDays int; ExpectedPriceCents, FloorPriceCents, SuggestedPriceCents, ActualDropCents int64; Reason string}`（`Title` TrimSpace 后用 `clipVisionRunes(title, 80)` 截断，金额字段单位分，`PressureDays/ThresholdDays/OverDays` 取 `PressureAdvice` 同名字段）。
+   - 待核对与自动化问题：`GetReconcileSummary(ctx, userID int64, limit int) (int64, []BriefReconcileItem, error)`（adapter 委托 DB 查询 `status='pending'` 精确 `COUNT(*)` 与 `ORDER BY updated_at_unix DESC, id DESC LIMIT ?` 明细并转为应用层 `BriefReconcileItem{ID int64; CaseType, OrderID string; AmountCents int64; Reason string; UpdatedAtUnix int64}`，返回 `pendingCount` 与非 nil `rows`）返回 `pendingCount` 与最多 10 条 `BriefReconcileItem`，应用层把每条 `Reason` 截 ≤120 rune（`OrderID` 原样保留供核对但**不进 AI 提示词**）；`CountAutomationIssues(ctx, userID)` 按 A.1 两条 `COUNT(*)` 返回 `AutomationNeedsReviewCount` 与 `AutomationDeadLetterCount`。
+   - 账号健康：`GetAccountHealthBase(ctx context.Context, userID int64) (total, enabled, disabled int64, enabledCookieIDs []string, err error)`（adapter 内直接以只读 SQL 查 `cookies c LEFT JOIN cookie_status cs ON cs.cookie_id=c.id WHERE c.user_id=?`，只 SELECT `c.id` 不读 Cookie 值、不扫描 `cs.enabled` 列）返回 `total, enabled, disabled int64` 与启用账号的 `enabledCookieIDs []string`（非 nil，排序 `ORDER BY c.id ASC` 保证确定性）。`DailyBriefService` 装配可选 `RuntimeStatesFunc func(ctx context.Context) (map[string]string, error)`：非 nil 时调它得 `cookieID -> state`，置 `Accounts.RuntimeAvailable=true`；遍历该用户**启用**的 `cookieID`（`AccountEnabled` 个）：`state=="online"` 计 `AccountOnline++`，`state=="auth_expired"` 计 `AccountAuthExpired++`，其余（含 map 缺该 key、starting/connecting/reconnecting/error 等）计 `AccountRuntimeOther++`；若读取运行时返回 error，仍置 `RuntimeAvailable=false`、三项运行计数全 0 并写 `RuntimeNote="账号运行时状态读取失败，未计入在线与失效统计"`（不让运行时端口故障拖垮整份本地简报）。`RuntimeStatesFunc==nil` 时 `RuntimeAvailable=false`、三项运行计数为 0、`RuntimeNote="账号运行时端口未装配，未读取实时在线状态"`。恒等关系：所有状态下 `AccountTotal = AccountEnabled + AccountDisabled`（DB 按上述 enabled 表达式分类计数保证）；`RuntimeAvailable=true` 且无读取错误时 `AccountEnabled = AccountOnline + AccountAuthExpired + AccountRuntimeOther`。掉线/Cookie 失效实时告警仍走原 `account_offline` 链路，本简报不替代实时告警。
+5. **正文模板、AI 点评与规则回退**：
+   - `Run.Title = "统计日 " + metrics.StatDate`（对应 `notify.EventResaleDailyBrief` 首行输出 `【转卖每日简报】 统计日 YYYY-MM-DD`）。
+   - `Run.Body` 结构（纯文本，全部数字来自 `metrics` 与 Go 格式化，模型永不改写指标数字）：
+     1. 标题行 `转卖每日经营与待办简报（统计日 <StatDate>）`；
+     2. `【昨日经营】` 段：成交单数、毛利（元）、平台服务费（元）、预估净利（元）、窗口实际退货损失（元）与实际净利（元）、已退货标记成交单数、成本未知单数；
+     3. `【近7日经营】` 段：同上核心口径（成交、毛利、预估净利、实际退货损失、实际净利）；
+     4. `【待办与风险】` 段：压货开关状态与超阈值件数（附前至多 3 条压货提示摘要：采购单号、压货天数、建议下探后价格元）、待核对成交/退货件数（附前至多 3 条 `case_type` 与金额）、自动化待人工运行数与死信任务数；
+     5. `【账号与AI用量】` 段：账号总数/启用/禁用、运行时可用时的在线/凭证失效/其它状态计数、昨日与近 7 日转卖 AI 与账号 AI 调用/失败/token、近 7 日去噪降级批次数；
+     6. `【经营点评与关注建议】` 段：AI 点评文本（`TextSource="ai"`）或规则建议文本（`TextSource="rule"`）；
+     7. 尾注：`FloorIntentNote` 与 `AIBudgetNote`（固定 `"AI 预算请求前拒绝与软拦截未单独落库，上述失败数为模型调用失败而非预算拦截；转卖预算账本当前只记账不熔断"`）以及窗口区间说明。
+   - `BriefCommentaryPrompt{StatDate string, SummaryLines []string}`：`SummaryLines` 只包含上述第 2–5 段的**聚合数值摘要行**（计数与汇总元金额），**严禁放入商品标题、采购单 ID、订单号、case reason、买家 ID/chat_id、聊天原文、Cookie 或密钥**。
+   - `generateCommentary(ctx, userID, metrics, allowAI)` 决策树（纯逻辑可测）：
+     - `!allowAI`（预览 `use_ai=false`）：`text = buildRuleCommentary(metrics)`、`source="rule"`、`aiNote="预览未启用 AI 点评，使用规则说明"`，**0 次 AI 端口调用**。
+     - `allowAI` 但 `s.textAI == nil`：`buildRuleCommentary`、`source="rule"`、`aiNote="AI 点评端口未装配，已使用规则说明"`，0 次调用。
+     - `allowAI` 且 `s.textAI != nil`：调 `s.textAI.GenerateBriefCommentary(ctx, userID, prompt)`（单次调用，超时由外层 45s 与适配器 30s 双重约束）。返回 error 时回退规则文案，`source="rule"`，`aiNote="模型调用失败，已使用规则说明"`（**绝不拼 `err.Error()`**）；返回文本 TrimSpace 后若 `==""` 或 `utf8.RuneCountInString > DailyBriefCommentaryMaxRunes(400)` 或小写后含 `http://`、`https://`、`www.`、`微信`、`vx`、`qq` 任一子串，判合规校验失败，回退规则文案、`source="rule"`、`aiNote="AI 点评未通过合规校验，已改用规则说明"`；通过则 `source="ai"`、`aiNote=""`。
+   - `buildRuleCommentary(metrics)` 输出确定性 2–3 句中文建议（无外部输入）：依次根据「是否存在压货（`PressureEnabled && PressureCount>0` → 提示优先处理超阈值压货件数）」「是否存在待核对或自动化待人工/死信（`ReconcilePendingCount + AutomationNeedsReviewCount + AutomationDeadLetterCount > 0` → 提示先核对账务与人工任务）」「近 7 日 `ActualNetCents` 正负与昨日 `SaleCount`」拼出固定模板建议句，永不触发外链/引流词。
+   - 失败分类 `error_kind` 闭集（落库 `resale_daily_brief_runs.error_kind`）：`store_error`（指标读取、认领后落库失败）、`ai_timeout`（保留给适配器超时审计分类；应用层 AI 失败已回退规则故**不会导致整份简报 failed**，此处仅为闭集完整性登记）、`timeout`（单用户生成上下文 `DeadlineExceeded` 导致落库/读取中断）、`canceled`（`context.Canceled`）、`render_error`（指标 JSON 序列化失败、随机源失败或未知内部错误）。AI 点评失败本身**不是**简报失败（回退 `rule` 后简报照常 `succeeded`）。
+
+**C. 配置、生命周期调度、原子认领、持久化顺序与通知幂等**
+
+1. **生命周期与 goroutine 所有权契约**（`DailyBriefService` 实现 `lifecycleapp.Component`，编译期断言 `var _ lifecycleapp.Component = (*DailyBriefService)(nil)`）：
+   - 字段并发保护：`startMu sync.Mutex` 仅保护 `started bool`、`runCancel context.CancelFunc`、`doneCh chan struct{}` 的读写，**持 `startMu` 期间绝不做网络/DB/等待 I/O**；`closeOnce sync.Once` 保证 `Close` 取消动作只执行一次；`running atomic.Int32` 做单实例非阻塞执行互斥（CAS `0->1` 失败即返回 `ErrDailyBriefRunInProgress`，`defer running.Store(0)` 释放）。
+   - `Start(ctx context.Context) error`：`s==nil || s.store==nil` 返回错误；`ctx==nil` 返回错误；`startMu` 内若 `started` 已为 true 直接返回 `nil`（**重复 Start 幂等，不启动第二个 goroutine**）；否则置 `started=true`，`runCtx, cancel := context.WithCancel(ctx)` 保存 `runCancel` 与新建 `doneCh`，`wg.Add(1)` 启动唯一后台 goroutine（owner 为该 `DailyBriefService`，父 ctx 来自生命周期协调器，`cancel` 由 `Close` 或 `runCtx.Done()` 触发，`wg` 由 goroutine 退出时 `Done` 并关闭 `doneCh`）。goroutine 循环：先执行一次 `runScanSafely(runCtx)`（启动即扫描实现过点补跑），再 `ticker := time.NewTicker(time.Minute)`，`defer ticker.Stop()`，每 tick 调 `runScanSafely(runCtx)`，`runCtx.Done()` 时返回。
+   - `Close(ctx context.Context) error`：`s==nil` 返回 `nil`；`closeOnce.Do` 内在 `startMu` 锁内取出 `runCancel` 与 `doneCh` 后释放锁再调用 `cancel()`（未 `Start` 时 `cancel` 为 nil，直接返回 `nil`）；已启动时 `select { case <-doneCh: return nil; case <-ctx.Done(): return ctx.Err() }`（`ctx==nil` 视为 `context.Background()` 防 panic）。`Close` 幂等、可重复调用，不泄漏 goroutine。
+   - 调度与 HTTP 手动/预览互斥：`PreviewDailyBrief`（不写库、不发通知）、`SendDailyBrief`（写库并发通知）与定时循环内单用户执行**必须先做 `running` CAS**，成功后再在 `context.WithTimeout(ctx, 45*time.Second)` 内执行（preview 直接生成并释放 CAS；send 在锁内 `CreateManualBriefRun` 后调 `executeClaimedRun` 并释放 CAS），CAS 失败立即返回/跳过：手动与预览返回 `ErrDailyBriefRunInProgress`（HTTP 409）；定时扫描在 CAS 失败时对该用户 `SkippedRuns++` 并继续下一用户（**不发生认领、不占租约**）。
+   - `RunScheduledScan(ctx context.Context) (DailyBriefScanSummary, error)`（导出供测试与 worker 调用）：调 `store.ListDailyBriefEnabledUserIDs(ctx, DailyBriefScheduledScanUserLimit(50))`（DB 同样 `LIMIT 50`），逐个用户：若 `ctx.Err()!=nil` 返回当前已累计 `summary` 与 `ctx.Err()`；读取该用户设置（读取失败仅 Warn 并 `SkippedRuns++` 继续，不写敏感信息），未启用跳过（不增任何计数，因列表已按启用过滤）；计算东八区当前 `HH:MM` 分钟数 `<` 目标分钟数则跳过（**未到点不计入 `SkippedRuns`**，仅累加 `ScannedUsers`）；到点则调内部 `executeScheduledUser(ctx, userID, nowUnix)`：内部入口先做 `running` CAS（失败 `SkippedRuns++` 返回）→ `ClaimScheduledBriefRun(ctx, userID, "daily:"+runDate, runDate, nowUnix)` → `!claimed` 则 `SkippedRuns++` 返回 → `claimed` 则 `userCtx, cancel := context.WithTimeout(ctx, DailyBriefSingleRunTimeout(45s))` 执行「生成→落库→通知→回写」，`cancel()` 后按结果 `SucceededRuns++` 或 `FailedRuns++`（失败只 `slog.Warn` 记录 `user_id` 与 `run_id` 和 `error_kind`，**不打印 `err.Error()` 与正文**），单用户失败不影响后续用户。`runScanSafely` 捕获并只记日志 `RunScheduledScan` 的非 context 取消错误，保证 worker goroutine 永不 panic 退出。`ScannedUsers` 为 `ListDailyBriefEnabledUserIDs` 返回的本轮遍历用户数（ctx 中途取消提前退出时为已处理数）；`ClaimedRuns` 统计本轮实际 `claimed=true` 的行数且恒有 `SucceededRuns + FailedRuns == ClaimedRuns`；`SkippedRuns` 只累计「已到点但因 running CAS 冲突、设置读取失败或 `claimed=false` 而未执行」的用户数。
+2. **原子认领状态机 `ClaimScheduledBriefRun(ctx, userID, runKey, runDate string, nowUnix int64) (run DailyBriefRun, claimed bool, err error)`**（DB 层在事务 `tx` 内执行，`defer tx.Rollback()`，所有分支显式 `tx.Commit()`）：
+   - 先 `SELECT id, user_id, run_key, run_date, trigger_source, status, window_start_unix, window_end_unix, seven_day_start_unix, seven_day_end_unix, text_source, title, body, metrics_json, ai_note, channel_count, notified, error_kind, attempt_count, started_at_unix, finished_at_unix, created_at_unix, updated_at_unix FROM resale_daily_brief_runs WHERE user_id=? AND run_key=?（23 列固定顺序，所有 `DailyBriefRun` 查询共用同一常量列清单）`（无 `FOR UPDATE`，靠下方条件 UPDATE 的 CAS 兜底三方言并发）：
+     - 无行（`errors.Is(err, sql.ErrNoRows)`）：用 `insertReturningID` 插入新行：`trigger_source='scheduled'`、`status='running'`、`attempt_count=1`、`started_at_unix=nowUnix`、`created_at_unix=nowUnix`、`updated_at_unix=nowUnix`、`finished_at_unix=0`、`body=''`、`metrics_json='{}'`、`text_source='rule'`、`title=''`、`ai_note=''`、`error_kind=''`、`channel_count=0`、`notified` 绑 `false`（PG BOOLEAN）→ 若插入因并发唯一冲突失败，回滚并改用普通非事务重读一次（若读到了返回 `claimed=false, nil`，仍读不到才返回错误）；成功 `tx.Commit()` 返回构造的完整 `DailyBriefRun` 与 `claimed=true`。
+     - 已有行：
+       - `status == 'succeeded'` → `Commit` 返回 `claimed=false`（**已成功当日永不重跑**）；
+       - `attempt_count >= DailyBriefMaxAttemptsPerDay(3)` → `Commit` 返回 `claimed=false`（含首次在内当日自动尝试总数达 3 次即停，stale running 也受此上限约束）；
+       - `nowUnix - started_at_unix < DailyBriefRetryIntervalSeconds(600)` → `Commit` 返回 `claimed=false`（租约或重试间隔未过 10 分钟；`nowUnix < started_at_unix` 时钟回拨时同样视为未过期）；
+       - 其余（`status='failed'` 且已过 600s，或 `status='running'` 且租约过期且 `attempt_count<3`）→ 执行条件 UPDATE：`UPDATE resale_daily_brief_runs SET status='running', started_at_unix=?, finished_at_unix=0, updated_at_unix=?, attempt_count=attempt_count+1, error_kind='' WHERE id=? AND status<>'succeeded' AND attempt_count<? AND started_at_unix<=?`（参数 `nowUnix, nowUnix, rowID, 3, nowUnix-600`）；`RowsAffected()==1` → `Commit` 后返回更新后字段的 `DailyBriefRun`（`AttemptCount` 为旧值+1）与 `claimed=true`；`RowsAffected()==0` → `Commit` 返回 `claimed=false`。
+   - 手动发送 `CreateManualBriefRun`：直接插入新行（`run_key` 由 service 生成 `"manual:" + hex(16字节crypto/rand)`，`trigger_source='manual'`、`status='running'`、`attempt_count=1`），不查旧行、不受每日 3 次限制；`insertReturningID` 失败返回 error。手动发送若 DB 插入 `running` 行本身失败则直接返回错误（HTTP 500），不落孤儿状态。
+3. **生成、落库与通知严格顺序**（`executeClaimedRun` 供定时与手动共用，入参 `run`、`useAI=true`、`markRunningFailedOnError bool`）：
+   1. `buildMetrics(ctx, userID, nowUnix)` 读取成本设置（`errors.Is(err, ErrCostSettingsNotFound)` 时回落 `CostSettings{UserID: userID}`）、两个窗口销售与退货/AI 聚合、意向计数、压货候选、对账摘要、自动化计数、账号健康与运行时状态，组装 `DailyBriefMetrics`（所有切片字段初始化为非 nil `[]T{}`）。
+   2. `json.Marshal(metrics)` 得 `metricsJSON`（失败属 `render_error`）。
+   3. `generateCommentary` 得点评、`textSource`、`aiNote`；`renderBriefBody` 拼 `title` 与 `body`。
+   4. 调 `CompleteBriefRun(ctx, run.ID, title, body, textSource, aiNote, metricsJSON, metrics.WindowStartUnix, metrics.WindowEndUnix, metrics.SevenDayStartUnix, metrics.SevenDayEndUnix, finishedAtUnix)`：`UPDATE resale_daily_brief_runs SET status='succeeded', title=?, body=?, text_source=?, ai_note=?, metrics_json=?, window_start_unix=?, window_end_unix=?, seven_day_start_unix=?, seven_day_end_unix=?, finished_at_unix=?, updated_at_unix=?, error_kind='' WHERE id=? AND status='running'`（参数顺序与 SET 中 `?` 顺序严格一致：`title, body, textSource, aiNote, metricsJSON, windowStartUnix, windowEndUnix, sevenDayStartUnix, sevenDayEndUnix, finishedAtUnix, finishedAtUnix, runID`）；检查 `RowsAffected()==1`（为 0 返回错误防覆盖非 running 行）。
+   5. **步骤 4 成功后才调通知**：`s.notifier != nil` 时调 `s.notifier.NotifyDailyBrief(ctx, userID, title, body, run.RunKey)` 得 `channelCount`；`notified = (notifyErr == nil && channelCount > 0)`。`notifyErr != nil` 时不把简报改成 failed（正文已生成且落库 `succeeded`），只记 Warn 并保持 `notified=false`、`channelCount=0`；随后调 `UpdateBriefRunNotification(ctx, run.ID, int64(channelCount), notified, nowUnix2)` 回写（回写失败仅 Warn 日志，不改 `succeeded`、**绝不重跑生成**，返回内存中的 run 视图带已知的 `ChannelCount`/`Notified`）。`s.notifier == nil` 时 `channelCount=0, notified=false` 仍调一次回写（或跳过回写直接保持 DB 默认 0/false，统一调回写保证行为单一路径）。
+   6. 步骤 1–4 任一步失败：调 `FailBriefRun` 把该行置 `status='failed'`、`error_kind=<分类标签>`、`finished_at_unix`、`updated_at_unix`（用 `context.WithoutCancel(ctx)` 派生最多 5s 超时上下文写失败状态，避免原 ctx 已超时时连 failed 都写不进去！`FailBriefRun` 的 SQL `WHERE id=? AND status='running'` 防覆盖已成功行），随后返回错误。
+   - 返回给 HTTP 的 `DailyBriefResult{Run: updatedRun, Metrics: metrics}`（`Run` 含最新 `Status/ChannelCount/Notified/...` 与 `Body/Title`；历史 `ListDailyBriefRuns` 只返回 `[]DailyBriefRun` 不解析 `metrics_json`）。
+    - 通知端口实现（adapter）：(ctx context.Context, userID int64, title, body, runKey string) (int, error)` 调用 `notifier.NotifyUserEventToOutbox(ctx, userID, notify.NotificationEvent{Type: notify.EventResaleDailyBrief, Level: "info", Outcome: "", Title: title, Body: body, Time: time.Now()}, "daily_brief:"+runKey)`；`notifier == nil` 返回 `(0, nil)`。outbox 幂等键前缀固定为 `"daily_brief:"`（12 字符），完整键为 `"daily_brief:" + runKey`：`runKey` 为 `"daily:YYYY-MM-DD"`（15 字符）或 `"manual:"+32 hex`（39 字符），完整幂等键最长 51 字符；已核实 `notification_outbox.idempotency_key` 在 SQLite/PG 为 `TEXT`、MySQL 为 `VARCHAR(255)`，列宽余量充足。
+
+**D. 四个进阶统计模型：硬门槛、精确公式、超参与状态闭集**
+
+文件落点：`internal/application/resale/advanced_models_types.go`（类型、常量、端口、哨兵错误与纯 DTO 结构）、`advanced_models.go`（`AdvancedModelsService`、JS/MVT/凯利纯函数与 snapshot 组装）、`advanced_models_bocpd.go`（BOCPD 纯函数与查询方法）。全部只读本地数据，0 MTOP、0 模型请求、0 写入业务表。
+
+1. **统一 30 单硬门槛与样本窗口**：
+   - `AdvancedModelMinUnreturnedSales = 30`；`AdvancedModelService.GetAdvancedModelsSnapshot(ctx, userID)` 先校验 `userID > 0`（否则 `invalid("用户身份无效")`），读 `store.CountUnreturnedSales(ctx, userID)`（`SELECT COUNT(*) FROM resale_sales WHERE user_id=? AND returned=0`）。
+   - `unreturnedSales < 30` → `GateReached=false`，`JamesStein.Status="locked"`、`MVT.Status="locked"`、`Kelly.Status="locked"`，三者 `Reason` 均为 `"未退货成交仅 X 笔，满 30 笔后解锁进阶模型观察"` 格式，`Items` 全为非 nil 空切片 `[]`，所有 bps/分/计数派生字段为 0（`MVT.SwitchCostCents` 也置 0 表示未生效）；`snapshot.UnreturnedSales=unreturnedSales`、`RequiredSales=30`。
+   - 达门槛后 `GateReached=true`，`RequiredSales=30`，并行（串行调用即可，SQL 全是本地索引读）读取：`CostSettings`（not found 回落零值）、`ListLiquidityObservations(ctx, userID, nowUnix)`、`ListCategoryConcessionSamples(ctx, userID, 20000)`（返回 `rows, totalAllSales, err`；`totalAllSales` 为该用户 `resale_sales` 全部行 `COUNT(*)`）、`ListSoldProfitSamples(ctx, userID, 2000)`（返回未退货 `rows`）、`ListListedCandidatesForMVT(ctx, userID, nowUnix, 50)`（返回当前 `status='listed' AND listed_at_unix>0` 按 `listed_at_unix ASC, id ASC` 的前 50 条与当前在售且上架时间 >0 的总数 `totalListed`）。
+   - `snapshot.Truncated`：当 `len(concessionRows) >= 20000`（或 `int64(len(concessionRows)) < totalAllSales` 且 `len(concessionRows)==20000`——统一判定 `len(concessionRows) == 20000 && totalAllSales > 20000`）或 `len(profitRows) == 2000`（利润样本达上限即标截断，无需额外查询）或 `int64(len(listedRows)) < totalListed`（在售候选超过 50 被截断）时任一为 true 即 true。
+   - `snapshot.Warnings`：非 nil 切片，按固定顺序追加存在的说明：存在未分类（TrimSpace 后空）成交行时提示「部分成交缺少类目，未纳入品类级收缩与仓位分组」；`len(kmRows)` 达到已售 500 或删失 500 上限特征（`int64(countSoldObs) >= 500 || int64(countCensoredObs) >= 500`）时提示「周转观测取自最近最多 500 笔已售及 500 条右删失观测，非全量历史」；`Truncated` 为 true 时提示「部分明细样本已达单次读取上限，模型结果基于已截取样本计算」；末尾恒追加固定只读声明「进阶模型当前为只读观察，不会自动修改 max_buy_price_cents 过滤、初始让价阶梯、商品售价、下架状态或清空行情样本」。
+2. **经验贝叶斯 James-Stein 收缩 `ComputeCategoryJSObservations(samples []CategorySaleSample, kmRows []LiquidityRow) JSModelResult`**（纯函数，不读时钟不做门控；`CategorySaleSample{Category string; AmountCents, ExpectedPriceCents int64; Returned bool}`）：
+   - 按 `strings.TrimSpace(Category)` 非空分组（map 聚合后收集 key 并 `sort.Strings` 保证 `Items` 按类目字典序升序输出）。
+   - 每组统计：`TotalSales`（该组全部样本行数，含缺期望价与退货行）、`returnedCount`（`Returned==true` 行数），`ReturnRateBps = int64(math.Round(float64(returnedCount)*10000/float64(TotalSales)))`（`TotalSales>0`）。
+   - 有效让幅观测：仅纳入 `ExpectedPriceCents > 0 && ExpectedPriceCents <= maxScreeningAmountCents && AmountCents > 0 && AmountCents <= maxScreeningAmountCents` 的行，`y = (float64(ExpectedPriceCents) - float64(AmountCents)) * 10000.0 / float64(ExpectedPriceCents)`（保留负值表示高于期望价成交，不 clamp）；`n_i = len(ys)` 为 `SampleCount`。
+   - 只把 `n_i >= 1` 的类目放入候选列表；若有效类目数 `K == 0` 或 `K < 2`：若 `K == 0` 返回 `Status="insufficient_category_samples"`、`Reason="暂无同时具备有效成交价与期望价的非空类目成交样本"`、`Items=[]`；若 `K == 1` 返回 `Status="insufficient_categories"`、`Reason="有效让幅类目不足 2 个，无法估计类目间先验分布，展示原始让幅"`、`Items` 输出该类目行（`ShrunkConcessionBps = RawConcessionBps`）、顶层 `ShrinkWeightBps=0`、`PriorMeanConcessionBps=0`。KM 字段（`MedianDaysToSell/MedianReached/SellProb30DaysBps`）无论状态如何都在非空 `Items` 上用 `liquiditySurvivalByCategory(kmRows, cat)` 如实填。
+   - `K >= 2` 方差与收缩公式（金额/比率内部全部 float64 计算，单位 bps）：
+     - 组均值 `yBar_i = mean(ys_i)`；`n_i >= 2` 时样本方差 `s2_i = Σ(y - yBar_i)^2 / float64(n_i-1)`，`ssWithin += Σ(y - yBar_i)^2`，`dfPool += n_i - 1`；`n_i == 1` 时 `s2_i` 暂记 0。
+     - 合并组内方差 `sp2`：`dfPool > 0` 且 `ssWithin/float64(dfPool) > 0` 时 `sp2 = ssWithin / float64(dfPool)`，否则 `sp2 = 1.0`（1.0 bps² 下限防全同值除零）。对 `n_i == 1` 的组令 `s2_i = sp2`。
+     - 抽样方差 `v_i = math.Max(s2_i/float64(n_i), 1.0)`（下限 `v_min = 1.0` bps²）；`vBar = mean(v_i)`；精度加权先验均值 `mu = Σ(yBar_i / v_i) / Σ(1.0/v_i)`；`Q = Σ(yBar_i - mu)^2`。
+     - 正部收缩权重：当 `Q > 1e-12` 时 `c = math.Min(1.0, math.Max(0.0, float64(K-3)*vBar/Q))`，否则 `c = 0`（`K=2,3` 时 `K-3<=0` 自动得 `c=0`；`K>=4` 为正部估计）。
+     - 每品类 `shrunkY_i = (1.0-c)*yBar_i + c*mu`；输出 `RawConcessionBps = int64(math.Round(yBar_i))`、`ShrunkConcessionBps = int64(math.Round(shrunkY_i))`、`ShrinkWeightBps = int64(math.Round(c*10000))`、`PriorMeanConcessionBps = int64(math.Round(mu))`，`Status="ready"`，`Reason=""`（或固定 `"正部 James-Stein 收缩已按组间精度加权计算"`）。
+   - 顶层 `JSModelResult` 字段：`Status string`、`Reason string`、`ShrinkWeightBps int64`、`PriorMeanConcessionBps int64`、`Items []JSCategoryItem`；`JSCategoryItem` 字段：`Category string`、`SampleCount int`（`n_i` 有效让幅样本数）、`TotalSales int64`、`RawConcessionBps int64`、`ShrunkConcessionBps int64`、`ReturnRateBps int64`、`MedianDaysToSell int64`、`MedianReached bool`、`SellProb30DaysBps int64`（应用层把 KM 的 `int` 转 `int64`）。
+3. **MVT 边际价值止损观察**（`ComputeMVTSignals(nowUnix int64, kmRows []LiquidityRow, profitSamples []SoldProfitSample, listed []ListedCandidateRow, settings CostSettings) MVTModelResult`，纯函数）：
+   - 常量：`AdvancedModelMVTHorizonDays = 7`、`AdvancedModelMVTDefaultSwitchCostCents int64 = 300`（切换/验货摩擦成本默认 3 元，固定常量）。
+   - 平均持有秒数 `avgHoldSeconds`：统计 `kmRows` 中 `!row.Censored && row.ElapsedSeconds > 0` 的 `sum(ElapsedSeconds)` 与 `n`；`n == 0` 时 `Status="insufficient_turnover"`、`Reason="暂无未退货成交的有效持有耗时观测，无法计算全店资金周转率"`、`TurnoverSampleCount=0`、`Items=[]` 并返回。
+   - 全店平均资金收益率：遍历 `profitSamples`（未退货成交），`sellShip = sample.SellShippingCents`，若为 0 用 `max(0, settings.DefaultSellShippingCents)`；`capital = sample.BuyPriceCents + sample.BuyShippingCents`；仅当 `capital > 0` 时调 `CalculateProfit(ProfitInput{SaleAmountCents: sample.AmountCents, BuyPriceCents: sample.BuyPriceCents, BuyShippingCents: sample.BuyShippingCents, SellShippingCents: sellShip, PlatformFeeBps: settings.PlatformFeeBps, ReturnLossBps: settings.ReturnLossBps, ActualLossCents: 0}).EstimatedNetCents` 累加 `netSum` 与 `capitalSum`，`capitalCount++`（记录到 `ProfitSampleCount int`）。
+   - `capitalCount == 0` 或 `capitalSum <= 0` → `Status="insufficient_turnover"`、`Reason="缺少有效买入资金成本样本，无法计算资金日收益率基准"`、`Items=[]` 返回（`AvgHoldSeconds`、`TurnoverSampleCount` 如实保留已算出的值）。
+   - 否则：`avgCapital = float64(capitalSum)/float64(capitalCount)`、`avgNet = float64(netSum)/float64(capitalCount)`、`shopDailyReturnBps = int64(math.Round((avgNet/avgCapital)*(float64(secondsPerDay)/avgHoldSeconds)*10000.0))`（允许为负，表示全店基准亏损）；`AvgHoldSeconds = int64(math.Round(avgHoldSeconds))`、`ShopDailyReturnBps = shopDailyReturnBps`、`SwitchCostCents = 300`、`Status="ready"`、`Reason=""`。
+   - 对 `listed`（服务层已按上架最早排序并截 ≤50）逐条构造 `MVTSignalItem{PurchaseID, Title(TrimSpace 截 ≤80 rune), Category(TrimSpace), PressureDays, KM7DaySellProbBps, ClearPriceCents, ClearProceedsCents, ExpectedNetCents, ExpectedHold7dProfitCents, LiquidateReinvest7dGainCents, MarginalAdvantageCents int64, Action, Reason string}`（注意 `PressureDays` 为 `int`，字段类型精确为 `PressureDays int`）：
+     - `PressureDays = int(floorDivide(nowUnix - item.ListedAtUnix, secondsPerDay))`（`nowUnix < ListedAtUnix` 时为负则归 0：`if d < 0 { d = 0 }`）。
+     - `km7dBps`：`item.Category` TrimSpace 非空时取 `liquiditySurvivalByCategory(kmRows, item.Category).SellProb7DaysBps` 转 `int64`，空类目或无观测为 `0`。
+     - `clearPrice`：`item.FloorPriceCents > 0` 取 `FloorPriceCents`，否则取 `ExpectedPriceCents`；`reinvestCapital`：`item.BuyPriceCents + item.BuyShippingCents`，若 `<=0` 取 `clearPrice`（仍 `<=0` 则置 0）。
+     - 若 `clearPrice <= 0`：该 item 金额字段全 0（`KM7DaySellProbBps` 仍填实际值）、`Action="hold"`、`Reason="缺少有效底价与期望价，无法估算出清回款，建议保留观察"`，追加到 `Items` 后 `continue`。
+     - 有效 `clearPrice` 时：`clearProfit = CalculateProfit(... SaleAmountCents: clearPrice, SellShippingCents: effectiveSellShip(item.SellShippingCents), ...)`，`ClearProceedsCents = clearProfit.EstimatedNetCents`；`expectedPrice = item.ExpectedPriceCents`（`<=0` 时取 `clearPrice`）；`ExpectedNetCents = CalculateProfit(... SaleAmountCents: expectedPrice, ...).EstimatedNetCents`。
+     - `ExpectedHold7dProfitCents = int64(math.Round(float64(ExpectedNetCents) * (float64(km7dBps) / 10000.0)))`（7 日内按 KM 售出概率折算的预期持有收益，未售出部分在 7 日窗口内不计回款）。
+     - `LiquidateReinvest7dGainCents = int64(math.Round(float64(reinvestCapital) * (float64(shopDailyReturnBps) / 10000.0) * 7.0)) - AdvancedModelMVTDefaultSwitchCostCents`（立即出清回笼资金再投入全店基准 7 天的收益，扣除切换成本）。
+     - `MarginalAdvantageCents = LiquidateReinvest7dGainCents - ExpectedHold7dProfitCents`；`MarginalAdvantageCents > 0` → `Action="liquidate"`、`Reason` 中文说明出清再投资扣切换成本后比继续持有 7 日期望多出的元金额；否则 `Action="hold"`、`Reason` 中文说明继续持有的 7 日期望收益不低于出清再投资净收益。`status != "ready"` 时 `Items` 一律 `[]`。
+4. **分数凯利单品资金风控观察**（`ComputeFractionalKelly(profitSamples []SoldProfitSample, settings CostSettings) KellyModelResult`，纯函数）：
+   - 常量：`AdvancedModelKellyFractionBps = 2500`（0.25 分数凯利）、`AdvancedModelKellyMaxFractionBps = 2500`（仓位占硬上限比例封顶 25%）、未导出 `advancedModelKellyMinVariance = 0.0025`（方差下限对应收益率标准差下限 5%）。
+   - `hardCap = settings.MaxBuyPriceCents`；`hardCap > 0` 时 `HardCapConfigured=true`、`HardCapCents=hardCap`，否则 `HardCapConfigured=false`、`HardCapCents=0`。
+   - 分组：仅纳入 `TrimSpace(Category) != ""` 且 `capital = BuyPriceCents + BuyShippingCents > 0` 的 `profitSamples` 行；单笔净收益率 `r_j = float64(EstimatedNetCents) / float64(capital)`（`EstimatedNetCents` 用 `CalculateProfit` 且 `SellShippingCents` 同样按 0 时取 `DefaultSellShippingCents` 兜底、`ActualLossCents: 0` 计算）。收集类目 key `sort.Strings` 升序遍历（空类目跳过）。
+   - 每个品类输出 `KellyCategoryItem{Category string, Status string, SampleCount int, MeanReturnBps, VolatilityBps, FractionKellyBps, HardCapCents, SuggestedCapCents int64, Reason string}`（`HardCapCents` 每项也填顶层 `hardCap` 便于表格直接读）：
+     - `n_c < 2`：`Status="insufficient_category_samples"`、`SampleCount=n_c`、`MeanReturnBps=0`、`VolatilityBps=0`、`FractionKellyBps=0`、`SuggestedCapCents=hardCap`（`hardCap>0` 时原样返回硬上限表示本模型不压低，否则 0）、`Reason="该品类有效资金样本不足 2 笔，不压低既有硬上限"`。
+     - `n_c >= 2`：`mu = mean(r_j)`，`v = Σ(r_j-mu)^2 / float64(n_c-1)`，`varEff = math.Max(v, advancedModelKellyMinVariance)`；`fFull = math.Max(0.0, mu/varEff)`；`fFrac = math.Min(0.25, math.Max(0.0, 0.25*fFull))`（其中 `fFull = mu/varEff`，分数凯利仓位为 `0.25*fFull`，并封顶在 `0.25`；该整串表达式 `math.Min(0.25, math.Max(0.0, 0.25*fFull))` 同时是 K.2 变异测试的唯一锚点）；`FractionKellyBps = int64(math.Round(fFrac*10000))`（保证 `0 <= FractionKellyBps <= 2500`）、`MeanReturnBps = int64(math.Round(mu*10000))`、`VolatilityBps = int64(math.Round(math.Sqrt(varEff)*10000))`、`HardCapCents = hardCap`；`hardCap > 0` 时 `SuggestedCapCents = int64(math.Round(float64(hardCap) * fFrac))`（确保 `>=0` 且 `<= hardCap`；浮点 round 相对精确值误差 ≤1 分，测试断言允许 ±1 分容差并断言 `<= hardCap` 且 `<= (hardCap+3)/4 + 1` 或直接断言 `FractionKellyBps<=2500` 与 `SuggestedCapCents <= hardCap*FractionKellyBps/10000 + 1`），`hardCap == 0` 时 `SuggestedCapCents = 0`；`Status="ready"`、`Reason` 中文（未配置硬上限时提示「未配置单笔硬上限 max_buy_price_cents，仅展示凯利比例观察值」）。
+   - 顶层 `KellyModelResult`：`Status`（无 `ready` 项则 `"insufficient_category_samples"`，否则 `"ready"`）、`Reason`（无 ready 项时说明各品类样本均不足 2 笔）、`HardCapConfigured`、`HardCapCents`、`Items`（非 nil，即使品类数为 0 也是 `[]`）。门控未达 30 单时由 snapshot 组装层直接覆盖为 `locked` 且不调用上述纯函数（或调用后覆盖并清空 `Items`——**统一在服务层判 `!GateReached` 时直接填三个 `locked` 空结果，不调用三个纯函数**，语义最干净且不会误算样本）。
+5. **低频 BOCPD 变点观察 `ComputeLowFrequencyBOCPD(mediansCents []int64, minDropBps int) BOCPDResult` 与服务方法**（`advanced_models_bocpd.go`）：
+   - 常量：`BOCPDMinBatches = 15`、`BOCPDMaxWindowBatches = 60`、`BOCPDDefaultMinDropBps = 1500`、`BOCPDMinAllowedDropBps = 500`、`BOCPDMaxAllowedDropBps = 5000`、`BOCPDChangeAlertProbBps int64 = 5000`、`BOCPDReferenceBatchCount = 14`。
+   - 服务方法 `GetBOCPDObservation(ctx context.Context, userID int64, keyword string, minDropBps int) (BOCPDResult, error)`：校验 `userID > 0`；`kw, err := normalizeMarketKeyword(keyword)`（非空且 ≤60 rune，失败返回 `*ValidationError` → HTTP 400）；`minDropBps` 必须在 `[500, 5000]`（越界返回 `invalid("min_drop_bps 须在 500 到 5000 之间")`）；调 `store.GetDenoiseBatchSeries(ctx, userID, kw)` 返回 `(totalBatches int64, rows []DenoiseBatchPoint, err error)`（DB 内 `totalBatches = SELECT COUNT(*) FROM resale_market_denoise_batches WHERE user_id=? AND keyword=?`，`rows` 取最近 `BOCPDMaxWindowBatches(60)` 条：`SELECT median_cents, latest_sampled_at_unix, created_at_unix, degraded FROM ... WHERE user_id=? AND keyword=? ORDER BY id DESC LIMIT 60` 后在 Go 反转为**旧→新**顺序，row struct 字段 `MedianCents, LatestSampledAtUnix, CreatedAtUnix int64; Degraded bool`）。
+   - 提取 `rows` 的 `MedianCents` 序列传给 `ComputeLowFrequencyBOCPD`，再填返回值的 `Keyword = kw`、`MinDropBps = minDropBps`、`TotalBatches = totalBatches`、`WindowBatchLimit = 60`、`RequiredBatches = 15`（纯函数只填 `ObservedBatches/Status/ChangeProbBps/ReferenceMedianCents/LatestMedianCents/DropBps/Alert/Reason`，服务层补齐元信息与覆盖 `MinDropBps`）。**全链路只读 `resale_market_denoise_batches`，绝不调用 `ReplaceKeywordSamples` 或任何 DELETE/UPDATE**。
+   - 纯函数细节（不修改入参 `mediansCents` 切片）：
+     - 过滤 `m > 0 && m <= maxScreeningAmountCents` 得到有效序列 `xs []int64`（保持原顺序），`n := len(xs)`；`n < 15` 时返回 `ObservedBatches=n`、`Status="insufficient_batches"`、`ChangeProbBps=0`、`ReferenceMedianCents=0`、`LatestMedianCents`（`n>0` 时为 `xs[n-1]`，否则 0）、`DropBps=0`、`Alert=false`、`Reason=fmt.Sprintf("有效去噪批次 %d 批，未满 %d 批，暂不做变点判断", n, BOCPDMinBatches)`。
+     - `sigma` 噪声尺度（分）：一阶差分 `d[i-1] = float64(xs[i] - xs[i-1])`（`i=1..n-1`），`medD` 为 `d` 的 float 中位数（排序拷贝，`medianFloat` helper），`mad` 为 `|d[i]-medD|` 的中位数，`sigma = 1.4826 * mad`；`minSigma = math.Max(100.0, 0.01*float64(xs[n-1]))`，`sigma = math.Max(sigma, minSigma)`，`sigma2 = sigma*sigma`。
+     - 精确在线高斯 BOCPD（均值先验 `N(mu0, sigma2/kappa0)`，`mu0 = float64(xs[0])`，`kappa0 = 10.0`，hazard `h = 1.0/20.0`（0.05））：
+       - 状态平行切片 `logP, nObs, sumX`（初始各长度 1：`logP[0]=0`、`nObs[0]=0`、`sumX[0]=0`，表示未读任何观测的空 run）。观测方差固定已知为 `sigma2`。
+       - 对每个观测 `x := float64(xs[t])`（`t = 0..n-1`）：
+         - `L := len(logP)`；预计算每个旧状态 `j` 的对数似然 `ll[j] = -0.5*(math.Log(2*math.Pi*sigma2*(1+1/(kappa0+nObs[j]))) + (x-muJ)*(x-muJ)/(sigma2*(1+1/(kappa0+nObs[j]))))`，其中 `muJ = (kappa0*mu0 + sumX[j])/(kappa0+nObs[j])`。
+         - 分配新切片长度 `L+1`：
+           - 索引 `0`（变点合并槽）：`nextLogP[0] = logSumExp_r(logP[r] + math.Log(h) + ll[r])`（`r=0..L-1`），`nextNObs[0] = 1`、`nextSumX[0] = x`（所有恰在 `t` 变点的路径，当前 run 均只含 `x` 这 1 个观测，充分统计量**严格相等**，合并数学精确无近似）。
+           - 索引 `j+1`（`j=0..L-1`）：`nextLogP[j+1] = logP[j] + math.Log(1-h) + ll[j]`，`nextNObs[j+1] = nObs[j] + 1`、`nextSumX[j+1] = sumX[j] + x`（第 `j` 条增长路径一一对应，绝不与变点路径或其它增长路径合并 `sumX`）。
+         - 对 `nextLogP` 求 `logZ = logSumExp(nextLogP)`，全部减去 `logZ` 归一化（非有限保护：若 `math.IsNaN(logZ) || math.IsInf(logZ,0)` 则重置为均匀分布 `math.Log(1/float64(L+1))` 并同步重置 `nObs/sumX` 保持长度一致——正常正价格域不会触发，属防御兜底）。替换 `logP, nObs, sumX` 进入下一轮。
+       - `changeProb := math.Exp(logP[0])`（即 `P(恰在最新观测 t=n-1 发生变点 | x_{0..n-1})`）；`ChangeProbBps = int64(math.Round(changeProb*10000))` 并钳到 `[0, 10000]`。
+     - 参考中位数与跌幅：`refSlice` 为 `xs` 中下标区间 `[max(0, n-1-14) : n-1]`（最新一批之前最近至多 14 批），`refMedian = int64(math.Round(medianFloatInt(refSlice)))`（整数切片转 float64 中位数：奇数取中值，偶数取中间两值均值后 Round）；`LatestMedianCents = xs[n-1]`；`dropBps = int64(math.Round(float64(refMedian - LatestMedianCents) * 10000.0 / float64(refMedian)))`（`refMedian > 0` 恒成立，可负表示上涨，不截 0）。
+     - 双门限：`Alert = (changeProbBps >= BOCPDChangeAlertProbBps) && (dropBps >= int64(minDropBps))`；为 true 时 `Status="alert"`、`Reason=fmt.Sprintf("最新批次较参考中位数下跌 %.2f%%，变点概率 %.2f%%，达到提醒阈值；请人工复核旧样本，系统不会自动清空样本", float64(dropBps)/100.0, float64(changeProbBps)/100.0)`；否则 `Status="normal"`、`Alert=false`、`Reason` 中文说明「未达到变点概率与跌幅双门限（当前跌幅 %.2f%%，变点概率 %.2f%%），系统只读观察，不改动历史样本」（同样 `%.2f%%` 引用两个实际 bps 数值）。`minDropBps` 形参在纯函数内若 `<=0` 回退 `BOCPDDefaultMinDropBps` 防除零/误配。
+
+**E. OpenAPI 契约（7 个 operation）、Server 端口/DTO/错误映射与前端页面契约**
+
+1. **7 个 operation 清单**（`api/openapi.yaml` 路径键带双引号，`security: [{cookieAuth: []}]`，非 200 响应全部 `$ref: '#/components/schemas/ErrorResponse'`）：
+
+| Method | Path | operationId | Server handler | 成功 | 声明错误码 |
+| --- | --- | --- | --- | --- | --- |
+| GET | `/api/v1/resale/daily-brief/settings` | `getApiV1ResaleDailyBriefSettings` | `getResaleDailyBriefSettings` | 200 `ResaleDailyBriefSettingsResponse` | 400, 401, 500 |
+| PUT | `/api/v1/resale/daily-brief/settings` | `putApiV1ResaleDailyBriefSettings` | `putResaleDailyBriefSettings` | 200 `ResaleDailyBriefSettingsResponse` | 400, 401, 500 |
+| GET | `/api/v1/resale/daily-brief/runs` | `getApiV1ResaleDailyBriefRuns` | `listResaleDailyBriefRuns` | 200 `type: array, items: $ref ResaleDailyBriefRunResponse` | 400, 401, 500 |
+| POST | `/api/v1/resale/daily-brief/preview` | `postApiV1ResaleDailyBriefPreview` | `previewResaleDailyBrief` | 200 `ResaleDailyBriefResultResponse` | 400, 401, 409, 500 |
+| POST | `/api/v1/resale/daily-brief/send` | `postApiV1ResaleDailyBriefSend` | `sendResaleDailyBrief` | 200 `ResaleDailyBriefResultResponse` | 400, 401, 409, 500 |
+| GET | `/api/v1/resale/advanced-models/snapshot` | `getApiV1ResaleAdvancedModelsSnapshot` | `getResaleAdvancedModelsSnapshot` | 200 `ResaleAdvancedModelsSnapshotResponse` | 400, 401, 500 |
+| GET | `/api/v1/resale/advanced-models/bocpd` | `getApiV1ResaleAdvancedModelsBocpd` | `getResaleAdvancedModelsBocpd` | 200 `ResaleBOCPDResponse` | 400, 401, 500 |
+
+   - query parameters 显式声明：runs `limit`（`in: query, required: false, schema: {type: integer, minimum: 1, maximum: 50, default: 20}`）；bocpd `keyword`（`required: true, schema: {type: string, minLength: 1, maxLength: 60}`）与 `min_drop_bps`（`required: false, schema: {type: integer, minimum: 500, maximum: 5000, default: 1500}`）。
+   - 请求体：PUT settings `required: true` body `$ref ResaleDailyBriefSettingsRequest`（`required: [enabled, time]`）；POST preview `required: false` body `$ref ResaleDailyBriefPreviewRequest`（`type: object`，`use_ai` 可选 boolean 不设 required，允许空 body/`{}`/`{"use_ai":true}`）；POST send `required: false` body `$ref ResaleDailyBriefEmptyRequest`（照 `ResaleManagedRunRequest`：`type: object` + `properties: {}`）。
+2. **Schemas 命名与字段清单**（全部 `type: object`、显式 `required`、每个 property 带中文 `description` 与 `example`；HTTP 金额全部为**元字符串** `type: string`（`FormatCents` 输出两位小数）；所有 Unix 时间字段名不带 `_unix` 后缀而在 description 注明「Unix 秒」，`type: integer, format: int64`；数组非 nullable 且显式 `items`；`min_drop_bps`/`change_prob_bps`/各 `*_bps` 字段为 `type: integer, format: int64`）：
+   - `ResaleDailyBriefSettingsResponse`（`enabled, time`）、`ResaleDailyBriefSettingsRequest`（`enabled, time`）、`ResaleDailyBriefPreviewRequest`（可选 `use_ai`）、`ResaleDailyBriefEmptyRequest`（`properties: {}`）。
+   - `ResaleBriefWindowMetricsResponse`（16 字段：`sale_count`、`gross`、`platform_fee`、`expected_return_loss`、`estimated_net`、`window_return_count`、`window_return_loss`、`actual_net`、`returned_sale_count`、`unknown_cost_sales`、`resale_calls`、`resale_failed_calls`、`resale_total_tokens`、`account_calls`、`account_failed_calls`、`account_total_tokens`——6 个元字符串金额 + 10 个 int64 整数）。
+   - `ResaleBriefPressureItemResponse`：`purchase_id, pressure_days, threshold_days, over_days`（int64）、`title, expected_price, floor_price, suggested_price, actual_drop, reason`（string；`expected_price/floor_price/suggested_price/actual_drop` 为元字符串，`reason` 非金额文本）。共 10 个 required 字段。
+   - `ResaleBriefReconcileItemResponse` 共 6 个 required 字段：`id`（int64）、`case_type`（string）、`order_id`（string）、`amount`（元字符串 string）、`reason`（string）、`updated_at`（int64，Unix 秒）。
+   - `ResaleBriefAccountHealthResponse`：`account_total, account_enabled, account_disabled, account_online, account_auth_expired, account_runtime_other`（6 个 int64）+ `runtime_available`（bool）+ `runtime_note`（string），共 8 个 required。
+   - `ResaleDailyBriefMetricsResponse`：`window_start, window_end, seven_day_start, seven_day_end`（4 个 int64 Unix 秒）、`run_date, stat_date`（string `YYYY-MM-DD`）、`yesterday, last_7_days`（`$ref ResaleBriefWindowMetricsResponse`）、`floor_intent_available`（bool）、`floor_intent_note`（string）、`tagged_conversation_count`（int64）、`pressure_enabled`（bool）、`pressure_threshold_days, pressure_count`（int64）、`pressure_items`（array `$ref ResaleBriefPressureItemResponse`）、`reconcile_pending_count`（int64）、`reconcile_items`（array `$ref ResaleBriefReconcileItemResponse`）、`automation_needs_review_count, automation_dead_letter_count, denoise_degraded_batches_7d`（3 个 int64）、`accounts`（`$ref ResaleBriefAccountHealthResponse`）、`ai_budget_note`（string）。
+   - `ResaleDailyBriefRunResponse`（共 19 个 required，顺序固定）：`id, run_key, run_date, trigger_source, status, window_start, window_end, text_source, title, body, ai_note, channel_count, notified, error_kind, attempt_count, started_at, finished_at, created_at, updated_at`（字段类型说明：`id/window_start/window_end/channel_count/attempt_count/started_at/finished_at/created_at/updated_at` 9 个 int64，`notified` 1 个 bool，`run_key/run_date/trigger_source/status/text_source/title/body/ai_note/error_kind` 9 个 string；9+1+9=19）。`status` 与 `trigger_source` **不设 enum**，description 写明历史落库闭集及 preview 瞬时值。
+   - `ResaleDailyBriefResultResponse`：`required: [run, metrics]`，`run: {$ref: '#/components/schemas/ResaleDailyBriefRunResponse'}`，`metrics: {$ref: '#/components/schemas/ResaleDailyBriefMetricsResponse'}`。
+   - 进阶模型 schemas：
+     - `ResaleJSCategoryItemResponse`：`category`（string）、`sample_count`（int64，应用层 `SampleCount int` 由 DTO 转 int64）、`total_sales`（int64）、`raw_concession_bps, shrunk_concession_bps, return_rate_bps, median_days_to_sell, sell_prob_30d_bps`（int64，应用层 `SellProb30DaysBps` ↔ JSON `sell_prob_30d_bps` 固定映射）、`median_reached`（bool）。共 9 个 required。
+     - `ResaleJSModelResponse`：`status`（enum `[locked, ready, insufficient_categories, insufficient_category_samples]`）、`reason`、`shrink_weight_bps`（int64）、`prior_mean_concession_bps`（int64）、`items`（array `$ref ResaleJSCategoryItemResponse`）。
+     - `ResaleMVTSignalItemResponse`：`purchase_id, pressure_days, km_7d_sell_prob_bps`（int64，`KM7DaySellProbBps` ↔ `km_7d_sell_prob_bps`）、`title, category`（string）、`clear_price, clear_proceeds, expected_net, expected_hold_7d_profit, liquidate_reinvest_7d_gain, marginal_advantage`（6 个元字符串 string）、`action`（string，description 写明闭集 `liquidate/hold` 及模型未 ready 时可为空串 `""`，不设 enum 因空串不在两值内——**定：不设 enum，description 写清三值 `liquidate`/`hold`/`""`**）、`reason`（string）。共 13 个 required。
+     - `ResaleMVTModelResponse`：`status`（enum `[locked, ready, insufficient_turnover]`）、`reason`、`shop_daily_return_bps`（int64，可负）、`avg_hold_seconds`（int64）、`turnover_sample_count, profit_sample_count`（int64，应用层 `int` 转 int64）、`switch_cost_cents` 改名 HTTP 字段 `switch_cost`（**元字符串 string**！遵守「HTTP 不暴露 `_cents` 字段名、金额全用元字符串」规则）、`items`（array `$ref ResaleMVTSignalItemResponse`）。同理 `JSCategoryItem` 无 `_cents` 字段（全部是 bps/天数/计数），`KellyCategoryItem` 的 `HardCapCents/SuggestedCapCents` 在 HTTP 命名为 `hard_cap` 与 `suggested_cap`（元字符串 string），`BOCPD` 的 `ReferenceMedianCents/LatestMedianCents` 在 HTTP 命名为 `reference_median` 与 `latest_median`（元字符串 string）。全表统一检查：HTTP properties 中**零个** `_cents` 后缀字段。
+     - `ResaleKellyCategoryItemResponse`：`category`（string）、`status`（enum `[ready, insufficient_category_samples]`）、`sample_count`（int64）、`mean_return_bps, volatility_bps, fraction_kelly_bps`（int64）、`hard_cap, suggested_cap`（元字符串 string）、`reason`（string）。
+     - `ResaleKellyModelResponse`：`status`（enum `[locked, ready, insufficient_category_samples]`）、`reason`、`hard_cap_configured`（bool）、`hard_cap`（元字符串 string）、`items`（array `$ref ResaleKellyCategoryItemResponse`）。
+     - `ResaleAdvancedModelsSnapshotResponse`：`unreturned_sales`（int64）、`required_sales`（int64）、`gate_reached`（bool）、`truncated`（bool）、`warnings`（array string）、`james_stein`（`$ref ResaleJSModelResponse`）、`mvt`（`$ref ResaleMVTModelResponse`）、`kelly`（`$ref ResaleKellyModelResponse`）。
+     - `ResaleBOCPDResponse`：`keyword`（string）、`min_drop_bps`（int64）、`total_batches, observed_batches, window_batch_limit, required_batches`（4 个 int64）、`status`（enum `[insufficient_batches, normal, alert]`）、`change_prob_bps`（int64）、`reference_median, latest_median`（2 个元字符串 string）、`drop_bps`（int64，可负）、`alert`（bool）、`reason`（string）。共 13 个 required。
+3. **Server 端口与 DTO 转换**：
+   - `internal/server/application_ports_resale_daily_brief.go` 定义两个接口（所有签名与 `*DailyBriefService` / `*AdvancedModelsService` 导出方法逐字一致）：`ResaleDailyBriefPort` 5 方法——`GetDailyBriefSettings(ctx context.Context, userID int64) (resaleapp.DailyBriefSettings, error)`、`UpdateDailyBriefSettings(ctx context.Context, userID int64, settings resaleapp.DailyBriefSettings) (resaleapp.DailyBriefSettings, error)`、`ListDailyBriefRuns(ctx context.Context, userID int64, limit int) ([]resaleapp.DailyBriefRun, error)`、`PreviewDailyBrief(ctx context.Context, userID int64, useAI bool) (resaleapp.DailyBriefResult, error)`、`SendDailyBrief(ctx context.Context, userID int64) (resaleapp.DailyBriefResult, error)`；`ResaleAdvancedModelsPort` 2 方法——`GetAdvancedModelsSnapshot(ctx context.Context, userID int64) (resaleapp.AdvancedModelsSnapshot, error)`、`GetBOCPDObservation(ctx context.Context, userID int64, keyword string, minDropBps int) (resaleapp.BOCPDResult, error)`。
+   - `application_ports.go` 三处 struct（`ApplicationPorts`、`ApplicationPortsInput`、`Dependencies`——照第十四批 3 处加 `StaleAdvice`/`ManagedReprice` 字段的位置照抄）各加 `ResaleDailyBrief`、`ResaleAdvancedModels` 两字段（注释齐全，共 +12 行）；`application_ports_accessors.go` 加 `resaleDailyBriefApplication()`、`resaleAdvancedModelsApplication()`；`internal/composition/runtime/server_dependencies.go` `NewApplicationPorts` 字面量加两行。`internal/server` 新文件**禁止 import `internal/db`**。
+   - Handlers 文件 `internal/server/resale_daily_brief_handlers.go` 与 DTO 转换 `internal/server/resale_daily_brief_dto.go`：所有 handler 第一步 `userID, ok := resaleAssistanceUserID(w, r)` → `port := s.resaleDailyBriefApplication()`（或 `resaleAdvancedModelsApplication()`）判 nil 写 500 固定文案 → 参数解析 → 调 port → 成功 `writeJSON(w, http.StatusOK, resp)`。
+   - 输入校验与错误映射：
+     - `limit` query：空串 → 20；否则 `strconv.Atoi` 失败或 `<1`/`>50` → `writeErrRequest(w, r, 400, "limit 须为 1 到 50 的整数")`。应用层 `ListDailyBriefRuns` 同样校验 `userID>0` 与 `1<=limit<=50`（不满足返回 `*ValidationError`），DB 按 `ORDER BY id DESC LIMIT ?` 返回非 nil `[]DailyBriefRun`。
+     - `keyword` query：TrimSpace 后空或 rune 数 `>60` → 400 固定文案；`min_drop_bps` query：空串 → 1500，否则 `strconv.Atoi` 失败或 `<500`/`>5000` → 400 固定文案。
+     - `PUT settings`：用 `decodeResaleReconcileJSON(r, &req)` 严格解码（空 body、未知字段、多段 JSON 拒绝），`req.Enabled *bool`、`req.Time *string` 任一为 nil → 400「必须同时提供 enabled 与 time」；端口 `ValidationError` → 400 `validation.Message`。
+     - `POST preview`：用 `decodeResaleManagedOptionalJSON(r, &req)`（已核实存在于 `resale_managed_reprice_handlers.go:81`：空 body/纯空白返回 nil，`{}` 合法，非空委托 `decodeResaleReconcileJSON` 拒绝未知字段、多段 JSON 与超限体积；解码失败返回 400 固定文案「请求体格式不正确」），DTO `ResaleDailyBriefPreviewRequestDTO{UseAI bool}`（`json:"use_ai"`，结构体字段带中文注释）。`POST send`：用同一 `decodeResaleManagedOptionalJSON` 解码空 DTO `ResaleDailyBriefEmptyRequestDTO`（无字段），空 body/`{}` 通过，非空未知 JSON 字段返回 400。
+     - 统一错误函数 `writeResaleDailyBriefError(w, r, err)` / `writeResaleAdvancedModelsError(w, r, err)`：`errors.As(err, &ve)`（`ve` 为 `*resaleapp.ValidationError`）→ 400 `ve.Message`；`errors.Is(err, resaleapp.ErrDailyBriefRunInProgress)` → `writeErrRequest(w, r, http.StatusConflict, "已有简报任务正在生成，请稍后再试")`；其它 → 500 固定文案（简报 `"简报服务暂不可用"`、进阶模型 `"进阶模型查询暂不可用"`），**绝不回显 `err.Error()`**。
+   - DTO 转换器：所有切片 `if in == nil { out = make([]T, 0) }` 保证 JSON `[]` 非 `null`；应用层 `SampleCount int` 等 `int` 字段转 `int64`；元字符串用 `resaleapp.FormatCents(cents)`。preview 返回的 `result.Run` 在应用层已构造为 `ID: 0, RunKey: "preview", RunDate: metrics.RunDate, TriggerSource: "preview", Status: "preview", WindowStartUnix: metrics.WindowStartUnix, WindowEndUnix: metrics.WindowEndUnix, TextSource: ..., Title: ..., Body: ..., AINote: ..., ChannelCount: 0, Notified: false, AttemptCount: 0, StartedAtUnix: nowUnix, FinishedAtUnix: nowUnix, CreatedAtUnix: nowUnix, UpdatedAtUnix: nowUnix`（preview 不写库、不发通知、不改 `AttemptCount`）。
+   - 路由：`internal/server/versioned_resale_routes.go` 认证 resale group 内注册上述 7 条（注意不与既有 `/resale/*` 通配路由冲突——先 grep 确认 group 内是否有 `/{...}` 通配，确认静态段 `daily-brief`/`advanced-models` 无冲突）。
+4. **前端契约与页面（独立路由页与独立 chunk）**：
+   - `frontend/shared/api-contract/resale.ts` 末尾导出本批全部 `*Transport = components['schemas']['...']` 别名（带 JSDoc 中文注释），`frontend/app/features/resale/api.ts` 以既有 `export type { ... }` 方式同步导出这些类型并保留 `contractClient`/`runContractRequest` 导出。
+   - 新目录 `frontend/app/features/resale/dailyBrief/`：
+     - `dailyBriefTypes.ts`：camelCase UI interface（金额均为 string 元、时间均为 number 秒、bps 为 number，每字段中文 JSDoc）。
+     - `dailyBriefApi.ts`（文件名以 `Api.ts` 结尾）：从 `'../api'` 导入 `contractClient`、`runContractRequest` 与 `*Transport` 类型；导出 7 个 API 函数 `getDailyBriefSettings(options?)`、`putDailyBriefSettings(input, options?)`、`listDailyBriefRuns(limit?, options?)`、`previewDailyBrief(useAI, options?)`、`sendDailyBrief(options?)`、`getAdvancedModelsSnapshot(options?)`、`getBocpdObservation(keyword, minDropBps, options?)`（`options` 类型复用项目现有 `RequestControlOptions` 或 `{ signal?: AbortSignal }`——读 `staleAdviceApi.ts` 头部确认类型名后照抄）；snake_case → camelCase 显式转换，数组字段 `Array.isArray(x) ? x.map(...) : []` 防御。query 传参写法 `{ params: { query: { limit } }, signal }`（`limit` 为 undefined 时省略 query 对象或传空 query——有 query 参数时传 `{ params: { query: ... } }`）。preview body 传 `{ use_ai: useAI }`，send body 传 `{}`（openapi-fetch 对 `required: false` body 支持传 `{}`）。
+     - `dailyBriefHooks.ts`：`useDailyBrief()` 与 `useAdvancedModels()`：
+       - 状态分离：表单 state（`enabled`、`timeInput`、`useAI`、`bocpdKeyword`、`minDropBpsInput`）、服务端设置/历史 runs/预览结果/发送结果、进阶模型 snapshot 与 bocpd 结果、各区块 `loading/saving/previewing/sending/error` state 分开存放，不存可推导值。
+       - `useDailyBrief` 初始 `useEffect` 并行发起 `getDailyBriefSettings` 与 `listDailyBriefRuns`（各自 `AbortController` 或共用一个 controller + generation ref，cleanup 中 abort 并递增 generation ref，晚到响应丢弃）；**绝不自动调 preview 或 send POST**。`useAdvancedModels` 初始 `useEffect` 只拉一次 `getAdvancedModelsSnapshot`（带取消与 generation 防晚到覆盖），**绝不自动调 `getBocpdObservation`**。
+       - 事件 handler：保存设置（`saveSettings` 调 PUT 成功后用返回 settings 更新 `enabled/timeInput` 并清 error；失败展示 `ApiError` 安全 message 或固定中文，不清空表单）；手动预览（`preview` 调 POST preview，成功后覆盖 previewResult）；手动发送（`send` 调 POST send，成功后更新 lastSent 并刷新 runs 列表；409 冲突时展示「已有简报任务正在生成，请稍后再试」并触发一次 runs 刷新）；BOCPD 查询（`runBocpdQuery` 由按钮点击触发，先 abort 上一次未完成 BOCPD 请求并递增 `bocpdGen` ref，关键词输入变化时也 abort 旧 BOCPD 请求避免陈旧结果误导；输入非法（关键词 TrimSpace 空或 >60 字、`min_drop_bps` 非 500–5000 整数）在前端直接设错误提示不发请求）。
+     - 组件 `components/DailyBriefPanel.tsx` 与 `components/AdvancedModelsPanel.tsx`（导出受控展示 + 回调组件或内部直接用 Hook 的自包含面板——**定为自包含面板：各自在组件内调用对应 Hook**，减少 props 透传并方便测试；每个组件只在顶层调用一次 Hook，不在嵌套子组件内重复调 Hook）：固定展示口径提示（压货/待办快照时点、意向计数非触底高意向买家清单、AI 预算未落库说明、进阶模型只读不改价不改仓不清样本、30 单门槛进度 `unreturnedSales/30`、BOCPD 15 批与跌幅门限说明）。所有 React state/setter/解构/const/回调参数/`.map` 参数均有语义中文注释，不在父组件内定义子组件，不做无依据 memoization。
+   - 规范页面 `frontend/app/features/resale/pages/ResaleDailyBrief.tsx`（Wave 2 创建并与 `canonicalPageEntrypoints` 同步）：默认导出 `ResaleDailyBrief`，组合 `<DailyBriefPanel />` 与 `<AdvancedModelsPanel />`。`frontend/app/router/routes.ts` `AppRoute` 加 `'resale-daily-brief'`、`routeByPath` 加 `'/app/resale-daily-brief': 'resale-daily-brief'`；`AuthenticatedShell.tsx` 加 `const ResaleDailyBrief = lazy(() => import('../features/resale/pages/ResaleDailyBrief'))` 与 switch case；`Sidebar.tsx` 在 `resale-profits` 项后加 `{ id: 'resale-daily-brief', icon: ScrollText, label: '每日简报' }`（复用 `lucide-react` 已导入的 `ScrollText`，若未导入则复用已导入的 `Bell` 或 `FileText`，不增加 icons chunk 新导出）；`vite.config.ts` `manualChunks` 在通用规则前加 `'/app/features/resale/pages/ResaleDailyBrief.'` 与 `'/app/features/resale/dailyBrief/'` → `'resale-daily-brief'`；`bundleBoundary.test.ts` 只追加 `'resale-daily-brief': 32 * 1024`（32 KiB 初值，实测后按授权收紧），不动任何既有 key 与 11 页面正则测试。
+
+5. **应用层常量、类型与接口签名完整冻结清单**（Wave 0 在 `daily_brief_types.go` 与 `advanced_models_types.go` 逐字落地，子代理不得增删改导出名称、字段或签名；所有标识符与接口方法参数/返回值均有语义中文注释）：
+   - 常量（应用层包 `resale`）：
+     - 设置键 `UserSettingDailyBriefEnabled = "resale_daily_brief_enabled"`、`UserSettingDailyBriefTime = "resale_daily_brief_time"`；默认时间 `DailyBriefDefaultTime = "09:00"`。
+     - 运行状态 `BriefRunStatusRunning = "running"`、`BriefRunStatusSucceeded = "succeeded"`、`BriefRunStatusFailed = "failed"`；触发来源 `BriefTriggerScheduled = "scheduled"`、`BriefTriggerManual = "manual"`、`BriefTriggerPreview = "preview"`；正文来源 `BriefTextSourceAI = "ai"`、`BriefTextSourceRule = "rule"`。
+     - 运行键前缀 `DailyBriefScheduledRunKeyPrefix = "daily:"`、`DailyBriefManualRunKeyPrefix = "manual:"`；通知幂等键前缀 `DailyBriefIdempotencyPrefix = "daily_brief:"`。
+     - 上限与时间：`DailyBriefScheduledScanUserLimit = 50`、`DailyBriefMaxAttemptsPerDay = 3`、`DailyBriefRetryIntervalSeconds int64 = 600`、`DailyBriefRunsDefaultLimit = 20`、`DailyBriefRunsMaxLimit = 50`、`DailyBriefPressureItemLimit = 10`、`DailyBriefReconcileItemLimit = 10`、`DailyBriefCommentaryMaxRunes = 400`、`DailyBriefPromptSummaryMaxRunes = 200`（单条摘要行最大字符数截断保护）、`DailyBriefTextAIMaxTokens = 800`；`DailyBriefSingleRunTimeout = 45 * time.Second`、`DailyBriefFailWriteTimeout = 5 * time.Second`（`time.Duration` 常量）。
+     - `AIBudgetNote` 固定文案 `DailyBriefAIBudgetNote = "AI 预算请求前拒绝与软拦截未单独落库，上述失败数为模型调用失败而非预算拦截；转卖预算账本当前只记账不熔断"`；`FloorIntentNote` 固定文案 `DailyBriefFloorIntentNote` 取 B.4 句中固定文案。
+     - 进阶模型常量：`AdvancedModelMinUnreturnedSales = 30`、`AdvancedModelConcessionSampleLimit = 20000`、`AdvancedModelProfitSampleLimit = 2000`、`AdvancedModelListedCandidateLimit = 50`、`AdvancedModelLiquidityBranchLimit = 500`、`AdvancedModelMVTHorizonDays = 7`、`AdvancedModelMVTDefaultSwitchCostCents int64 = 300`、`AdvancedModelKellyFractionBps = 2500`、`AdvancedModelKellyMaxFractionBps = 2500`，以及 BOCPD 7 个常量（D.5 已列）。
+   - 哨兵错误：`var ErrDailyBriefRunInProgress = errors.New("已有简报任务正在生成")`。
+   - `type RuntimeStatesFunc func(ctx context.Context) (map[string]string, error)`。
+   - 简报结构体（字段类型逐字固定）：
+     - `DailyBriefSettings{Enabled bool; Time string}`
+     - `BriefWindowMetrics`（16 个 `int64` 字段，见 B.3 冻结清单）
+     - `BriefPressureItem{PurchaseID int64; Title string; PressureDays, ThresholdDays, OverDays int; ExpectedPriceCents, FloorPriceCents, SuggestedPriceCents, ActualDropCents int64; Reason string}`
+     - `BriefReconcileItem{ID int64; CaseType, OrderID string; AmountCents int64; Reason string; UpdatedAtUnix int64}`
+     - `BriefAccountHealth{AccountTotal, AccountEnabled, AccountDisabled, AccountOnline, AccountAuthExpired, AccountRuntimeOther int64; RuntimeAvailable bool; RuntimeNote string}`
+     - `DailyBriefMetrics{WindowStartUnix, WindowEndUnix, SevenDayStartUnix, SevenDayEndUnix int64; RunDate, StatDate string; Yesterday, Last7Days BriefWindowMetrics; FloorIntentAvailable bool; FloorIntentNote string; TaggedConversationCount int64; PressureEnabled bool; PressureThresholdDays, PressureCount int64; PressureItems []BriefPressureItem; ReconcilePendingCount int64; ReconcileItems []BriefReconcileItem; AutomationNeedsReviewCount, AutomationDeadLetterCount int64; DenoiseDegradedBatches7d int64; Accounts BriefAccountHealth; AIBudgetNote string}`
+     - `DailyBriefRun{ID, UserID, WindowStartUnix, WindowEndUnix, SevenDayStartUnix, SevenDayEndUnix, ChannelCount, AttemptCount, StartedAtUnix, FinishedAtUnix, CreatedAtUnix, UpdatedAtUnix int64; RunKey, RunDate, TriggerSource, Status, TextSource, Title, Body, MetricsJSON, AINote, ErrorKind string; Notified bool}`（共 23 个字段对应表 23 列）
+     - `DailyBriefResult{Run DailyBriefRun; Metrics DailyBriefMetrics}`
+     - `DailyBriefScanSummary{ScannedUsers, ClaimedRuns, SucceededRuns, FailedRuns, SkippedRuns int}`
+     - `BriefSalesAggregate{SaleCount, GrossCents, PlatformFeeCents, ExpectedReturnLossCents, UnknownCostSales int64}`
+     - `BriefAIUsageAggregate{ResaleCalls, ResaleFailedCalls, ResaleTotalTokens, AccountCalls, AccountFailedCalls, AccountTotalTokens, DenoiseDegradedBatches int64}`
+     - `PressureCandidateRow{PurchaseID int64; Title string; ListedAtUnix, ExpectedPriceCents, FloorPriceCents int64}`
+     - `BriefCommentaryPrompt{StatDate string; SummaryLines []string}`
+   - 进阶模型补充结构体（其余 `JSModelResult`/`JSCategoryItem`/`MVTModelResult`/`MVTSignalItem`/`KellyModelResult`/`KellyCategoryItem`/`BOCPDResult`/`CategorySaleSample` 字段按 D.2–D.5 所列名称与类型逐字定义；其中 `BOCPDResult` 字段类型固定为 `Keyword string; MinDropBps int; TotalBatches int64; ObservedBatches int; WindowBatchLimit int; RequiredBatches int; Status string; ChangeProbBps int64; ReferenceMedianCents int64; LatestMedianCents int64; DropBps int64; Alert bool; Reason string`，`MVTSignalItem` 字段类型固定为 `PurchaseID int64; Title, Category string; PressureDays int; KM7DaySellProbBps int64; ClearPriceCents, ClearProceedsCents, ExpectedNetCents, ExpectedHold7dProfitCents, LiquidateReinvest7dGainCents, MarginalAdvantageCents int64; Action, Reason string`）：
+     - `SoldProfitSample{Category string; AmountCents, BuyPriceCents, BuyShippingCents, SellShippingCents int64}`（adapter SQL：`SELECT COALESCE(p.category,''), s.amount_cents, COALESCE(p.buy_price_cents,0), COALESCE(p.buy_shipping_cents,0), COALESCE(p.sell_shipping_cents,0) FROM resale_sales s LEFT JOIN resale_purchases p ON p.id=s.purchase_id AND p.user_id=s.user_id WHERE s.user_id=? AND s.returned=0 ORDER BY s.sold_at_unix DESC, s.id DESC LIMIT ?`）
+     - `ListedCandidateRow{PurchaseID int64; Title, Category string; ListedAtUnix, ExpectedPriceCents, FloorPriceCents, BuyPriceCents, BuyShippingCents, SellShippingCents int64}`（adapter SQL：`SELECT id, COALESCE(title,''), COALESCE(category,''), listed_at_unix, expected_price_cents, floor_price_cents, buy_price_cents, buy_shipping_cents, sell_shipping_cents FROM resale_purchases WHERE user_id=? AND status='listed' AND listed_at_unix>0 ORDER BY listed_at_unix ASC, id ASC LIMIT ?`，另发同 WHERE `SELECT COUNT(*)` 得 `totalListed`）
+     - `DenoiseBatchPoint{MedianCents, LatestSampledAtUnix, CreatedAtUnix int64; Degraded bool}`（adapter 委托 `store.ResaleDenoiseBatches` 取 `CountBatches` 与 `ListRecentBatches(ctx, userID, kw, BOCPDMaxWindowBatches)` 后反转为旧→新顺序）
+     - `AdvancedModelsSnapshot{UnreturnedSales, RequiredSales int64; GateReached, Truncated bool; Warnings []string; JamesStein JSModelResult; MVT MVTModelResult; Kelly KellyModelResult}`
+     - `MVTModelResult{Status, Reason string; ShopDailyReturnBps, AvgHoldSeconds int64; TurnoverSampleCount, ProfitSampleCount int; SwitchCostCents int64; Items []MVTSignalItem}`（`ShopDailyReturnBps`/`AvgHoldSeconds` 为 `int64`，`TurnoverSampleCount`/`ProfitSampleCount` 为 `int`，DTO 转 int64）
+   - 消费方接口（定义在应用层，adapter 实现）：
+     - `DailyBriefTextAI`（1 方法）：`GenerateBriefCommentary(ctx context.Context, userID int64, prompt BriefCommentaryPrompt) (string, error)`
+     - `DailyBriefNotifier`（1 方法）：`NotifyDailyBrief(ctx context.Context, userID int64, title, body, runKey string) (int, error)`
+     - `DailyBriefStore`（17 方法，签名逐字固定）：
+       1. `GetDailyBriefSettings(ctx context.Context, userID int64) (DailyBriefSettings, error)`
+       2. `SaveDailyBriefSettings(ctx context.Context, userID int64, settings DailyBriefSettings) error`
+       3. `ClaimScheduledBriefRun(ctx context.Context, userID int64, runKey, runDate string, nowUnix int64) (DailyBriefRun, bool, error)`
+       4. `CreateManualBriefRun(ctx context.Context, run DailyBriefRun) (DailyBriefRun, error)`
+       5. `CompleteBriefRun(ctx context.Context, runID int64, title, body, textSource, aiNote, metricsJSON string, windowStartUnix, windowEndUnix, sevenDayStartUnix, sevenDayEndUnix, finishedAtUnix int64) error`
+       6. `UpdateBriefRunNotification(ctx context.Context, runID int64, channelCount int64, notified bool, updatedAtUnix int64) error`
+       7. `FailBriefRun(ctx context.Context, runID int64, errorKind string, finishedAtUnix int64) error`
+       8. `ListBriefRuns(ctx context.Context, userID int64, limit int) ([]DailyBriefRun, error)`
+       9. `ListDailyBriefEnabledUserIDs(ctx context.Context, limit int) ([]int64, error)`
+       10. `GetWindowSalesAggregate(ctx context.Context, userID, startUnix, endUnix, defaultSellShippingCents int64, platformFeeBps, returnLossBps int) (BriefSalesAggregate, error)`
+       11. `GetWindowReturnAggregate(ctx context.Context, userID, startUnix, endUnix int64) (lossCents, lossRows, returnedSaleCount int64, err error)`
+       12. `ListPressurePurchaseCandidates(ctx context.Context, userID, nowUnix int64, thresholdDays, limit int) (int64, []PressureCandidateRow, error)`
+       13. `GetReconcileSummary(ctx context.Context, userID int64, limit int) (int64, []BriefReconcileItem, error)`
+       14. `CountAutomationIssues(ctx context.Context, userID int64) (int64, int64, error)`
+       15. `GetAIUsageSummary(ctx context.Context, userID, windowStartUnix, windowEndUnix, sevenDayStartUnix int64) (BriefAIUsageAggregate, error)`
+       16. `CountTaggedConversations(ctx context.Context, userID, startUnix, endUnix int64) (int64, error)`
+       17. `GetAccountHealthBase(ctx context.Context, userID int64) (total, enabled, disabled int64, enabledCookieIDs []string, err error)`
+     - `AdvancedModelsStore`（6 方法，签名逐字固定）：
+       1. `CountUnreturnedSales(ctx context.Context, userID int64) (int64, error)`
+       2. `ListLiquidityObservations(ctx context.Context, userID, nowUnix int64) ([]LiquidityRow, error)`
+       3. `ListCategoryConcessionSamples(ctx context.Context, userID int64, limit int) ([]CategorySaleSample, int64, error)`（返回非 nil `rows` 与该用户 `resale_sales` 全部行精确 `COUNT(*)` 即 `totalAllSales`；明细 SQL：`SELECT COALESCE(p.category,''), s.amount_cents, COALESCE(p.expected_price_cents,0), s.returned FROM resale_sales s LEFT JOIN resale_purchases p ON p.id=s.purchase_id AND p.user_id=s.user_id WHERE s.user_id=? ORDER BY s.sold_at_unix DESC, s.id DESC LIMIT ?`，`s.returned` 在三方言迁移 `00069` 中均为整数列（SQLite/PG `INTEGER`、MySQL `TINYINT(1)`），SQL 用 `s.returned` 原样 SELECT、Go 扫入 `int64` 后转 `!=0` 布尔，`WHERE s.returned=0` 与 `s.returned` 原值比较跨方言安全）
+       4. `ListSoldProfitSamples(ctx context.Context, userID int64, limit int) ([]SoldProfitSample, error)`
+       5. `ListListedCandidatesForMVT(ctx context.Context, userID, nowUnix int64, limit int) ([]ListedCandidateRow, int64, error)`
+       6. `GetDenoiseBatchSeries(ctx context.Context, userID int64, keyword string) (int64, []DenoiseBatchPoint, error)`
+   - 构造器与导出服务方法签名（`DailyBriefService` 7 方法 + `AdvancedModelsService` 2 方法 + 6 个纯函数）：
+     - `NewDailyBriefService(store DailyBriefStore, costs CostSettingsRepository, textAI DailyBriefTextAI, notifier DailyBriefNotifier, runtimeStates RuntimeStatesFunc, clockFn func() int64) (*DailyBriefService, error)`：`store == nil || costs == nil` 返回非 nil error；`clockFn == nil` 回落 `time.Now().Unix`；`textAI/notifier/runtimeStates` 允许 nil。`s.costs.GetCostSettings(ctx, userID)` 遇 `errors.Is(err, ErrCostSettingsNotFound)` 回落 `CostSettings{UserID: userID}`（`ErrCostSettingsNotFound` 已核实定义在 `purchases.go:148`），其它 error 向上返回触发失败处理。
+     - `NewAdvancedModelsService(store AdvancedModelsStore, costs CostSettingsRepository, clockFn func() int64) (*AdvancedModelsService, error)`：`store == nil || costs == nil` 返回非 nil error；`clockFn == nil` 回落 `time.Now().Unix`；`AdvancedModelsStore` 不含 `GetCostSettings`（统一走 `costs`）。
+     - `DailyBriefService` 导出方法：`GetDailyBriefSettings`、`UpdateDailyBriefSettings`、`ListDailyBriefRuns`、`PreviewDailyBrief`、`SendDailyBrief`、`RunScheduledScan`、`Start`、`Close`（签名与 E.3 端口及 C.1 生命周期签名一致，共 8 个导出方法）。
+     - `AdvancedModelsService` 导出方法：`GetAdvancedModelsSnapshot(ctx context.Context, userID int64) (AdvancedModelsSnapshot, error)`、`GetBOCPDObservation(ctx context.Context, userID int64, keyword string, minDropBps int) (BOCPDResult, error)`。
+     - 纯函数（不读时钟、不调端口、不改入参切片）：`DailyBriefWindows`、`ComputeCategoryJSObservations`、`ComputeMVTSignals`、`ComputeFractionalKelly`、`ComputeLowFrequencyBOCPD`，以及未导出 `buildRuleCommentary`、`buildBriefCommentaryPrompt`、`renderBriefBody`（供本包测试直接调用）。
+
+**F. 频率、资源与硬上限声明（防风控与防扇出）**
+
+1. **MTOP 与平台请求**：本批一切路径新增 MTOP 请求 **0 次**（不改 `internal/xianyu/mtop/` 与 `pacer.go`）。HTTP 设置查询/保存、runs 查询、preview、send、进阶模型 snapshot、BOCPD 查询与去噪快照读取全部只查本地 DB，0 MTOP、0 WebSocket 出站、0 平台商品搜索/改价/下架/发货调用。真实闲鱼平台业务调用在本批验证中保持 **0 次**。
+2. **AI 请求上限**：
+   - 仅 `DailyBriefService` 生成简报且 `allowAI=true`（定时认领成功、手动 `SendDailyBrief`、手动 `PreviewDailyBrief(useAI=true)`）时尝试调用 `DailyBriefTextAI.GenerateBriefCommentary` **最多 1 次**；适配器内部以 `context.WithTimeout(ctx, ResaleTextCompletionTimeout)`（30s）发起 **1 次** OpenAI 兼容文本 chat completion HTTP，`max_tokens=800`，**0 重试、0 并发扇出**。
+   - `PreviewDailyBrief(useAI=false)`、AI 端口未装配、HTTP 失败、超时、返回非 JSON、空 `commentary` 或合规校验不通过时：绝不再发起第二次模型调用；应用层直接回退确定性规则文案并置 `TextSource="rule"` 与对应中文 `AINote`。失败尝试仍按既有账本如实记 1 次 `failed`（若已发出 HTTP），本地前置拒绝（如 `userID<=0`、未配置 AI）不发 HTTP。
+   - 进阶模型 snapshot、BOCPD 查询、去噪批次序列查询 **0 次 AI 请求**。去噪批次快照本身不调用模型：用户在既有页面主动点击行情去噪仍沿用既有 `DenoiseMarketSamples`（单次流程至多既有规则/AI 判定，0 平台搜索 MTOP）；新增的 `MarketDenoiseSnapshotSink` 只是在该流程成功返回前做一次本地 SQL 幂等 `INSERT`，0 AI、0 MTOP。
+3. **SQL 与扫描硬上限表**：
+
+| 项目 | 单次硬上限 / 频率 | 说明 |
+| --- | --- | --- |
+| 定时调度扫描周期 | 每 `60s` 一次（启动即扫一次） | 单实例 `running` CAS 防重叠；进程内 `Start` 幂等只起 1 个 goroutine |
+| 单次扫描启用用户数 | `≤ 50` | `ListDailyBriefEnabledUserIDs` SQL `LIMIT 50` |
+| 单用户简报生成超时 | `45s` | 每次执行独立 `context.WithTimeout`；`FailBriefRun` 用 `context.WithoutCancel` 派生 `5s` 超时写失败态 |
+| 定时自动尝试次数 | 每用户每 `run_date` `≤ 3` 次（含首次与 stale `running` 接管） | `attempt_count >= 3` 不再认领 |
+| 定时重试 / 租约间隔 | `≥ 600s`（10 分钟） | `nowUnix - started_at_unix < 600` 拒绝认领；`succeeded` 当日永不重跑 |
+| 手动发送 / 预览 | 手动触发、单实例同时 `≤ 1` 个 | 手动发送每次新建独立 `manual:<hex32>` 行；不受每日 3 次限制但受 `running` CAS 串行化 |
+| 压货计数与明细 | 精确 `COUNT(*)` + 明细 `LIMIT 10` | SQL 预筛单行连续条件 `WHERE user_id=? AND status='listed' AND listed_at_unix>0 AND (? - listed_at_unix) >= ?`（参数 `nowUnix, int64(thresholdDays+1)*86400`），与 `BuildPressureAdvice` 的 `floorDivide(...) > thresholdDays` 在整数秒下严格等价（刚好 `threshold` 整天不算压货） |
+| 对账待办计数与明细 | 精确 `COUNT(*)` + 明细 `LIMIT 10` | `WHERE user_id=? AND status='pending'` |
+| runs 历史列表 | 默认 `20`，允许 `[1, 50]`，SQL `LIMIT ?` | `ORDER BY id DESC` |
+| BOCPD 序列长度 | 最近 `60` 批；参考中位数取最新批之前最近 `14` 批 | 另发同条件 `SELECT COUNT(*)` 得精确 `totalBatches`；最少 `15` 批才计算变点 |
+| 去噪批次幂等唯一键 | `(user_id, keyword, latest_sampled_at_unix)` 唯一索引 | 同一批样本重复去噪触发 `INSERT IGNORE` 幂等忽略，不虚增 BOCPD 批数 |
+| 品类让幅明细样本 | `LIMIT 20000` + 全表精确 `COUNT(*)` | 截断时 `Truncated=true` 并在 `Warnings` 明示 |
+| 利润样本明细 | `LIMIT 2000` | `len(rows)==2000` 时标 `Truncated=true` 并附 `Warnings` |
+| MVT 在售候选明细 | `LIMIT 50` + 同条件精确 `COUNT(*)` | `int64(len(rows)) < totalListed` 时标 `Truncated=true` |
+| KM 流动性观测 | 沿用既有 `ResaleSales.ListLiquidityObservations`（已售分支 `≤500` + 右删失分支 `≤500`） | 命中 500 边界时在 `Warnings` 明示「非全量历史」，不改既有仓储上限 |
+
+4. **无扇出声明**：本批所有新增 SQL 均为按 `user_id`（必要时加 `cookie_id`/`keyword`/`status`/时间范围）过滤的单条索引范围、`COUNT` 或条件 `SUM` 查询；**禁止**「列表行数 × 每行一次 SQL」的循环查询（压货候选的 `BuildPressureAdvice` 与四模型的计算全是已物化切片上的纯内存计算）；**禁止**无 `LIMIT` 拉取明细行；批量扫描单次最多触达 50 个用户且逐个串行处理，绝不并发扇出用户任务。
+
+**G. 禁改红线、不可变业务规则与分层边界**
+
+1. **以下红线文件与目录保持 0 改动（提交前逐字节 diff 断言）**：
+   - 滑块冻结 7 文件：`internal/browser/slider.go`、`slider_test.go`、`token_captcha.go`、`token_captcha_test.go`、`token_captcha_fallback.go`、`token_captcha_fallback_integration_test.go`、`token_captcha_orchestrator_test.go`，以及 `docs/slider-captcha-frozen-spec.md`；
+   - `internal/xianyu/mtop/` 全部文件（含 `pacer.go`；`downshelf_live_probe_test.go` 永不入库）；
+   - 砍价与发货红线：`internal/automation/bargain_pending.go`、`free_shipping_action.go`、`physical_shipment_gate.go`；
+   - 计划与入口规则：`docs/architecture/refactoring-master-plan.md`、`AGENTS.md`；
+   - 本批不改既有业务算法文件：`internal/application/resale/screening.go`、`profit.go`、`profits.go`、`stale_ladder.go`、`managed_reprice*.go`、`reprice.go`（只读调用其中的 `BuildPressureAdvice`、`CalculateProfit`、`liquiditySurvivalByCategory` 等既有函数）；不修改 `internal/automation/` 其它文件。
+2. **不可变业务规则保持原样**：
+   - 砍价免拼与自动发货严格顺序不变：收到「待刀成」只按账号「自动免拼」开关免拼，禁发卡/发模板/确认发货；收到「已成功小刀，待发货」才按付款后规则发卡/模板；发卡或模板成功后才按「自动确认发货」开关普通确认发货；兜底任务不抢跑、不调用免拼接口。本批简报只读统计本地 DB 计数，不触发任何自动化动作。
+   - 实物发货门禁保持原样：系统不提供真实物流发货接口（`NewUnconsign: true`），不在线调用平台确认发货物流；手动填写单号发货不受该门禁约束的既有行为不改。
+   - 本批不触发任何改价、下架、改标题/描述、清空或替换 `resale_market_samples` 行情样本、调整 `max_buy_price_cents` 过滤或初始让价阶梯的写操作。
+3. **架构分层硬约束**：
+   - `internal/db` 不 import `internal/application/...` 或 `internal/server`；SQL 与行结构只在 `internal/db`。
+   - 应用层（`internal/application/resale`）只依赖自身定义的窄接口与本地纯函数，不 import `internal/db`、`internal/adapter`、`net/http`（`*ValidationError` 复用本包既有类型）；应用层测试（`package resale`）**禁止 import `internal/xianyu/mtop`**。
+   - `internal/adapter` 只做 DB 行/接口类型转换与外部 AI/通知适配，不重新实现窗口毛利公式；`internal/server` 新增生产 `.go` 文件**禁止 import `internal/db`**，只通过 `ResaleDailyBriefPort`/`ResaleAdvancedModelsPort` 与 `resaleapp` DTO 交互。
+   - 账号健康只读查询只 SELECT `cookies.id` 与条件计数，**绝不 SELECT、解密或返回 Cookie/Token 值**；简报 AI 提示词绝不包含商品标题、采购单/订单 ID、买家标识、聊天正文、Cookie 或密钥。
+
+**H. 组合根接线、生命周期与工程门禁**
+
+1. **`internal/composition/application_services.go` 行数硬预算**（当前实测 778 行，目标净增 `≤11` 行使总行数 `≤789 < 800`）：
+   - `Services` 私有字段区新增 2 个字段（各带 1 行中文注释，共 +4 行）：`resaleBriefPorts ResaleBriefTransportPorts`（转卖简报与进阶模型 HTTP 端口聚合）、`resaleBriefWorker lifecycleapp.Component`（转卖每日简报定时生命周期组件，未装配时为 nil）；
+   - `TransportPorts` 新增 1 个嵌入字段 + 1 行注释（共 +2 行）：`ResaleBriefTransportPorts`；
+   - `LifecycleComponents()` 的 `return components` 前追加 3 行（2 行逻辑 + 1 行中文注释）：
+     ```go
+     if services.resaleBriefWorker != nil {
+         components = append(components, lifecycleapp.NamedComponent{Name: "resale-daily-brief", Component: services.resaleBriefWorker})
+     }
+     ```
+   - `New` 尾部既有 `buildResaleManagedRepriceServices(dependencies, services)` 调用之后新增 2 行（1 行中文注释 + `buildResaleDailyBriefServices(dependencies, services)`）；
+   - 既有 `return TransportPorts{...}` 字面量末尾行内追加 `ResaleBriefTransportPorts: services.resaleBriefPorts,`（**+0 行**）。
+   - 若实改发现超过 +11 行，把 `LifecycleComponents` 追加与注释紧凑合并仍须保证文件总行数 `<800` 且 commentlint 全过。
+2. **新文件 `internal/composition/application_services_resale_daily_brief.go`（`<800` 行）**：
+   - 定义 `ResaleDailyBriefPort`（5 方法签名与 `server` 包接口逐字一致）、`ResaleAdvancedModelsPort`（2 方法签名逐字一致）、`ResaleBriefTransportPorts` struct（字段 `ResaleDailyBrief ResaleDailyBriefPort`、`ResaleAdvancedModels ResaleAdvancedModelsPort`）。
+   - `buildResaleDailyBriefServices(dependencies Dependencies, services *Services)`：
+     - 若 `dependencies.ResaleDependencies == nil`：只 `slog.Warn`（使用 `dependencies.Logger`，为 nil 时用 `slog.Default()`）并返回，保持 `services.resaleBriefPorts` 两接口严格 `== nil`、`services.resaleBriefWorker == nil`，不阻断服务启动。
+     - 通过 `dependencies.ResaleDependencies` 在 `internal/adapter/resale_brief_dependencies.go` 新增的三个工厂方法获取 `NewResaleDailyBriefRepository()`、`NewResaleAdvancedModelsRepository()`（若同一 adapter struct 同时实现两接口可共用一个工厂 `NewResaleBriefStore()` 返回具体指针，再分别赋给应用层接口——**定为 `NewResaleBriefRepository()` 返回 `*ResaleBriefRepository`，该具体类型同时实现 `DailyBriefStore` 与 `AdvancedModelsStore` 两个接口**）、`NewResaleBriefAIConfigReader()`；`ResaleBriefTextAI` 通过包级构造函数 `NewResaleBriefTextAI(reader ResaleBriefAIConfigReader) *ResaleBriefTextAI` 构造。
+     - `NewDailyBriefService` 与 `NewAdvancedModelsService` 返回 err 时只记 Warn 并返回（接口字段保持严格 nil）。
+     - 通知器：`dependencies.Notifier`（`*notify.Notifier`）传给 `adapter.NewResaleDailyBriefNotifier(dependencies.Notifier)`；若 `dependencies.Notifier == nil`，该适配器内部判 nil 返回 `(0, nil)`，简报照常落库 `succeeded`、`notified=false`。
+     - 运行时状态端口：`dependencies.AccountRuntime`（`*accountapp.RuntimeService`）非 nil 时构造闭包调用 `dependencies.AccountRuntime.RuntimeStatuses(ctx)`（已核实存在于 `internal/application/account/runtime_service.go:91`，返回 `map[string]accountapp.RuntimeStatus`），把每个 `status.State` 映射为 `map[string]string` 返回；为 nil 时传 nil `RuntimeStatesFunc`。
+     - **防 typed-nil**：所有 adapter/service 具体指针在赋给接口字段（`DailyBriefStore`、`DailyBriefTextAI`、`DailyBriefNotifier`、`ResaleDailyBriefPort`、`ResaleAdvancedModelsPort`）前显式判 `!= nil`。
+     - `services.resaleBriefWorker = dailyBriefSvc`；`services.resaleBriefPorts = ResaleBriefTransportPorts{ResaleDailyBrief: dailyBriefSvc, ResaleAdvancedModels: advancedSvc}`。
+   - `internal/composition/runtime/server_dependencies.go` 的 `NewApplicationPorts` 字面量同步填 `ResaleDailyBrief: ports.ResaleDailyBrief`、`ResaleAdvancedModels: ports.ResaleAdvancedModels`（`ports` 类型为 `composition.TransportPorts`，若其结构不同先读该文件 215–240 行照抄相邻嵌入字段写法）。
+3. **通用工程门禁**：
+   - 所有新增/修改生产 `.go` 文件 `<800` 行（测试文件同样保持 `<800` 行，超出拆文件）；复杂函数拆未导出 helper（每个 helper 有中文注释）。
+   - 后台 goroutine 与并发状态必须注释 owner、Context 来源、取消路径、`wg`/`doneCh` 等待路径、`Close` 幂等与锁顺序（`startMu` 不跨任何 DB/网络/等待 I/O）。
+   - 所有新增或修改的函数、方法、匿名函数、参数、返回值、package 变量、常量、结构体字段、局部变量、`:=`、多变量声明、range key/value、`ok`、闭包参数、测试函数内局部变量全部写**语义化中文注释**（解释业务含义/单位/生命周期/并发/边界，禁止「err 表示错误」「x 表示数量」式占位）；导出标识符文档注释以标识符名开头。
+   - 前端所有 `useState` state/setter、`useRef`、解构变量、回调参数、`.map`/`.filter` 参数均写中文注释；组件不在父组件内定义；派生值不存 state；异步 effect 均有 abort/generation 防陈旧覆盖。
+   - OpenAPI 是 `/api/v1` 唯一契约源：改 `api/openapi.yaml` 后必须跑 `npm --prefix frontend run api:generate` 重新生成 `frontend/shared/api-contract/generated/schema.ts`（生成文件只读不手改），再过 `api:check` 与 `go run ./tools/apicheck`，真实 handler 测试过 `assertOpenAPISuccessResponse` 并注册进 `openapi_response_contract_test.go` 的 `scenarios`。
+   - HTTP JSON 字段名**零个 `_cents` 后缀**、金额一律 `resaleapp.FormatCents` 元字符串；Unix 时间字段不带 `_unix` 后缀但 description 注明 Unix 秒；数组字段恒非 null；所有 property 写中文 `description` 与合法 `example`，除 `ResaleDailyBriefPreviewRequest.use_ai` 外所有字段进 `required` 且每个 `required` 项都存在于 `properties`。
+
+**I. 分层测试清单与 5 项变异测试目标**
+
+1. **`internal/db`（临时 SQLite 库，测试名前缀 `TestResaleDailyBriefStore` / `TestResaleDenoiseBatchesStore` / `TestResaleBriefMigration`）**：
+   - 迁移 `00080`：`goose.DownTo` 到 79 两表消失、`goose.UpTo` 到 80 两表与全部索引存在，三方言列/索引对齐由 `migrationcheck` 校验；
+   - 认领全状态机：无行新建（`attempt_count=1, status=running`）；`succeeded` 拒绝（即便已过 600s）；10 分钟（600s）租约内拒绝（含 599s 拒绝、600s 整允许）；`failed` 距上次 `started_at_unix` 不足 600s 拒绝；`attempt_count>=3` 拒绝（含 stale running）；stale `running` 过期接管后 `attempt_count` 递增 1；跨日新 `run_key` 互不影响；并发双 goroutine 认领同一 `user_id+run_key` 最多 1 个 `claimed=true`（或新建冲突回退后读到 running 行返回 `claimed=false`，无 SQLite 事务内报错）；`CompleteBriefRun` 把 `running` 改 `succeeded` 后再次 `FailBriefRun` 不覆盖 `succeeded`（`WHERE status='running'`）；`UpdateBriefRunNotification` 回写 `channel_count/notified`。
+   - 窗口半开区间边界：`sold_at_unix == start` 计入、`sold_at_unix == end` **不计入**、`start-1` 不计入；`returned=1` 不计 `SaleCount` 但计入 `ReturnedSaleCount`；`resale_returns.actual_loss_cents` 按 `occurred_at_unix` 半开窗口计入 `lossCents/lossRows`（与 `profits.go` 既有「全部退货记录都计入实际损失」口径一致，不按 `kind` 过滤）；缺失/跨用户采购单关联计入 `UnknownCostSales` 且买入成本按 0；`p.sell_shipping_cents=0` 时用 `defaultSellShippingCents` 兜底、非 0 时用自身运费；费率 bps 负数钳 0、超 10000 钳 10000、金额超 `maxScreeningAmountCents` 截断后计费。
+   - 压货预筛：刚好 `thresholdDays` 整天（`(thresholdDays)*86400` 秒）**不入选**，`thresholdDays*86400 + 1` 秒入选；`thresholdDays<=0` 返回 `(0, 非nil空切片, nil)`；明细上限 `limit` 生效且 `totalCount` 仍为精确总数。
+   - `ai_conversations` 窗口边界：用 UTC 字符串 `time.Unix(ts,0).UTC().Format("2006-01-02 15:04:05")` 插入 `created_at`，锁定 `>= start AND < end`；`COALESCE(intent,'')=''` 不计；同 `(cookie_id, chat_id)` 多条非空 intent 只计 1；`conv.user_id` 伪造他人平台 ID 不影响归属（只按 `JOIN cookies c ON c.id=conv.cookie_id AND c.user_id=?` 归属本地用户）。
+   - 对账与自动化问题计数：`status='pending'` 计入对账；`automation_runs` 必须 `ar.status='needs_review' AND r.deleted_at IS NULL`（`LEFT JOIN automation_rules r ON r.id=ar.rule_id`）且 `c.user_id=?` 才计 `needs_review`；`automation_pending_tasks` 必须 `apt.status='dead_letter'` 且 `c.user_id=?` 才计 `dead_letter`。
+   - `UserChannelsForUser`：解密 `nc.config`（用既有加密 helper 写入）、`c.user_id=? AND mn.enabled=1 AND nc.enabled=1`、不跨用户泄露、无渠道返回非 nil `[]`；`ListEnabledDailyBriefUserIDs` 只返回 `key='resale_daily_brief_enabled' AND value='true'` 的用户、上限截断到 50、无结果非 nil；`resale_ai_usage` 新任务类型 `resale_brief` 可入账而 `text` 仍被拒。
+   - `AppendBatch` 同 `(user_id, keyword, latest_sampled_at_unix)` 二次插入返回 `inserted=false` 且行数不增；不同 `latest_sampled_at_unix` 各自成行；`ListRecentBatches` 按 `id DESC` 返回且 `limit` 生效；`CountBatches` 精确。
+2. **应用层（fake 仓储/AI/通知器，fake 类型名前缀 `fakeBrief`/`fakeAdv`，测试不 import `mtop`、不裸写 SQL）**：
+   - `DailyBriefWindows` 东八区跨月、跨年、UTC 深夜（如 UTC 16:30 = 东八区次日 00:30）窗口边界与 `RunDate/StatDate`；
+   - `buildRuleCommentary` 各优先级分支（有压货优先提压货、其次对账/自动化人工待办、再次 7 日净利正负与昨日成交）与字数合规；
+   - AI 合规校验：空串、401 rune 超长、含 `http://`/`https://`/`www.`/`微信`/`vx`/`QQ`（大小写混合）均回退 `rule` 且 `aiNote` 不含敏感错误原文；合法 AI 文本置 `ai` 且 `aiNote=""`；AI 返回 error 回退 `rule`；`PreviewDailyBrief(useAI=false)` 对 fake AI 调用次数 **0**；
+   - 严格顺序：fake 记录事件序列，断言 `CompleteBriefRun` 先于 `NotifyDailyBrief`，`NotifyDailyBrief` 先于 `UpdateBriefRunNotification`；`channelCount=0` 时 `Notified=false` 且 `Status=succeeded`；`NotifyDailyBrief` 返回 error 时 `Status` 仍 `succeeded`、`Notified=false`；`UpdateBriefRunNotification` 返回 error 时仍返回成功结果且 `Run` 内存视图带本次 `ChannelCount/Notified`；
+   - `FailBriefRun` 上下文：模拟原 ctx 在指标读取或 `CompleteBriefRun` 阶段被取消/超时，断言 `FailBriefRun` 收到的 `ctx.Err()==nil`（`context.WithoutCancel` 生效）且带超时 deadline、`error_kind` 分类正确（指标 DB 错误 `store_error`、context canceled `canceled`、deadline `timeout`、JSON 失败/未知 `render_error`）；
+   - `running` CAS：手动占住执行期间并发调用 `PreviewDailyBrief` 与 `SendDailyBrief` 返回 `ErrDailyBriefRunInProgress`，定时扫描该用户 `SkippedRuns++` 且未调用 `ClaimScheduledBriefRun`；
+   - 生命周期：`Start` 重复调用只启动 1 个 goroutine；未 `Start` 直接 `Close` 返回 nil；`Start` 后 `Close` 幂等多次调用返回 nil 且 goroutine 退出无泄漏；`Close` 传入已取消 ctx 在已退出时仍返回 nil；`RunScheduledScan` 未到点不调用认领、`SkippedRuns` 只统计到点未执行项、单用户 `GetDailyBriefSettings`/生成失败不影响下一用户、`ScannedUsers` 与 `ClaimedRuns == SucceededRuns + FailedRuns` 恒等、ctx 取消提前停止并返回 `ctx.Err()`；
+   - 压货边界：`PressureDays<=0` 时 `PressureEnabled=false` 且 `PressureCount=0`/`PressureItems=[]`（0 次候选查询）；`PressureDays>100000` 截为 100000；`ExpectedPriceCents` 未校准（0）时 `BuildPressureAdvice` 返回 `ok=false` 的行不产出 item；
+   - `GetAdvancedModelsSnapshot` 门槛：29 笔未退货成交时 `GateReached=false`、三模型 `Status="locked"`、三模型 `Items` 均为非 nil `[]`（JSON 序列化为 `[]` 非 `null`）、`Warnings` 含固定只读声明；30 笔解锁进入计算；`Warnings` 对空类目/500 边界/截断按序追加；`Truncated` 三种触发各自覆盖；
+   - JS 手算对拍：独立手算（或用测试内独立公式重新算，不调用被测 helper）核对 `K=1` 得 `insufficient_categories` 且 `Shrunk==Raw`、`K=0` 得 `insufficient_category_samples`、`K=2/3` 时 `c=0`（`K=3` 验证 `K-3=0`）、`n_i=1` 组使用 `sp2`、全部组内方差为 0 时 `sp2` 下限 1.0 不除零、`c` 夹 `[0,1]`、`Items` 按 `Category` 字典序排序、入参 `samples` 切片内容未被修改、`TotalSales` 含退货与缺期望价行而 `SampleCount` 只含有效让幅行；
+   - MVT：无已售耗时 `insufficient_turnover`、无正买入资金 `insufficient_turnover` 时 `Items=[]`；缺出清价（底价与期望价均 `<=0`）item `Action="hold"` 且金额 0；`marginal > 0` 得 `liquidate`、差 1 分边界（`marginal == 0` 与 `marginal == 1`）与 `marginal < 0` 得 `hold`；负 `shopDailyReturnBps` 正常参与再投资收益计算；KM 7 日概率为 0 时 `ExpectedHold7dProfitCents=0`；`nowUnix < ListedAtUnix` 时 `PressureDays=0`；
+   - 凯利：`varEff` 下限 `0.0025`（全同收益率样本 `VolatilityBps` 对应 `sqrt(0.0025)=5%` 即 `500` bps）、`fFrac` 夹在 `[0,0.25]`（大正均值触发 `FractionKellyBps<=2500` 封顶）、负均值得 `FractionKellyBps=0` 与 `SuggestedCapCents=0`、`n_c<2` 得 `SuggestedCapCents=hardCap` 不压硬上限、`hardCap=0` 时 `SuggestedCapCents=0` 且 `HardCapConfigured=false`、`suggested <= hardCap` 且满足 `±1` 分舍入容差、无 `ready` 品类时顶层 `Status="insufficient_category_samples"`；
+   - BOCPD：14 批 `insufficient_batches`、15 批进入计算（`Status` 为 `normal` 或 `alert`）、跌幅不足（`dropBps < minDropBps`）即便概率达标也不告警、概率不足不告警、双达标构造序列产生 `alert`、最新价高于参考中位数时 `dropBps < 0`、`mediansCents` 入参切片不被修改、`<=0` 中位数被过滤且不计入 `ObservedBatches`、参考中位数只取最新一批之前最近 14 批（不含最新批本身）；`minDropBps` 服务层越界（499、5001）返回 `*ValidationError`、关键词空或 >60 rune 返回 `*ValidationError`。
+3. **`internal/adapter`（`httptest` 与临时 SQLite）**：
+   - `ResaleBriefTextAI`：`userID<=0` 拒绝且 0 HTTP；AI 未配置时返回 error 且 0 HTTP、不记账（或按既有 `recordResaleAIUsageFor` 空模型行为以测试锁死并说明）；`httptest` 服务断言请求 `model` 优先 `ai_light_model`（为空回退 `ai_model`）、`max_tokens=800`、响应只解析 `commentary` 字符串；**成功路径恰好 1 次 HTTP 请求、0 重试**；HTTP 500、响应非 JSON、缺 `commentary`/`commentary` 为空串时返回 error 且账本记 `task_type='resale_brief'` 与受控 `error_kind`（不存响应原文）；提示词载荷中不含商品标题/订单号（测试注入含标题的 metrics 不可达，因为端口入参只有 `BriefCommentaryPrompt`）；
+   - 仓储适配器临时 SQLite 集成：`userID` 隔离、金额元/分只在本层透传 Cents、时间字符串/JSON 解析、`GetDailyBriefSettings` 脏时间回退 `"09:00"`、`SaveDailyBriefSettings` 幂等覆盖两个 `user_settings` 键、所有切片返回非 nil、不 import `database/sql`（测试也不绕过仓储）；
+   - 通知适配器：`notifier==nil` 返回 `(0, nil)`；非 nil notifier 配临时 SQLite outbox 验证写入 `notification_outbox` 的 `event_type='resale_daily_brief'`、`idempotency_key='daily_brief:<runKey>'`、重复同键入队不新增 outbox 行；
+   - 去噪快照 sink 与 `market_denoise.go` 钩子：`market_denoise` 未装配 sink 时原 `DenoiseMarketSamples` 行为完全不变；装配 fake sink 时验证 `MedianCents` 为保留样本整数中位数、`SampledAtUnix` 取输入样本最大 `SampledAtUnix`、`KeptCount/SampleCount` 与 `Degraded` 一致；sink 返回 error 不影响 `DenoiseMarketSamples` 正常返回；断言 `market_samples` 表行数与内容未被改动；`DenoiseMarketSamples` 空样本早退不写快照。
+4. **`internal/server`**：
+   - `TestResaleDailyBriefHandlersContract`：7 个端点真实路由（或 chi 测试路由）调用全部通过 `assertOpenAPISuccessResponse`（覆盖 preview/send 空 body、`{}`、`{"use_ai":true}` 及 `limit`/`keyword`/`min_drop_bps` 合法参数，响应金额断言为元字符串如 `"12.34"`）；
+   - `TestResaleDailyBriefHandlersErrorsAndBoundaries`：401 未登录（session 无 userID）、端口 `nil` 返回 500 固定文案、PUT 空 body/未知字段/缺 `enabled` 或 `time`/`"9:00"` 时间 400、`limit` 非整数/0/51 返回 400、`keyword` 空或 61 字返回 400、`min_drop_bps` 越界 400、preview/send 未知 JSON 字段 400、端口返回 `ValidationError` 映射 400 且 message 透传、端口返回 `ErrDailyBriefRunInProgress` 映射 409、端口返回普通 `errors.New("secret internal dsn")` 映射 500 且响应体**不含** `secret internal dsn`、session 中 userID 覆盖任何 query/body 伪造用户参数。
+5. **前端 Vitest（`app/features/resale/dailyBrief/`）**：
+   - API 适配层：snake_case → camelCase 精确映射（含 `sell_prob_30d_bps`、`km_7d_sell_prob_bps`、`switch_cost` 等易错键）、后端意外 `null` 数组防御转 `[]`、query/body 参数正确传入 `contractClient`；
+   - Hooks：初始挂载并行拉 settings + runs（或进阶模型 snapshot），**绝不**自动发 preview/send POST 与 BOCPD GET；组件卸载 abort 进行中请求；切换请求后晚到的旧响应被 generation 守卫丢弃不覆盖新状态；保存设置成功更新表单、400 失败保留表单并显示错误；preview 成功展示结果；send 成功刷新 runs、409 显示固定冲突文案并刷新 runs；BOCPD 输入非法前端拦截 0 请求、关键词变更 abort 上一次未完成 BOCPD、按钮触发合法请求；
+   - 组件：两个 Panel 渲染关键口径说明文案与只读声明、不渲染任何「一键改价/清空样本/压价」操作按钮。
+
+6. **5 项变异测试目标（K.2 必须逐项实跑：变异前 PASS → 注入变异 FAIL → 恢复原字节 PASS）**：
+
+| # | 变异锚点（实现代码中必须保证唯一出现） | 变异改法 | 必须变红的聚焦测试 |
+| --- | --- | --- | --- |
+| 1 | DB 窗口销售 SQL 中子串 `s.returned=0 AND s.sold_at_unix>=? AND s.sold_at_unix<?` | 把末尾 `<` 改为 `<=`（`s.sold_at_unix<=?`） | `internal/db` 窗口半开区间边界测试（`sold_at_unix == end` 不计入） |
+| 2 | `ClaimScheduledBriefRun` 实现中 `if row.Status == BriefRunStatusSucceeded {`（或 DB 层同值常量比较行，Wave 0 骨架写明精确行） | 整行改为 `if false && row.Status == BriefRunStatusSucceeded {` | `internal/db` 同日 `succeeded` 防重认领测试 |
+| 3 | `NotifyUserEventToOutbox` 中非空幂等键守卫行 `if strings.TrimSpace(idempotencyKey) == "" {` | 改为 `if false && strings.TrimSpace(idempotencyKey) == "" {` | `internal/notify` 空幂等键拒绝且 0 入队测试 |
+| 4 | 进阶模型门槛行 `if unreturnedSales < AdvancedModelMinUnreturnedSales {` | 改为 `if unreturnedSales < 1 {` | `internal/application/resale` 29 单三模型全 `locked` 测试 |
+| 5 | 凯利封顶表达式整串 `math.Min(0.25, math.Max(0.0, 0.25*fFull))` | 改为 `math.Min(1.0, math.Max(0.0, 1.0*fFull))` | `internal/application/resale` 凯利 25% 上限封顶测试 |
+
+**J. 任务切分与多代理/讨论策略（允许多代理与多模型讨论）**
+
+本节允许并鼓励在写集互不重叠、共享契约已冻结的前提下使用多代理并行实现与多模型审查/讨论；不采用「无子代理、纯串行」的默认限制。
+
+1. **Wave 0（主代理串行冻结共享契约，完成且 `go build ./...` + `npm --prefix frontend run typecheck` 通过后才派发 Wave 1）**：
+   - 迁移 `00080` 三方言 SQL 与 `store.go` 挂载及迁移测试；
+   - DB 辅助完整实现并测试通过：`UserChannelsForUser`、`ListEnabledDailyBriefUserIDs`、`resale_ai_usage.go` 第 8 个任务类型 `ResaleAIUsageTaskBrief = "resale_brief"`（11 字符 ≤ `VARCHAR(16)`）及 3 处「七种/七个」注释改「八种/八个」；
+   - DB 方法骨架与行 struct 定义（`internal/db/resale_daily_brief.go`、`resale_denoise_batches.go`）：导出签名、字段、常量与中文注释冻结，方法体为可编译占位（`return ..., errors.New("not implemented")`），供 E1 只填方法体不改签名；骨架中冻结变异锚点文本格式；
+   - `api/openapi.yaml` 7 路径与全部 schemas、`api:generate`、`api:check`、`apicheck`；
+   - 应用层 `daily_brief_types.go`、`advanced_models_types.go` 全部类型/常量/接口/构造器与导出方法签名骨架（占位可编译体）及 5 个实现文件骨架；server `application_ports_resale_daily_brief.go` 与 `application_ports.go`/`application_ports_accessors.go` 字段及 accessor；`resale.ts` Transport 导出与 `frontend/app/features/resale/api.ts` type re-export；
+   - `internal/notify` 新事件与 `NotifyUserEventToOutbox` 完整实现及测试、`notifier_events.go` `eventLabel` 与 `pure_coverage_test.go` 映射、前端通知类型与标签同步及测试；
+   - `market_denoise.go` 可选快照端口钩子与测试（Wave 0 完成后冻结，Wave 1 子代理禁碰）。
+2. **Wave 1（L3 并行：3 个 executor 子代理 + 主代理同时推进，写集严格互斥）**：
+   - **E1 DB 仓储实现**（写集仅限 `internal/db/resale_daily_brief.go`、`internal/db/resale_denoise_batches.go` 的方法体，以及新建 `internal/db/resale_daily_brief_test.go`、`internal/db/resale_denoise_batches_test.go`）：禁改任何导出签名/struct/常量，禁碰 Wave 0 已完成的 DB 文件与迁移 SQL，只跑本切片聚焦测试。
+   - **E2 应用层实现**（写集仅限 `daily_brief_calc.go`、`daily_brief_service.go`、`daily_brief_worker.go`、`advanced_models.go`、`advanced_models_bocpd.go` 及对应 `_test.go`，可填 Wave 0 骨架 `daily_brief_types.go`、`advanced_models_types.go` 中纯 helper 占位函数体但禁改任何导出声明）：禁碰 `market_denoise.go` 与 `db/adapter/server` 文件；测试禁 import `mtop`、禁裸 SQL。
+   - **E3 双语 Wiki 与文档检查规则**（写集仅限新建 4 个 Wiki 文件 `docs/wiki/Resale-Workbench.md`、`docs/wiki/转卖工作台.zh-CN.md`、`docs/wiki/Resale-Operations.md`、`docs/wiki/转卖运维与备份.zh-CN.md`，以及 `manual/scripts/pages.mjs`、`docs/wiki/_Sidebar.md`、`docs/wiki/Home.zh-CN.md`、`docs/wiki/Home.md`、`tools/docscheck/rules.go` 的 `pagePairs` 列表）：禁碰路线图、其它 `.go`、`api/`、`frontend/`；先实读打包脚本与 unit/plist 文件再写运维事实；保证 `docscheck` parity 通过。
+   - **主代理在 Wave 1 并行实现**（与 E1/E2/E3 写集零重叠）：`internal/adapter/resale_brief_text_ai.go`、`resale_brief_dependencies.go`、`resale_daily_brief_repository.go`、`resale_daily_brief_notifier.go`、`resale_denoise_snapshot.go` 及各自测试；`internal/server/resale_daily_brief_dto.go`、`resale_daily_brief_handlers.go`、`resale_daily_brief_handlers_test.go`；`frontend/app/features/resale/dailyBrief/` 下的 types/api/hooks/两个 Panel 组件与测试（**Wave 1 不创建 `pages/ResaleDailyBrief.tsx`**，避免 `featureArchitecture.test.ts` 的 `canonicalPageEntrypoints` 未同步而红）。
+   - 子代理通用纪律：禁一切 git 写命令（不 add/commit/checkout/restore/stash/reset/clean）、禁 `make check`/`make cover`/`make frontend`/`api:generate`、禁派生子代理、禁 push；只跑本切片聚焦测试与 `go vet`（或 `tsc --noEmit` 针对只读检查，前端不构建 dist）。
+3. **可选多模型讨论触发点（D1/D2，按需自发）**：若 Wave 1 出现公式口径、并发认领或通知幂等语义的实质分歧且廉价确定性测试无法判别，主代理可加载 `multi-model-deliberation` 请 1–2 个独立高能力 reviewer 做只读盲审（不授予代码修改权限，不改写集边界），裁决以读码证据与测试为准，不按多数票。
+4. **Wave 2（主代理串行收口共享接线，子代理全部结束后再做）**：
+   - 组合根新 builder 文件、`application_services.go`（≤789 行）、`application_services_resale.go` 去噪 `.WithSnapshotSink(...)` 装配（先 `wc -l` 确认 `<800`）、`server_dependencies.go` 端口映射与组合根测试；
+   - `versioned_resale_routes.go` 7 路由注册与路由测试、`openapi_response_contract_test.go` `scenarios` 注册；
+   - 前端 `pages/ResaleDailyBrief.tsx` 创建并同步 `featureArchitecture.test.ts` `canonicalPageEntrypoints`、`routes.ts`/`routes.test.ts`、`AuthenticatedShell.tsx`、`Sidebar.tsx`、`vite.config.ts` `manualChunks`、`bundleBoundary.test.ts` 预算初值 32 KiB；检查是否有侧边栏菜单数量/列表断言需同步；
+   - 路线图 `:2279`（downshelf 实测）与 `:2282`（Wiki 补齐）仅追加 2026-12-31 校注、不改写历史原文；
+   - 全量静态门禁、5/5 变异实跑、`make frontend` 与 chunk 预算核对、`make check`/`make cover`/`make cover-frontend`/`make smoke`/`make test-server-race`/聚焦 `-race` 实测、K.1/K.2/§9.7 实现期校正/§9.4 一次性回填，最后 `docscheck` + `make check` 复跑 exit 0、CAR 账本记录与**唯一一条本地中文提交**（不 `git push`）。
+
+**K. 验收门禁、预算收紧授权与回填规则**
+
+1. **必须全部实测通过的验收门禁**（不得用未运行或部分通过冒充通过；真实闲鱼平台业务调用为 0；启服/冒烟不加 `-no-browser`）：
+   - `go build ./...`、`go vet ./...`、`npm --prefix frontend run typecheck`；
+   - `go run ./tools/commentlint -mode check -root . -baseline .commentlint/go-baseline.json` 与 `npm --prefix frontend run comments:check`；
+   - `go run ./tools/architecturecheck`、`go run ./tools/migrationcheck`、`go run ./tools/apicheck`、`npm --prefix frontend run api:check`、`go run ./tools/docscheck .`；
+   - `make check`（exit 0）与最终 `go test ./... -count=1`；
+   - `make cover`（默认 `RUN_BROWSER_INTEGRATION` 未设置；记录 Go statement 总覆盖率并跑后立即 `rm -f cover.out`，不得提交 `cover*.out` 或 `frontend/coverage/`）与 `make cover-frontend`（记录 Stmts/Branches/Funcs/Lines、Test Files/Tests 数及 `dailyBrief` 覆盖率；纯 UI 组件按项目既定排除策略处理，业务 hooks/api/types 须高覆盖）；
+   - `make frontend` 后核对 `bundleBoundary.test.ts` 预算表**每个 key** 恰好匹配 1 个 JS chunk 且字节数 `≤` 预算值，入口 JS `<100 KiB`；
+   - `make smoke`（输出含 `冒烟通过`）、`make test-server-race`；
+   - 聚焦 `-race`：`go test -race ./internal/application/resale -count=1`、`go test -race ./internal/notify -count=1`、`go test -race ./internal/db -run 'Brief|Denoise|ResaleAIUsage' -count=1`、`go test -race ./internal/adapter -run 'Brief|Denoise' -count=1`、`go test -race ./internal/server -run 'DailyBrief|AdvancedModels' -count=1`、`go test -race ./internal/server -run TestOpenAPISuccessContractCoverage -count=1 -timeout=40m`；`internal/server` 全包 `-race` 尝试运行并如实记录（若因既有 YAML 重复解析耗时超时，写明「未通过（超时，0 DATA RACE）」，不声称通过）；
+   - MySQL/PostgreSQL 仅在环境提供 `TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 时实跑运行时迁移；未提供时如实记录「`00080` 三方言 `migrationcheck` 静态对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 运行时未验证」；`make cover-browser` 若未启用 `RUN_BROWSER_INTEGRATION=1` 如实注明未运行；
+   - `git diff --check` exit 0；G.1 红线文件 `git diff` 0 改动；`downshelf_live_probe_test.go` 与 `cover*.out` 不入提交。
+2. **Chunk 预算初值与收紧授权**：`'resale-daily-brief'` 初值 `32 * 1024`（32768 字节）。实测构建后授权主代理将该**唯一新 key** 收紧到「略大于实测字节且留有合理余量」的 KiB 档位（如实测 ≤16 KiB 可收紧至 `20 * 1024` 或 `16 * 1024`，须实测字节严格小于预算且说明取值理由），并在 K.1 记录实测字节与收紧前后数值；**严禁**改动任何既有预算 key（含 `Settings`、`ResaleProfits`、`resale-stale-advice`、11 个页面 chunk 预算与入口预算）来迁就新代码。若收紧属预算授权内微调，记入 K.1「不构成偏离、不占 §9.7 编号的事项」，不占偏离编号。
+3. **回填时序与占位纪律**：设计定稿插入路线图时，本节下的 **K.1 实现与门禁证据**、**K.2 变异测试证据** 先写固定标题与「待实现完成后实测回填」占位，§9.4 第十五批行保持 `未开始`，设计定稿偏离编号登记为 **75–83**（共 9 条，见 §9.7「第十五批设计定稿偏离登记」）。只有在全部门禁与 5/5 变异完成且恢复转绿后，才**一次性**回填：
+   - **K.1**：实际执行方式与各角色精确 `model_id` / `session_id`（含未派发的角色说明）、完整文件清单与新增行数、每条门禁命令的真实 exit code 与关键数字、失败/超时/未运行项的如实说明、覆盖率四项声明（命令、`RUN_BROWSER_INTEGRATION` 状态、Go 与前端百分比、真实账号/外部平台例外）、chunk 实测字节与预算表、红线 0 改动核查证据；
+   - **K.1「实现期校正」列表**：按 1..k 编号逐条对应 §9.7 本批实现期校正编号 **84..(83+k)**（K.1 序号 i ↔ 偏离编号 `83+i`），与 §9.7 表**同源**；同时在 K.1 单列「不构成偏离、不占 §9.7 编号的事项」（如 K 节授权内的 `'resale-daily-brief'` 预算收紧、未导出 helper 拆分、Wave 0 授权的骨架/测试文件增补等）；
+   - **K.2**：5 项变异的精确文件路径、变异前后代码片段、执行测试命令、真实失败顶层测试名（含子测试名）与退出码、恢复后同一命令 PASS 与退出码；
+   - **§9.4** 第十五批行状态改 `已完成`、提交列填 `完成 v2.0 第十五批：每日经营简报、运维收口与数据门槛飞轮`（只写标题不写哈希）、证据列引用 §9.3.6.1 K.1/K.2 与偏离编号区间，并在备注/已知边界列如实写明未实测外部 DB 运行时与未启用浏览器集成覆盖等运行时例外。
+4. **版本控制纪律**：本地保留第十四批提交 `be6399e5fe6ed13ed0c6e397ad44c1d0a4e65064`（不 amend、不 rebase、不 reset）；本批全部改动收进**唯一一条本地新提交**，提交信息标题固定 `完成 v2.0 第十五批：每日经营简报、运维收口与数据门槛飞轮`；**绝不执行 `git push`**；`git add` 使用显式文件列表，严禁 `git add -A`/`git add .`/目录通配；清理临时文件只用 `rm -f <具体文件>`，不用 `rm -rf`。
+
+##### K.1 实现与门禁证据
+
+实际执行方式为 **Wave 0 主代理串行冻结共享契约 → Wave 1 多代理并行分派（E1/E2/E3 + 主代理及 E4/E5/E6 切片，写集互不重叠）→ Wave 2 主代理串行收口共享接线、门禁、5/5 变异与一次性回填**。
+
+**与 J 节字面执行方式的差异说明（属 J 节与 §9.3.3.1 J 节授权编排范围）**：J.1 原定 Wave 0 全部完成后一次性派发 Wave 1（E1/E2/E3 + 主代理同时推进 E4/E5/E6 切片）；实际执行中为保证上游端口与契约先就绪、减少返工，Wave 1 内先并行派发 E1（DB 仓储）、E2（应用层）、E3（Wiki 与 `docscheck`），随后在 E1/E2 契约可编译后接续并行派发 E4（adapter）、E5（server handler 初稿）、E6（前端 `dailyBrief` 模块）；Wave 1 的共享文件收口（`pages/ResaleDailyBrief.tsx`、`versioned_resale_routes.go`、`application_services.go` 等 J.4 指定文件）严格留到全部子代理结束后由 Wave 2 主代理串行完成。J.2 正文写「3 个 executor 子代理 + 主代理同时推进」而 J.2 第 4 条只列了 E1–E3 三个子代理独占写集，其余 adapter/server/前端 `dailyBrief` 由「主代理在 Wave 1 并行实现」列出；实际主代理在派发 E4/E5/E6 后同时承担共享契约收口、复核与冲突仲裁，E4/E5/E6 的独占写集互不重叠且均未触碰 J.4 保留给 Wave 2 的文件（E5 仅写 DTO/handler/测试，`versioned_resale_routes.go` 与 `openapi_response_contract_test.go` 由 Wave 2 主代理注册）。
+
+BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒等式推导 + 确定性双门限测试**闭环裁决（廉价确定性工具可直接判别，属 D0，未触发 J.3「廉价确定性测试无法判别」的 D1/D2 审议条件，故未额外派 `reviewer`/`critic`/`verifier` 席位，不按多数票表决）。`reviewer`、`critic`、`verifier` 三个角色本批**未派发**。
+
+各角色精确 `model_id` 与 `session_id` 如下（E4 首次调用返回 `No response from subagent`、0 文件落盘，随后**复用同一 `session_id`** 重试成功，两次调用在 CAR 账本 `attempts` 中分开记录）：
+
+| 角色 | 任务 | `model_id` | `session_id` | 结果 |
+| --- | --- | --- | --- | --- |
+| orchestrator（主代理） | Wave 0 契约冻结、Wave 1 编排与复核、BOCPD 公式裁决、Wave 2 收口、门禁/变异、回填与唯一提交 | `非线/kimi-k3.2-flash` | 当前宿主会话 | 已完成 |
+| researcher R1 | 只读代码与契约调研（DB/应用层现状） | `nonelinear/kimi-k3.1-pro` | `e5b8344f-935f-47a4-a9db-62532c56d373` | 已完成 |
+| researcher R2 | 只读代码与契约调研（adapter/server/notify 现状） | `nonelinear/qwen4-max` | `ecb7e888-4343-4e77-afce-08f0d864e0ff` | 已完成 |
+| researcher R3 | 只读代码与契约调研（前端/打包/Wiki/`docscheck` 现状） | `nonelinear/glm-5.4` | `9032bd2d-6486-40fb-ae43-a42cfb9eef4c` | 已完成 |
+| executor E1 | DB 仓储方法体与测试（写集仅 `internal/db/resale_daily_brief*.go`、`resale_denoise_batches*.go` 授权文件） | `nonelinear/qwen4-max` | `278600cc-a6f6-419f-b3b4-9b7c3ca6f209` | 已完成，主代理复跑聚焦测试 exit 0 |
+| executor E2 | 应用层简报与进阶模型实现及测试（含 BOCPD 修正落地，见实现期校正 1） | `nonelinear/kimi-k3.1-pro` | `b8a0bd44-7ec2-483a-9f4b-090ecf95452f` | 已完成，主代理复跑聚焦测试 exit 0 |
+| executor E3 | 双语 Wiki 4 个新页与导航、`manual/scripts/pages.mjs`、`tools/docscheck/rules.go` `pagePairs` | `nonelinear/glm-5.4` | `ff27a8bb-60d4-4d9e-8984-5b668e2904eb` | 已完成，`docscheck` exit 0 |
+| executor E4a（第 1 次） | adapter 简报/进阶模型/AI/通知/去噪快照切片 | `nonelinear/qwen4-max` | `d7c56cab-0d99-449f-a27f-90f982422122` | **失败**：返回 `No response from subagent`，0 文件落盘 |
+| executor E4b（同 session 重试） | adapter 切片（同 E4a） | `nonelinear/qwen4-max` | `d7c56cab-0d99-449f-a27f-90f982422122` | 已完成（13 个 adapter 文件），主代理复跑 exit 0 |
+| executor E5 | server DTO/handler/测试切片（4 文件） | `nonelinear/glm-5.4` | `a7e98933-e9e5-457c-a822-eb40777f1fbc` | 已完成，主代理复跑 exit 0 |
+| executor E6 | 前端 `frontend/app/features/resale/dailyBrief/` 模块与测试 | `nonelinear/kimi-k3.1-pro` | `d06f77bb-6792-456c-9c4f-00adc5d96a8c` | 已完成，主代理复跑聚焦 vitest exit 0 |
+
+**完整文件清单与行数**（`git status --porcelain` 实测；未跟踪目录已用 `git ls-files --others --exclude-standard` 展开为具体文件）：
+
+- **非 `internal/webui/static` 文件共 105 个**（修改 39 个、新建 66 个、删除 0 个）；下述行数均为落盘后当前文件总行数（`wc -l` 口径）：
+  - 已跟踪非 static 修改文件（不含本文件）合计 `git diff --numstat` 新增 **3888** 行、删除 **1311** 行；新建非 static 文件 66 个合计 **16323** 行。
+- 非 Go 文件（路径后括号为当前总行数与变更类型）：
+  - `api/openapi.yaml`（15591 行，修改）
+  - `docs/wiki/AI-Notifications-and-Operations.md`（54 行，修改）
+  - `docs/wiki/AI、通知与运维.zh-CN.md`（54 行，修改）
+  - `docs/wiki/Home.md`（69 行，修改）
+  - `docs/wiki/Home.zh-CN.md`（91 行，修改）
+  - `docs/wiki/Resale-Operations.md`（162 行，新建）
+  - `docs/wiki/Resale-Workbench.md`（133 行，新建）
+  - `docs/wiki/_Sidebar.md`（28 行，修改）
+  - `docs/wiki/转卖工作台.zh-CN.md`（133 行，新建）
+  - `docs/wiki/转卖运维与备份.zh-CN.md`（162 行，新建）
+  - `frontend/app/features/accounts/models.ts`（486 行，修改）
+  - `frontend/app/features/notifications/models.ts`（167 行，修改）
+  - `frontend/app/features/notifications/state.test.ts`（96 行，修改）
+  - `frontend/app/features/notifications/state.ts`（147 行，修改）
+  - `frontend/app/features/resale/api.ts`（1088 行，修改）
+  - `frontend/app/features/resale/dailyBrief/components/AdvancedModelsPanel.tsx`（154 行，新建）
+  - `frontend/app/features/resale/dailyBrief/components/DailyBriefPanel.tsx`（143 行，新建）
+  - `frontend/app/features/resale/dailyBrief/dailyBriefApi.test.ts`（333 行，新建）
+  - `frontend/app/features/resale/dailyBrief/dailyBriefApi.ts`（271 行，新建）
+  - `frontend/app/features/resale/dailyBrief/dailyBriefHooks.test.ts`（513 行，新建）
+  - `frontend/app/features/resale/dailyBrief/dailyBriefHooks.ts`（407 行，新建）
+  - `frontend/app/features/resale/dailyBrief/dailyBriefPanels.test.tsx`（233 行，新建）
+  - `frontend/app/features/resale/dailyBrief/dailyBriefTypes.ts`（408 行，新建）
+  - `frontend/app/features/resale/pages/ResaleDailyBrief.tsx`（21 行，新建）
+  - `frontend/app/router/routes.test.ts`（32 行，修改）
+  - `frontend/app/router/routes.ts`（37 行，修改）
+  - `frontend/app/shell/AuthenticatedShell.tsx`（277 行，修改）
+  - `frontend/bundleBoundary.test.ts`（147 行，修改）
+  - `frontend/featureArchitecture.test.ts`（240 行，修改）
+  - `frontend/shared/api-contract/generated/schema.ts`（24342 行，修改）
+  - `frontend/shared/api-contract/resale.ts`（183 行，修改）
+  - `frontend/shared/ui/Sidebar.tsx`（153 行，修改）
+  - `frontend/vite.config.ts`（223 行，修改）
+  - `internal/db/migrations/mysql/00080_resale_daily_brief.sql`（54 行，新建）
+  - `internal/db/migrations/postgres/00080_resale_daily_brief.sql`（57 行，新建）
+  - `internal/db/migrations/sqlite/00080_resale_daily_brief.sql`（58 行，新建）
+  - `manual/scripts/pages.mjs`（45 行，修改）
+  - `docs/architecture/resale-roadmap.md`（5275 行，修改）
+- Go 生产与测试文件（全部 `<800` 行，最大为 `internal/db/resale_daily_brief.go` 796 行；括号为当前总行数与变更类型）：
+  - `internal/adapter/resale_advanced_models_repository.go`（159 行，新建）
+  - `internal/adapter/resale_brief_advanced_models_test.go`（388 行，新建）
+  - `internal/adapter/resale_brief_ai_config_test.go`（179 行，新建）
+  - `internal/adapter/resale_brief_dependencies.go`（43 行，新建）
+  - `internal/adapter/resale_brief_dependencies_test.go`（103 行，新建）
+  - `internal/adapter/resale_brief_text_ai.go`（213 行，新建）
+  - `internal/adapter/resale_brief_text_ai_test.go`（495 行，新建）
+  - `internal/adapter/resale_daily_brief_notifier.go`（47 行，新建）
+  - `internal/adapter/resale_daily_brief_notifier_test.go`（235 行，新建）
+  - `internal/adapter/resale_daily_brief_repository.go`（426 行，新建）
+  - `internal/adapter/resale_daily_brief_repository_test.go`（713 行，新建）
+  - `internal/adapter/resale_denoise_snapshot.go`（53 行，新建）
+  - `internal/adapter/resale_denoise_snapshot_test.go`（139 行，新建）
+  - `internal/application/resale/advanced_models.go`（538 行，新建）
+  - `internal/application/resale/advanced_models_bocpd.go`（239 行，新建）
+  - `internal/application/resale/advanced_models_bocpd_test.go`（181 行，新建）
+  - `internal/application/resale/advanced_models_mvt_kelly_test.go`（211 行，新建）
+  - `internal/application/resale/advanced_models_test.go`（289 行，新建）
+  - `internal/application/resale/advanced_models_types.go`（297 行，新建）
+  - `internal/application/resale/daily_brief_calc.go`（159 行，新建）
+  - `internal/application/resale/daily_brief_calc_test.go`（216 行，新建）
+  - `internal/application/resale/daily_brief_fakes_test.go`（449 行，新建）
+  - `internal/application/resale/daily_brief_service.go`（491 行，新建）
+  - `internal/application/resale/daily_brief_service_test.go`（414 行，新建）
+  - `internal/application/resale/daily_brief_types.go`（427 行，新建）
+  - `internal/application/resale/daily_brief_worker.go`（214 行，新建）
+  - `internal/application/resale/daily_brief_worker_test.go`（242 行，新建）
+  - `internal/application/resale/market_denoise.go`（400 行，修改）
+  - `internal/application/resale/market_denoise_snapshot_test.go`（113 行，新建）
+  - `internal/composition/application_publish_file_helpers.go`（108 行，新建）
+  - `internal/composition/application_services.go`（692 行，修改）
+  - `internal/composition/application_services_resale.go`（624 行，修改）
+  - `internal/composition/application_services_resale_daily_brief.go`（134 行，新建）
+  - `internal/composition/application_services_resale_daily_brief_test.go`（163 行，新建）
+  - `internal/composition/runtime/server_dependencies.go`（228 行，修改）
+  - `internal/composition/services_integration_test.go`（275 行，修改）
+  - `internal/db/resale_ai_usage.go`（177 行，修改）
+  - `internal/db/resale_ai_usage_test.go`（621 行，修改）
+  - `internal/db/resale_daily_brief.go`（796 行，新建）
+  - `internal/db/resale_daily_brief_channels.go`（47 行，新建）
+  - `internal/db/resale_daily_brief_helpers_test.go`（160 行，新建）
+  - `internal/db/resale_daily_brief_migration_test.go`（105 行，新建）
+  - `internal/db/resale_daily_brief_query_test.go`（307 行，新建）
+  - `internal/db/resale_daily_brief_runs_test.go`（173 行，新建）
+  - `internal/db/resale_daily_brief_settings.go`（39 行，新建）
+  - `internal/db/resale_daily_brief_snapshot_test.go`（311 行，新建）
+  - `internal/db/resale_daily_brief_test.go`（374 行，新建）
+  - `internal/db/resale_denoise_batches.go`（98 行，新建）
+  - `internal/db/resale_denoise_batches_test.go`（160 行，新建）
+  - `internal/db/store.go`（288 行，修改）
+  - `internal/notify/notifier.go`（553 行，修改）
+  - `internal/notify/notifier_events.go`（264 行，修改）
+  - `internal/notify/notifier_user_event.go`（77 行，新建）
+  - `internal/notify/notifier_user_event_test.go`（244 行，新建）
+  - `internal/notify/pure_coverage_test.go`（192 行，修改）
+  - `internal/notify/repository.go`（119 行，修改）
+  - `internal/server/application_ports.go`（685 行，修改）
+  - `internal/server/application_ports_accessors.go`（193 行，修改）
+  - `internal/server/application_ports_resale_daily_brief.go`（29 行，新建）
+  - `internal/server/openapi_response_contract_test.go`（682 行，修改）
+  - `internal/server/resale_daily_brief_contract_test.go`（257 行，新建）
+  - `internal/server/resale_daily_brief_dto.go`（715 行，新建）
+  - `internal/server/resale_daily_brief_handlers.go`（343 行，新建）
+  - `internal/server/resale_daily_brief_handlers_test.go`（713 行，新建）
+  - `internal/server/resale_daily_brief_routes_test.go`（55 行，新建）
+  - `internal/server/versioned_resale_routes.go`（125 行，修改）
+  - `tools/docscheck/rules.go`（283 行，修改）
+- **`internal/webui/static/` 嵌入构建产物**（由 `make frontend` 生成，不逐文件刷屏）：修改 1 个（`internal/webui/static/index.html`）、删除旧 hash 产物 47 个、新增新 hash 产物 47 个；已跟踪部分 `git diff --shortstat` 为 `48 files changed, 7 insertions(+), 688 deletions(-)`（行数变化主要来自删除旧 hash JS/CSS 产物）。所有删除与新增的具体完整路径在提交时逐个传给 `git add --`。
+
+**门禁命令与真实退出码/关键数字**（环境 PATH 含 Go 1.26.4 与 Node 24；`RUN_BROWSER_INTEGRATION` 全程未设置；真实闲鱼平台业务调用 **0 次**）：
+
+| 门禁命令 | 实测退出码 | 关键输出 / 结果 |
+| --- | --- | --- |
+| `go build ./...` | 0 | 编译通过 |
+| `go vet ./...` | 0 | 无告警 |
+| `npm --prefix frontend run typecheck` | 0 | `tsc` 通过 |
+| `go run ./tools/commentlint -mode check -root .` | 0 | 通过（工具无 `-baseline` 参数，全量检查通过；见「不构成偏离」1） |
+| `npm --prefix frontend run comments:check` | 0 | 通过（chunk 预算收紧注释改后复跑亦 exit 0） |
+| `go run ./tools/architecturecheck` | 0 | 架构门禁通过 |
+| `go run ./tools/migrationcheck` | 0 | `00080` 三方言迁移静态对齐通过 |
+| `go run ./tools/apicheck` | 0 | OpenAPI 契约检查通过 |
+| `npm --prefix frontend run api:check` | 0 | 生成类型一致检查通过 |
+| `go run ./tools/docscheck .` | 0 | 回填后与 `make check` 复跑通过（`docs-check: 通过`，exit 0） |
+| `golangci-lint run ./...` | 0 | `0 issues.`（修复首次 `make check` 暴露的 3 处测试 staticcheck 后） |
+| `make check`（第 1 次） | **2（失败，如实记录）** | 停在 `lint`：Wave 1 子代理测试 3 处 staticcheck 告警（`internal/application/resale/daily_brief_worker_test.go` SA1012、`internal/db/resale_daily_brief_helpers_test.go:79` S1039、`internal/db/resale_denoise_batches_test.go:127` QF1001） |
+| `make check`（修复后第 2 次） | 0 | architecture/api-check/docs-check/migration-check/vet/lint/全量 `go test ./...`/comments 全链通过 |
+| `make check`（K.1/K.2/§9.7/§9.4 一次性回填后复跑） | 0 | 回填后全链复跑通过（含全量 `go test ./...` 与 Go/前端注释门禁，exit 0） |
+| `go test ./... -count=1`（独立全量） | 0 | **63 个包全部 `ok`，0 `FAIL`** |
+| `go test ./internal/composition/... -count=1` | 0 | 2 个包 `ok` |
+| `go test ./internal/server -run 'DailyBrief\|AdvancedModels\|TestOpenAPISuccessContractCoverage' -count=1 -timeout=20m` | 0 | `ok`（62.983s），7 个新端点契约与 OpenAPI 成功响应覆盖通过 |
+| 前端聚焦 vitest（`featureArchitecture.test.ts`、`routing.test.ts`、`app/router/routes.test.ts`、`shared/ui/Sidebar.test.tsx`、`app/features/resale/dailyBrief`） | 0 | 7 个测试文件、**80 个用例**全部通过 |
+| `make cover`（`RUN_BROWSER_INTEGRATION` 未设置） | 0 | **Go statement 总覆盖率 90.2%**，63 包全 `ok`；跑后立即 `rm -f cover.out` |
+| `make cover-frontend` | 0 | **Test Files 173 passed (173)，Tests 1734 passed (1734)**；总体 **Stmts 94.54%**（9721/10282）、**Branches 81.31%**（5153/6337）、**Funcs 94.9%**（2143/2258）、**Lines 96.72%**（8232/8511） |
+| `make frontend` | 0 | 嵌入资源已重建并写入 `internal/webui/static/` |
+| `bundleBoundary.test.ts`（收紧前 32 KiB） | 0 | 32 个预算 key 各恰匹配 1 个 JS chunk 且字节 ≤ 预算 |
+| `bundleBoundary.test.ts`（收紧后 24 KiB） | 0 | 3 个用例全过；Python 另核对全部 **32 个** `PAGE_CHUNK_BUDGETS` key 每个恰匹配 1 个 JS chunk 且字节 ≤ 预算 |
+| `make smoke`（未加 `-no-browser`） | 0 | 输出含「冒烟通过」 |
+| `make test-server-race` | 0 | 通过，0 `DATA RACE` |
+| `go test -race ./internal/application/resale -count=1` | 0 | 通过，0 `DATA RACE` |
+| `go test -race ./internal/notify -count=1` | 0 | 通过，0 `DATA RACE` |
+| `go test -race ./internal/db -run 'Brief\|Denoise\|ResaleAIUsage' -count=1` | 0 | 通过，0 `DATA RACE` |
+| `go test -race ./internal/adapter -run 'Brief\|Denoise' -count=1` | 0 | 通过，0 `DATA RACE` |
+| `go test -race ./internal/server -run 'DailyBrief\|AdvancedModels' -count=1` | 0 | 通过，0 `DATA RACE` |
+| `go test -race ./internal/server -run TestOpenAPISuccessContractCoverage -count=1 -timeout=40m` | 0 | 通过，0 `DATA RACE` |
+| `go test -race ./internal/server -count=1 -timeout=20m`（全包 `-race` 尝试） | **1（未通过，如实记录）** | **未通过（超时，0 DATA RACE）**：`panic: test timed out after 20m0s`，卡在 `TestOpenAPISuccessContractCoverage` → `TestResaleInspectionAndDraftHandlersContract` → `assertOpenAPIRecordedSuccessResponse`（既有每次响应重复解析大 YAML 耗时所致，与第十四批同类） |
+| `git diff --check` | 0 | 无空白错误 |
+
+未运行与未验证项（不声称通过）：
+
+- **`make cover-browser` 未运行**：环境变量 `RUN_BROWSER_INTEGRATION` 未设置（未启用 `RUN_BROWSER_INTEGRATION=1`），按 K.1 规定如实注明。
+- **MySQL / PostgreSQL 运行时未验证**：`TEST_MYSQL_URL` 与 `TEST_POSTGRES_URL` 均为空，未提供外部数据库；`00080` 三方言 `migrationcheck` 静态对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 运行时未验证。
+- **`internal/server` 全包 `-race` 未通过（超时，0 DATA RACE）**：见上表，`20m` 超时退出码 1；但 `TestOpenAPISuccessContractCoverage` 单独 `-race`（`-timeout=40m`）、本批 6 条聚焦 `-race` 与 `make test-server-race` 全部 exit 0 且 0 `DATA RACE`。
+
+**覆盖率四项声明**：
+
+1. **执行命令**：`make cover`（Go）与 `make cover-frontend`（前端 Vitest V8 coverage），两者均实际运行且 exit 0；`make cover-browser` 未运行。
+2. **`RUN_BROWSER_INTEGRATION` 状态**：**未设置**（Go 覆盖率与测试全程未启用 `RUN_BROWSER_INTEGRATION=1`，未启动真实 Chromium 集成测试）。
+3. **语句覆盖率**：Go statement 总覆盖率 **90.2%**（分包参考：`internal/application/resale` 97.3%、`internal/db` 90.8%、`internal/adapter` 88.5%、`internal/server` 96.8%、`internal/notify` 97.0%、`internal/composition` 75.5%）；前端 V8 **Stmts 94.54%**（Branches 81.31%、Funcs 94.9%、Lines 96.72%，173 个测试文件 1734 个用例全过）。本批前端业务模块：`dailyBriefApi.ts` Stmts/Branches/Funcs/Lines 均 **100%**；`dailyBriefHooks.ts` Stmts **98.65%**、Branches 80.68%、Funcs 96%、Lines 99.01%；`dailyBriefTypes.ts` 为纯类型定义（0 可执行 statement）；纯 UI 展示组件（`DailyBriefPanel.tsx`、`AdvancedModelsPanel.tsx`、`ResaleDailyBrief.tsx`）按项目既定前端覆盖率排除策略处理，其交互与状态逻辑由 hooks/api 测试覆盖。
+4. **真实账号与外部平台例外**：真实闲鱼平台业务调用 **0 次**（简报、进阶模型与 BOCPD 全部只读本地 DB 与 mock/fake 端口测试，进阶模型只读观察不改价/不下架/不清样本，绝不自动触发平台请求）；MySQL/PostgreSQL 运行时因未提供 URL 未实测（仅 SQLite 运行时实测 + 三方言 `migrationcheck` 静态对齐）；`downshelf` 风控触发阈值与异常业务码仍未在真实平台验证（沿用 `:2279` 历史校注口径）；纯 React UI 组件按既定策略不计入前端业务语句覆盖率分母。
+
+**Chunk 实测字节与预算表**（`make frontend` 后实测构建产物；预算表位置 `frontend/bundleBoundary.test.ts` `PAGE_CHUNK_BUDGETS`）：
+
+| 预算 key / 入口 | 实测产物与字节 | 初值预算 | 收紧后预算 | 取值理由与核对结果 |
+| --- | --- | --- | --- | --- |
+| `'resale-daily-brief'` | `resale-daily-brief-Cozbas-Z.js` = **24251 字节**（23.68 KiB） | `32 * 1024` = 32768 字节 | **`24 * 1024` = 24576 字节** | 实测 24251 B 大于 20 KiB（20480 B）无法收至 20/16 KiB；24 KiB 严格大于实测字节且余量 **325 字节**（1.34%），符合「略大于实测字节且留有合理余量」授权 |
+| 入口 JS | `index-DD4zZofG.js` = **34894 字节**（34.08 KiB） | `< 102400` 字节（100 KiB） | 未改（`< 102400` 字节） | 34894 < 102400，满足入口 `<100 KiB` 门禁 |
+
+- 收紧前（`32 * 1024`）`bundleBoundary.test.ts` exit 0；收紧后（`24 * 1024`）`bundleBoundary.test.ts` exit 0（3 个用例）。
+- **所有既有预算 key 0 改动**（含 `Settings`、`ResaleProfits`、`resale-stale-advice`、11 个页面 chunk 预算与入口预算均未修改）；Python 全量核对 32 个 `PAGE_CHUNK_BUDGETS` key 每个恰匹配 1 个 JS chunk 且字节 `≤` 预算值。
+
+**红线 0 改动核查证据**（以下 `git diff --exit-code -- <路径>` 全部返回 **exit 0**）：
+
+- 冻结滑块 7 文件：`internal/browser/slider.go`、`internal/browser/slider_test.go`、`internal/browser/token_captcha.go`、`internal/browser/token_captcha_test.go`、`internal/browser/token_captcha_fallback.go`、`internal/browser/token_captcha_fallback_integration_test.go`、`internal/browser/token_captcha_orchestrator_test.go`，以及 `docs/slider-captcha-frozen-spec.md`。
+- MTOP 与自动化目录：`internal/xianyu/mtop/` 全目录 0 改动、`internal/automation/` 全目录 0 改动。
+- 治理与计划文件：`docs/architecture/refactoring-master-plan.md`、`AGENTS.md` 均 0 改动。
+- 转卖冻结业务文件：`internal/application/resale/` 下 `screening.go`、`profit.go`、`profits.go`、`stale_ladder.go`、`reprice.go`、`managed_reprice.go`（及 `managed_reprice*.go`）全部 0 改动。
+- `internal/application/resale/market_denoise.go` 有 diff，属 **Wave 0 授权并冻结的可选快照 sink 钩子**（J.1 与 §9.7 偏离 79 明确授权：`MarketDenoiseSnapshot`/`MarketDenoiseSnapshotSink`/`WithSnapshotSink` 与成功返回前追加批次摘要，不改 `resale_market_samples`、不加平台请求），是本批预期改动。
+- `internal/xianyu/mtop/downshelf_live_probe_test.go` 在基线 HEAD 中已被跟踪（历史提交 `f8f0dc0d` 入库），本批 `git status --porcelain` 无该文件条目、**0 改动**，提交时**不显式 `git add`**，保持原样。
+- `cover.out` 已在 `make cover` 后立即 `rm -f cover.out` 清理（根目录无 `cover*.out`）；`frontend/coverage/` 为测试生成目录，**绝不加入提交**。
+- `git diff --check` exit 0；提交只含本批文件，使用显式具体文件路径分批 `git add --`（每批 ≤100 个），不执行 `git push`。
+
+**实现期校正**（与 §9.7「第十五批实现期校正登记」逐条同源；K.1 序号 `i` ↔ §9.7 偏离编号 `83+i`，故 **K.1 序号 1 ↔ §9.7 实现期校正编号 84**）：
+
+1. **低频 BOCPD 变点合并槽预测似然公式修正（对应 §9.7 编号 84）**：定稿 D.5 伪码让变点合并槽 `nextLogP[0]` 与增长槽 `nextLogP[j+1]` 共用旧 run 预测似然 `ll[r]`；实现改为变点合并槽使用**新 run 的共轭先验预测似然**（`advanced_models_bocpd.go:121-126`：`changePredictiveVariance = sigma2 * (1 + 1/kappa0)`，`changeDelta = x - mu0`，`changeLogLikelihood = -0.5 * (math.Log(2*math.Pi*changePredictiveVariance) + changeDelta*changeDelta/changePredictiveVariance)`），并在 `:133` 以 `logP[stateIndex] + logHazard + changeLogLikelihood` 累加进 `changeTerms`、经 `advModelLogSumExp` 写入 `nextLogP[0]`，run 观测数重置为 `1`、观测和重置为 `x`（`:139-140`）；增长路径仍用各旧 run 后验预测似然（`logLikelihoods[stateIndex]`，`:110-120`、`:134`）。理由：若变点与增长共用同一组 `ll[r]`，归一化后 `P(r_t=0 \| x_{{0..t}}) = (h·ΣP[r]·ll[r]) / (h·ΣP[r]·ll[r] + (1-h)·ΣP[r]·ll[r]) ≡ h = 0.05`（恒为 **500 bps**），而 `:160-176` `ChangeProbBps` 门槛 `BOCPDChangeAlertProbBps = 5000`（50%），`alert` 分支在数学上永不可达，与 I.2「变点后验概率 ≥5000 bps 且跌幅 ≥ 阈值才 `alert`」双门限要求直接矛盾。修正后 `changeProb`（`:160` `math.Exp(logP[0])`）随新点偏离旧 run 后验均值的幅度真实变化。补偿：`ComputeLowFrequencyBOCPD` 为本批新函数，不影响第十四批及更早代码，`resale_market_samples` 未动；`TestLowFrequencyBOCPDDualThresholds`、`advanced_models_bocpd_test.go` 全量用例、`internal/application/resale` 全包测试与聚焦 `-race` 均实测通过（exit 0）。
+
+**不构成偏离、不占 §9.7 编号的事项**（均属定稿明示授权、代码事实笔误勘正、工程实现细节或门禁修复，不改能力面与安全边界）：
+
+1. `commentlint` 工具无 `-baseline` 参数（传入会报未知参数），实际执行 `go run ./tools/commentlint -mode check -root .` 做全量 AST 检查，exit 0，检查强度未降低。
+2. `resale_brief` 实为 **12 个字符**（`r-e-s-a-l-e-_-b-r-i-e-f`），定稿 `:4073`/`:4483`/偏离 82 括号写「11 字符」为计数笔误；`12 ≤ VARCHAR(16)` 结论不变，仍满足列宽约束。
+3. `BuildPressureAdvice` 对 `ExpectedPriceCents<=0` 实际返回 `ok=true`（提示用底价文案），仅在 `thresholdDays<=0 || listedAtUnix<=0 || floorDivide(...)-thresholdDays <= 0` 时返回 `ok=false`；应用层按实际返回的 `ok` 过滤，与 I.2（`:4448`）括号内简化文字存在差异但不改变压货筛选安全性。
+4. 账号健康 SQL 落在 `internal/db`（adapter 纯委托），而非 `:4116` 括号里写的 adapter 裸 SQL，遵守 G.3「SQL 只在 `internal/db`」与分层边界。
+5. Server `Dependencies` 结构体本身无逐 Port 字段，本批只改 `ApplicationPorts`、`ApplicationPortsInput` 及 `internal/composition/runtime/server_dependencies.go` 的端口映射，与既有装配结构一致。
+6. 进阶模型服务命名以 E.5 类型清单的 `AdvancedModelsService` 为准（D.1 `:4167` 一处误写单数 `AdvancedModelService`）。
+7. 压货预筛权威公式为 `floorDivide(now-listed, 86400) > thresholdDays`，对应 SQL 参数 `(thresholdDays+1)*86400`（条件 `(? - listed_at_unix) >= ?`），与 B.4/F.3/G.3 SQL 表一致；仅 I.1（`:4435`）文字「`thresholdDays*86400+1` 秒入选」写错。实现与测试遵循权威公式（`T*86400` 与 `T*86400+1` 不入选，`(T+1)*86400` 入选）。
+8. 认领并发首次插入时 SQLite 写锁/唯一冲突回退（非事务有界重读返回 `claimed=false`）属 C.2 并发兜底语义的工程实现；各仓储 `limit` 上限保护与测试/helper 文件拆分（E1 DB 测试拆 5 文件、E2 应用测试拆 7 文件、E5 server 拆 DTO/handler/测试共 4 文件等）属实现细节与 `<800` 行硬门禁兼容措施。
+9. `'resale-daily-brief'` chunk 预算按 K.2（`:4516`）明示授权从初值 `32 * 1024` 收紧至 `24 * 1024`（实测 24251 B，余量 325 B），未改动任何既有预算 key。
+10. E4 adapter 实测口径：AI 地址键为 `ai_api_url`（模型 `ai_light_model` 非空优先、回退 `ai_model`；迁移 `00003` 有默认种子值，未配置测试显式清空）；未配置时 **0 次 HTTP**、真实账本 **0 行**（`Record` 拒绝空 `Model`，符合 I.3 括号「按既有空模型行为以测试锁死并说明」）；`error_kind` 为受控闭集 `config`/`http_status`/`decode`/`empty_content`；`NotifyDailyBrief` 返回入选渠道数（已受理语义），不重复插行由 `(channel_id, idempotency_key)` 唯一约束保证；组合根用 `d.NewResaleBriefTextAI()` 方法工厂（自带账本）而非 H.2 手写的包级单参调用形式（包级 `NewResaleBriefTextAI(reader, recorders...)` 完整保留）；`CountAutomationIssues` 非空有数路径由 DB 层测试覆盖（adapter 遵守禁裸 SQL 约束，覆盖空表返回 0 路径）；测试构造「成本未知成交」用引用他人采购单方式（在 `purchase_id` 外键约束下使聚合 `JOIN p ON p.id=s.purchase_id AND p.user_id=s.user_id` 不命中），不绕过外键。
+11. 组合根运行时状态闭包取 `services.accountRuntime`（`Dependencies` 结构体本无 `AccountRuntime` 字段，该字段在 `Services` 私有字段上），修正 H.2 字段归属笔误。
+12. Server 测试伪造用户参数用会话既有 `resaleAssistanceTestUserID`（值 `=1`）而非 `777`（避免 server 测试 import `internal/db` 违反依赖边界），断言端口收到会话用户 `1` 而非请求伪造的 `999`，跨用户隔离测试意图完整保留。
+13. 多代理并行切片与 BOCPD 由确定性推导闭环（未派 D1/D2 表决模型）属 J 节授权编排范围（§9.3.3.1 J 节 `:3119-3121` 亦已于 2026-12-30 经项目所有者批准放开多代理与多模型审议）。
+14. 为兼容既有 `TestApplicationServicesLineCountWithinLimit`（硬断言 `application_services.go` `≤780` 行，该测试优先级高于 H.1 估算的 `≤789` 行），将 `application_services.go` 尾部 `readBatchImageFile`、`downloadImageURL`、`publishBatchFailure` 3 个纯文件/HTTP 工具函数**原字节**搬到新文件 `internal/composition/application_publish_file_helpers.go`（108 行）；拆分后 `application_services.go` 为 **692 行**，该既有测试断言未改动并通过。
+15. `internal/composition/services_integration_test.go` 的 `TestNewAssemblesServicesAndExposesTransportPorts` 原断言生命周期组件名列表精确等于 3 项；因 H.1 强制要求把 `resale-daily-brief` worker 加入 `LifecycleComponents()`，将期望列表同步追加为 4 项（`"order-refresh-recovery,publish-batch-workers,order-reconciliation-recovery,resale-daily-brief"`），注释「三项」同步改「四项」；精确相等断言未放宽、未删测试。
+16. 修复 Wave 1 子代理测试代码的 3 处 staticcheck 告警（`daily_brief_worker_test.go` 先声明 `var nilCtx context.Context` 再 `Start(nilCtx)` 消除 SA1012，仍测 nil Context 拒绝；`resale_daily_brief_helpers_test.go` 去掉无参 `fmt.Sprintf` 直接比较字符串字面量消除 S1039；`resale_denoise_batches_test.go` 将 `!(a>b && b>c)` 改写为等价德摩根形式 `a<=b || b<=c` 消除 QF1001）。生产代码 0 改动、测试断言意图不变，修复后 `golangci-lint run ./...` 为 `0 issues.` exit 0。
+17. E4 将 `AdvancedModelsStore` 的 6 个方法拆到同 receiver（`*ResaleBriefRepository`）的 `internal/adapter/resale_advanced_models_repository.go`，因此组合根共用一个 `NewResaleBriefRepository()` 工厂实例赋给应用层两个窄存储接口（简报存储与进阶模型存储），无需另造 `NewResaleAdvancedModelsRepository()` 工厂；接口隔离由应用层窄接口类型保证。
+
+##### K.2 变异测试证据
+
+5 项变异按定稿 K 节表格与 K.1 冻结锚点全部实跑，采用 Python 脚本控制：先跑基线命令确认 PASS（exit 0）→ 对唯一锚点做精确字符串替换（替换前断言锚点在文件中恰好出现 1 次）→ 执行变异测试 → 在 `finally` 块中写回原始字节并断言恢复后字节与原字节完全一致 → 恢复后再次执行同一测试命令确认 PASS（exit 0）。**5/5 全部被测试捕获，恢复后 5/5 全部转绿（exit 0）**，所有变异均为可编译的断言失败（exit 1 且输出含 `--- FAIL:`、不含 `[build failed]`）。
+
+| 序号 | 目标文件 | 变异前片段 | 变异后片段 | 执行测试命令（含 `-count=1`） | 变异退出码与真实失败测试（顶层 / 子测试） | 恢复后同一命令结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `internal/db/resale_daily_brief.go` | `s.returned=0 AND s.sold_at_unix>=? AND s.sold_at_unix<?` | `s.returned=0 AND s.sold_at_unix>=? AND s.sold_at_unix<=?`（窗口右端半开 `<` 变闭区间 `<=`） | `go test ./internal/db -run ^TestResaleDailyBriefStoreWindowHalfOpenBoundary$ -count=1` | **exit 1**（无 `[build failed]`）；顶层 `TestResaleDailyBriefStoreWindowHalfOpenBoundary`，失败子测试 `TestResaleDailyBriefStoreWindowHalfOpenBoundary/半开窗口与退货排除` | PASS，`ok xianyu-go/internal/db`，**exit 0** |
+| 2 | `internal/db/resale_daily_brief.go` | `if row.Status == BriefRunStatusSucceeded {` | `if false && row.Status == BriefRunStatusSucceeded {`（同日 `succeeded` 防重认领守卫失效） | `go test ./internal/db -run ^TestResaleDailyBriefStoreClaimSucceededNoRerun$ -count=1` | **exit 1**（无 `[build failed]`）；顶层 `TestResaleDailyBriefStoreClaimSucceededNoRerun`（无子测试失败行） | PASS，`ok xianyu-go/internal/db`，**exit 0** |
+| 3 | `internal/notify/notifier_user_event.go` | `if strings.TrimSpace(idempotencyKey) == "" {` | `if false && strings.TrimSpace(idempotencyKey) == "" {`（空幂等键拒绝守卫失效） | `go test ./internal/notify -run ^TestNotifyUserEventToOutboxRejectsEmptyIdempotencyKey$ -count=1` | **exit 1**（无 `[build failed]`）；顶层 `TestNotifyUserEventToOutboxRejectsEmptyIdempotencyKey`（无子测试失败行） | PASS，`ok xianyu-go/internal/notify`，**exit 0** |
+| 4 | `internal/application/resale/advanced_models.go` | `if unreturnedSales < AdvancedModelMinUnreturnedSales {` | `if unreturnedSales < 1 {`（≥30 未退货成交硬门槛降为 1） | `go test ./internal/application/resale -run ^TestAdvancedModelsGateLockedBelowThirty$ -count=1` | **exit 1**（无 `[build failed]`）；顶层 `TestAdvancedModelsGateLockedBelowThirty`（无子测试失败行） | PASS，`ok xianyu-go/internal/application/resale`，**exit 0** |
+| 5 | `internal/application/resale/advanced_models.go` | `math.Min(0.25, math.Max(0.0, 0.25*fFull))` | `math.Min(1.0, math.Max(0.0, 1.0*fFull))`（分数凯利 0.25 上限放宽为 1.0） | `go test ./internal/application/resale -run ^TestFractionalKellyCapsAtQuarter$ -count=1` | **exit 1**（无 `[build failed]`）；顶层 `TestFractionalKellyCapsAtQuarter`（无子测试失败行） | PASS，`ok xianyu-go/internal/application/resale`，**exit 0** |
+
+说明：上表 5 个测试命令的基线退出码均为 `0`，变异退出码均为 `1`（日志含 `--- FAIL:` 且 `has_build_failed=false`），`finally` 恢复后原字节一致性断言全部成立且复跑退出码均为 `0`；全部 5 个源文件当前内容与变异前一致（已包含在后续全量 `go test ./...` 与 `make check` 的通过结果中）。
+
 ### 9.4 v2.0 批次状态
 
 | 批次 | 状态 | 最终提交 | 证据 |
@@ -4070,7 +4777,7 @@ go test ./... -count=1
 | 第十二批 多模态选品验货、面单 OCR 与 AI 行情去噪校准 | 已完成 | 完成 v2.0 第十二批：多模态验货、面单 OCR 与行情去噪校准 | 门禁实测见 §9.3.3.1 K.1（`make check` 全量、`make cover`、`make cover-frontend`、`make frontend`、`make smoke`、`make test-server-race` 全绿；Go 语句覆盖 90.1%，前端 V8 语句覆盖 94.24%），变异测试 5/5 捕获见 K.2；偏离登记见 §9.7 偏离 30–46（设计定稿偏离见 22–29）。已知运行时例外：`00077` 三方言迁移静态 `migrationcheck` 对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 未验证（本机无 Docker 且 `TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 未设置）；`make cover` 未启用 `RUN_BROWSER_INTEGRATION=1` |
 | 第十三批 工作台拆包收口、自动成交/退货对账与无偏流动性 | 已完成 | 完成 v2.0 第十三批：自动成交对账与无偏流动性 | 门禁实测见 §9.3.4.1 K.1（`make check` 全量、`make cover`、`make cover-frontend`、`make frontend`、`make smoke`（保留 Chromium）、`make test-server-race`、`docscheck`、`migrationcheck`、`go test ./... -count=1`、`git diff --check` 全绿；本批实测 Go 语句覆盖 **90.1%**，前端 V8 语句覆盖 **94.35%**、167 文件 1648 用例），变异测试 **5/5** 捕获并恢复转绿见 K.2；偏离登记见 §9.7 设计定稿偏离 **47–53** 与实现期校正 **54–58**（与 K.1 同源）。已知运行时例外：`RUN_BROWSER_INTEGRATION` 未启用（未运行 `make cover-browser`）；`00078` 三方言迁移 `migrationcheck` 静态对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 未验证（`TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 未设置）；真实账号与外部平台零调用 |
 | 第十四批 滞销 AI 调价/换题参谋与白名单受护栏托管降价 | 已完成 | 完成 v2.0 第十四批：滞销调价参谋与托管降价 | 门禁与实测证据见 §9.3.5.1 K.1（`make check` 全量、`make cover`、`make cover-frontend`、`make frontend`、`make smoke`（保留 Chromium）、`make test-server-race`、`docscheck`、`migrationcheck`、`go test ./... -count=1`（63 包 `ok`）、`git diff --check` 通过；`TestOpenAPISuccessContractCoverage` 及本批端点 `-race` 通过，`internal/server` 全包 `-race` 因既有契约测试每次响应重复解析 521 KB YAML 在 10m/30m 超时退出、0 `DATA RACE` 已如实记录于 K.1；本批实测 Go 语句覆盖 **90.3%**，前端 V8 语句覆盖 **94.4%**、分支 **81.17%**、函数 **94.78%**、行 **96.63%**、170 文件 1690 用例；`resale-stale-advice` 实测 23421 字节并收紧至 23 KiB 预算）；变异测试 **5/5** 捕获并恢复转绿见 K.2；偏离登记见 §9.7 设计定稿偏离 **59–65** 与实现期校正 **66–74**（与 K.1 同源）。已知运行时例外与边界：换题平台写回未开放（`writeback_available` 恒 `false`、无一键写回按钮）；AI 用量只记账不触发 `ResaleAIBudget` 预算熔断（偏离 64），且零请求 config 失败因空模型名被 DB 账本拒收不落库（延续偏离 19）；平台回读失败仍按目标值回报的外部盲区延续偏离 20，平台写令牌过期最多 4 轮（含首次）重试见偏离 21，本地配额校验与平台写之间存在 TOCTOU 时间窗；`RUN_BROWSER_INTEGRATION` 未启用（未运行 `make cover-browser`）；`00079` 三方言迁移 `migrationcheck` 静态对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 未验证（`TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 未设置）；真实账号与外部闲鱼平台调用 0 次 |
-| 第十五批 每日 AI 经营简报、双平台运维收口与数据门槛飞轮 | 未开始 | — | 待设计定稿与实现（进阶飞轮须 ≥30 单数据门槛） |
+| 第十五批 每日 AI 经营简报、双平台运维收口与数据门槛飞轮 | 已完成 | 完成 v2.0 第十五批：每日经营简报、运维收口与数据门槛飞轮 | 见 §9.3.6.1 K.1/K.2（门禁与 5/5 变异恢复全绿，Go 语句覆盖 90.2%，前端 V8 语句覆盖 94.54%）；偏离见 §9.7 设计定稿 75–83 与实现期校正 84。已知边界：MySQL/PostgreSQL 未提供 URL 未实测运行时（migrationcheck 静态对齐通过，仅 SQLite 实测）；未启用 RUN_BROWSER_INTEGRATION=1，make cover-browser 未运行；internal/server 全包 -race 未通过（超时 20m，0 DATA RACE），6 条聚焦 -race 与 make test-server-race 全绿；真实闲鱼平台业务调用 0 次，进阶模型只读观察不改价/不下架/不清样本 |
 
 说明：沿用 §6 纪律——每批状态只能由「未开始」变为「已完成」，开工前必须在本文件补充对应批次的设计定稿小节（接口、迁移、确定性护栏、测试清单），完成全部 §5 验收命令后以单条最终中文提交收口。
 
@@ -4308,6 +5015,28 @@ go test ./... -count=1
 - 偏离 71、74 属**门禁与代码事实约束下的测试断言落点校正**：`mtop` 无导出 `IsBackgroundPacing` 且 G 节禁改该包，后台 5s 间隔仍由既有 `pacer_test.go` 锁定（K.1 如实披露 adapter 未直接断言私有 ctx 键）；应用层测试因 `architecturecheck` 不 import `mtop` 而用等价普通外部 error 验证 `uncertain` 分类，裸 MTOP 哨兵不被包成本地闸门仍由 adapter 测试锁定。
 - 安全与防风控红线均未放宽：四道商品闸门之外一切异常仍判 `uncertain` + 持久熔断 + `localTrips` + 人工处理通知并立即终止；手动改价 0 次预检固定 3 段 MTOP、托管写前至多 1 次只读预检且命中闸门写请求 0 次；换题 `writeback_available` 恒 `false`、只读 `synced_context` 不读 `item_context`、提示词不含底价/买入价；G 节红线文件 0 改动。
 - `'resale-stale-advice'` 预算按 K 节授权收紧（24→23 KiB）、C.3/C 节允许范围内的未导出 helper 与文件拆分、应用端口与 DB 仓储分层方法命名、Wave 0 明示授权的 4 文件改动及样本补 `Source` 等已在 K.1「不构成偏离、不占 §9.7 编号的事项」说明，不占本节编号。
+
+**第十五批设计定稿偏离登记（§9.3.6.1，2026-12-31）**：
+
+| # | 偏离项 | 定稿原意 | 实现实际 | 偏离理由（已核实代码事实） | 补偿措施 |
+| --- | --- | --- | --- | --- | --- |
+| 75 | 触底高意向买家列表 | 范围 1.1 期望列出「触底价 + 高意向买家」明细 | `floor_intent_available` 恒 `false`，展示固定说明 `floor_intent_note` 与昨日窗口 `tagged_conversation_count`（`ai_conversations` 中非空 `intent` 的去重 `(cookie_id, chat_id)` 会话数），**不输出任何买家清单** | 本地未持久化逐单「触底价」事实与「高意向评分」；`ai_conversations.user_id` 是平台买家标识而非本地用户，且聊天记录属敏感数据，直接输出买家清单存在误归属与隐私风险 | 仅用 `JOIN cookies c ON c.id=conv.cookie_id AND c.user_id=?` 在本地账号归属下统计去重会话计数，前端明示「仅供参考、非高意向买家清单」；提示词不含会话标识或聊天正文 |
+| 76 | AI 拦截/软拦截与预算消耗 | 范围 1.5 期望展示「预算拦截、软拦截次数与预算消耗」 | 只展示已落库的转卖/账号 AI 调用数、失败数、token 合计与近 7 日去噪降级批次数，并固定展示 `ai_budget_note` 说明预算拦截/软拦截未落库 | 已核实 `ResaleAIBudget` 零生产调用方、`resale_ai_budget_counters` 只累计不熔断；预算请求前拒绝与软拦截没有独立持久化计数表，硬凑数字只能靠猜 | 正文与 API 均用 `ai_budget_note` 明示「失败数为模型调用失败而非预算拦截，转卖预算账本当前只记账不熔断」，不伪造拦截数 |
+| 77 | 账号在线健康度来源 | 范围 1.6 期望直接给出账号在线健康度 | DB 只读 `cookies`/`cookie_status` 统计总数、启用、禁用与启用 `cookie_id` 列表；在线/`auth_expired`/其它状态由组合根可选 `RuntimeStatesFunc`（适配 `AccountRuntime.RuntimeStatuses`）提供；未装配或读取失败 `runtime_available=false` 并附 `runtime_note` | 实时在线状态保存在运行时内存而非 DB，`cookie_status.enabled` 只是启用开关；跨层直接访问运行时内部 map 违反分层边界 | 组合根适配只读非敏感 `RuntimeStatus.State` 字符串（不读 Cookie 值）；运行时端口故障不拖垮整份简报（降级 `runtime_available=false`）；恒等式 `total=enabled+disabled` 恒成立，在线三分项仅在 `runtime_available=true` 时求和相等；不替代原 `account_offline` 实时告警 |
+| 78 | AI 压缩成整份简报 | 范围 2.2 字面易理解为「把六类指标整份交给 AI 压缩生成简报正文」 | 简报正文六类指标与数字全部由确定性 Go 模板生成；AI 只产出 `≤400` 字的「经营点评与关注建议」短文本（提示词只含聚合摘要行），经合规校验，失败或违规回退规则文案，并以 `text_source`（`ai`/`rule`）与 `ai_note` 如实标注 | 若把整份简报交模型生成，模型可能改写经营数字、编造压货金额或引入站外联系方式，违反「账目数字可核对」与防引流要求 | 指标数字与模型输出物理隔离；AI 文本检查非空、`≤400` rune 且不含 `http://`/`https://`/`www.`/`微信`/`vx`/`qq`；AI 失败不使简报 failed，0 重试 |
+| 79 | 新增持久化表、去噪批次快照与原去噪注释「零迁移不落库」 | §9.3.6 范围正文未写建新表；既有 `market_denoise.go` 注释写明去噪结果不持久化；低频 BOCPD 又要求观察「连续多批中位数」 | 新建迁移 `00080` 两张独立表 `resale_daily_brief_runs`（认领、租约、幂等与历史运行）与 `resale_market_denoise_batches`（只追加去噪批次摘要）；`MarketDenoiseService` 增加可选 `MarketDenoiseSnapshotSink` 并在成功返回前异步语义外的同步本地记录（失败只 Warn 不阻断去噪） | 没有运行表就无法保证「同日 `succeeded` 不重跑、崩溃租约接管、通知 outbox 幂等键落库」；原 `resale_market_samples` 按关键词替换最新样本（`ReplaceKeywordSamples`），历史批次中位数会被覆盖，不另存摘要就无法算跨批 BOCPD | 不改 `resale_market_samples` 结构与替换语义；新表不加 CHECK/外键保持三方言一致；去噪摘要按 `(user_id, keyword, latest_sampled_at_unix)` 唯一索引幂等，同批样本重复去噪不虚增 BOCPD 批数；BOCPD `≥15` 批门槛依赖用户主动触发去噪自然积累并在 Wiki 说明 |
+| 80 | 用户级通知渠道匹配与事件类别兼容 | 简报按「用户」发送，但既有 `Notifier` 通知绑定挂在 `cookie_id` 账号维度，`Repository` 接口无 `UserChannels` 方法 | 新增 `EventResaleDailyBrief = "resale_daily_brief"` 与 `Notifier.NotifyUserEventToOutbox`：通过可选窄接口断言调 DB `UserChannelsForUser`（`c.user_id=?` 且 `mn.enabled=1 AND nc.enabled=1`），按 `channel_id` 去重入选（某行 `!allowed` 或解析失败继续看同渠道下一行），强制 `AccountID=""`、幂等键非空守卫；`notified=true` 表示 outbox 已受理且渠道数 `>0` | 一个用户可绑定多个账号、同一通知渠道可被多个账号绑定（产生多行 `message_notifications`）；若直接复用 `AccountChannels` 需要逐账号循环查询且会发多次重复通知；修改 `Repository` 8 方法接口会破坏全部既有 fake | 不改 `Repository` 接口（新增未导出 `userChannelsRepository` 接口断言与 `storeRepository` 委托）；`event_types` 留空收全部；**不把** `resale_daily_brief` 加入 `delivery_result` 兼容放行列表；JSON 解析失败只 Warn 不打 err 原文；前端通知类型同步新增该枚举但 `delivery_result` 展开全选列表不含它；`notified` 语义在文档与 UI 明示为「已提交通知队列受理」 |
+| 81 | 进阶飞轮落地边界与公式超参具体化 | 范围 3.1 写「反哺残值与初始让价阶梯」、3.3 写「压低单品仓位」，范围未给齐 JS 先验方差下限、MVT 切换成本、凯利分数上限与 BOCPD 似然参数 | 本批三模型与 BOCPD 全部落地为**只读观察展示**：不调用 `screening.go`/`computeMaxBid`/阶梯写回，不改 `max_buy_price_cents` 过滤，不改价、不下架、不清样本；三模型统一 `≥30` 笔**未退货**成交硬门槛；JS 取 `v_min=1.0`、正部收缩 `min(1,max(0,(K-3)*vBar/Q))`；MVT 用 `EstimatedNetCents` 口径、KM 7 日售出概率折算、固定切换成本 300 分且 `marginal>0` 才建议出清；凯利取 `max(v,0.0025)` 与 `min(0.25,max(0,0.25*mu/varEff))`（`n_c<2` 不压硬上限）；BOCPD 用精确充分统计无近似合并递推（`kappa0=10, h=0.05`）、MAD `sigma` 下限 `max(100,0.01*latest)`、前 14 批参考中位数与 `change_prob>=5000bps` 且 `drop_bps>=min_drop_bps` 双门限 | 范围明确要求「数据门槛未到（不足 30 笔未退货成交）不自动改价/下架/清样本」，且「反哺」在无自动写回白名单与回滚保护下直接改真实参数风险极高；BOCPD 多路径 `sumX` 若近似合并会产生错误后验概率 | 所有响应 `Warnings` 恒附「只读观察，不修改过滤/阶梯/售价/下架/样本」声明；`locked` 状态返回非 nil 空 `Items`；KM 观测沿用既有每分支 500 上限与明细 20000/2000/50 截断时以 `truncated` 与 `warnings` 如实披露，不隐藏样本截断 |
+| 82 | 组合根 DB 入口、AI 配置键与账本任务类型 | 常规预期组合根可直接从 `Dependencies` 取 `Store`、读 `ai_text_model` 配置键且账本任务类型沿用旧七种 | `composition.Dependencies` **没有 `Store` 字段**（DB 封装在 `ResaleDependencies` 私有 `store`），故在新文件 `internal/adapter/resale_brief_dependencies.go` 给 `*ResaleDependencies` 增加工厂方法（不改 `resale_dependencies.go`）；AI 配置键用真实存在的 `ai_api_url`/`ai_api_key`/`ai_model`/`ai_light_model`（轻量优先，空回退 `ai_model`），审计资源名 `resale_daily_brief`；`resale_ai_usage.go` 新增第 8 个任务类型常量 `ResaleAIUsageTaskBrief = "resale_brief"`（11 字符 ≤ `VARCHAR(16)`） | 已 grep 核实 `Dependencies` 无 `Store`、`ai_text_model` 键不存在、`resale_ai_usage_records.task_type` 有 `VARCHAR(16)` 列宽与 `isResaleAIUsageTaskType` 白名单 | 新工厂方法放在新 adapter 文件，零改动既有 `resale_dependencies.go`；同步更新 `resale_ai_usage.go` 3 处「七种/七个」注释与测试；API 契约中账号级 `task_type` enum（`text/vision/intent`）与转卖账本无关，保持不变 |
+| 83 | 前端独立页面入口、Wiki 页面落点与路线图历史行校注 | 范围写「管理端简报页/面板与运维文档收口」，未指定独立路由还是塞进既有页面，也未写 Wiki 页名 | 新增独立规范路由页 `ResaleDailyBrief.tsx`（`AppRoute` `'resale-daily-brief'`、`/app/resale-daily-brief`、Sidebar「每日简报」、`canonicalPageEntrypoints`/`routes`/`manualChunks` 同步，独立 chunk `'resale-daily-brief'` 初值 32 KiB）；Wiki 新增两对双语页（`Resale-Workbench` ↔ `转卖工作台.zh-CN`、`Resale-Operations` ↔ `转卖运维与备份.zh-CN`）并同步 `manual/scripts/pages.mjs`、`_Sidebar.md`、`Home.md`、`Home.zh-CN.md` 与 `tools/docscheck/rules.go` `pagePairs`；对路线图 `:2279`（downshelf 实测）与 `:2282`（Wiki 补齐）仅在行末追加 2026-12-31 校注 | 塞进 `Settings` 或 `ResaleProfits` 会挤占既有 chunk 预算并改动第十四批冻结页面代码；`featureArchitecture.test.ts` 要求 `pages/*.tsx` 与 `canonicalPageEntrypoints` 严格一致；`docscheck` 与 VitePress manual 要求页对成对登记；路线图历史未实测记录不可直接篡改原文 | 不改 `Settings`/`ResaleProfits`/`resale-stale-advice` 代码与预算；`manualChunks` 在通用规则前匹配新页与新 feature 目录；对 `:2279`、`:2282` 只追加加粗校注保留原始历史文本，并在校注中写明 downshelf 已于 2026-12-27 由使用者 Linux 实测、风控边界仍未实测 |
+
+**第十五批实现期校正登记（§9.3.6.1 K.1 同源，2026-12-31）**：
+
+| # | 偏离项 | 定稿原意 | 实现实际 | 偏离理由（已核实代码事实） | 补偿措施 |
+| --- | --- | --- | --- | --- | --- |
+| 84 | 低频 BOCPD 变点合并槽预测似然公式修正 | D.5 伪码让变点合并槽 `nextLogP[0]` 与增长路径 `nextLogP[j+1]` 共用旧 run 预测似然 `ll[r]`；I.2 与偏离 81 要求 `change_prob>=5000bps`（`BOCPDChangeAlertProbBps=5000`）与最小跌幅 `drop_bps>=min_drop_bps` 双达标才 `alert` | 增长路径仍用各旧 run 后验预测似然（`advanced_models_bocpd.go:110-120` 的 `logLikelihoods`、`:134` 的 `nextLogP[stateIndex+1]`）；变点合并槽改用新 run 的共轭先验预测似然（`:121-126` `changePredictiveVariance = sigma2 * (1 + 1/kappa0)`，`changeDelta = x - mu0`，`changeLogLikelihood` 为正态先验预测对数密度，`kappa0=10`、`mu0=xs[0]`）与 `logHazard` 合并进 `changeTerms`（`:133`）并经 `advModelLogSumExp` 赋给 `nextLogP[0]`（`:139`），run 长度重置为 `1`、观测和重置为 `x`（`:140`） | 若变点与增长共用同一 `ll[r]`，归一化后 `P(r_t=0 \| x_{{0..t}}) = (h·ΣP[r]·ll[r]) / (h·ΣP[r]·ll[r] + (1-h)·ΣP[r]·ll[r]) ≡ h = 0.05`（恒 **500 bps**），`ChangeProbBps`（`:160-163`）永远到不了 5000，`alert` 分支（`:176-180`）在数学上永不可达，与 I.2 双门限要求直接矛盾；改用先验预测似然是标准 Adams-MacKay BOCPD 共轭更新 | `ComputeLowFrequencyBOCPD` 为本批新函数，不影响第十四批及更早代码，`resale_market_samples` 未动、不自动清样本；`TestLowFrequencyBOCPDDualThresholds`、应用层全包测试与聚焦 `-race` 全绿（exit 0），与 §9.3.6.1 K.1 实现期校正第 1 条同源 |
+
+说明（实现期校正 84）：本条与 §9.3.6.1 K.1「实现期校正」列表第 1 条**逐条同源**（K.1 序号 `i` ↔ 本表编号 `83+i`，即 `1 ↔ 84`）；属定稿伪码数学缺陷的修正（恢复定稿双门限本身要求的可达语义），不放宽任何安全边界（仍为只读观察、双门限同时达标才提示人工复核、绝不自动清样本）。
 
 ### 9.8 第十批实现期实测校正与待裁决项（2026-12-27）
 

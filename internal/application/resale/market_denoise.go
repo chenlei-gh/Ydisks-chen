@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sort"
 	"strings"
 )
 
@@ -65,7 +67,8 @@ type DenoiseSampleResult struct {
 }
 
 // MarketDenoiseResult 是一次行情去噪的完整结论。
-// 本结果只读已落库样本、零平台请求、不落库、不改任何既有统计语义。
+// 本结果只读已落库样本、零平台请求，不改写 resale_market_samples，不改任何既有统计语义；
+// 组合根装配可选快照 sink 时仅额外向独立只追加摘要表记录中位数批次。
 type MarketDenoiseResult struct {
 	// Keyword 是规范化后的关键词。
 	Keyword string
@@ -88,15 +91,41 @@ type MarketDenoiseResult struct {
 
 // MarketDenoiseService 编排行情样本去噪：读取已落库样本、调用模型端口、失败时规则降级、计算保守区间。
 //
+// MarketDenoiseSnapshot 是一次非空样本去噪完成后可选写入独立批次表的中位数摘要，不含标题或明细。
+type MarketDenoiseSnapshot struct {
+	// UserID 是触发去噪的本地用户主键。
+	UserID int64
+	// Keyword 是规范化后的行情关键词。
+	Keyword string
+	// SampleCount 是本次参与去噪的样本总条数。
+	SampleCount int64
+	// KeptCount 是本次判定保留的样本条数。
+	KeptCount int64
+	// MedianCents 是保留且价格有效样本的整数中位数，单位分。
+	MedianCents int64
+	// SampledAtUnix 是参与去噪样本中的最大 SampledAtUnix（Unix 秒），用作批次幂等键。
+	SampledAtUnix int64
+	// Degraded 表示本次去噪是否发生规则降级。
+	Degraded bool
+}
+
+// MarketDenoiseSnapshotSink 是可选的去噪批次摘要追加端口；实现方负责按最新采样时间幂等去重。
+type MarketDenoiseSnapshotSink interface {
+	// AppendDenoiseSnapshot 将一次去噪批次的中位数摘要追加到独立表；重复批次应静默忽略。
+	AppendDenoiseSnapshot(ctx context.Context, snapshot MarketDenoiseSnapshot) error
+}
+
 // 边界说明：
 //  1. 零平台请求：只读已落库样本，不调用 SearchMarket，不改 ReplaceKeywordSamples 与 StatsByKeyword。
-//  2. 不落库、零迁移：本服务不写入任何表，返回值只供展示与人工判断。
+//  2. 不改写 resale_market_samples：本服务不写 resale_market_samples；仅在装配 snapshots 时对非空样本次写独立只追加批次摘要。
 //  3. 单次操作最多一次模型请求：不循环、不批量、不并发、不重试；模型失败即降级，不重放。
 type MarketDenoiseService struct {
 	// samples 读取已落库行情样本。
 	samples MarketSampleStore
 	// parser 调用管理员配置的模型完成去噪；nil 表示未配置，恒走规则降级。
 	parser MarketDenoiseParser
+	// snapshots 是可选的去噪批次摘要写入端口；nil 表示不记录历史批次。
+	snapshots MarketDenoiseSnapshotSink
 }
 
 // NewMarketDenoiseService 构造行情去噪服务。
@@ -106,6 +135,15 @@ func NewMarketDenoiseService(samples MarketSampleStore, parser MarketDenoisePars
 		return nil, errors.New("行情去噪依赖样本仓储端口不能为空")
 	}
 	return &MarketDenoiseService{samples: samples, parser: parser}, nil
+}
+
+// WithSnapshotSink 装配可选的去噪批次摘要写入端口并返回原服务；nil 接收者返回 nil。
+func (s *MarketDenoiseService) WithSnapshotSink(sink MarketDenoiseSnapshotSink) *MarketDenoiseService {
+	if s == nil {
+		return nil
+	}
+	s.snapshots = sink
+	return s
 }
 
 // DenoiseMarketSamples 读取该用户该关键词的已落库样本并给出逐条保留/剔除结论。
@@ -179,7 +217,56 @@ func (s *MarketDenoiseService) DenoiseMarketSamples(ctx context.Context, userID 
 		}
 	}
 	result.Band = ComputeConformalPriceBand(keptPrices)
+	s.recordDenoiseSnapshotSafe(ctx, userID, result)
 	return result, nil
+}
+
+// recordDenoiseSnapshotSafe 在非空样本去噪成功返回前同步写入一次独立批次摘要；失败仅 Warn 不影响去噪结果。
+func (s *MarketDenoiseService) recordDenoiseSnapshotSafe(ctx context.Context, userID int64, result MarketDenoiseResult) {
+	if s == nil || s.snapshots == nil {
+		return
+	}
+	// keptValidPrices 保存保留且价格位于 (0, maxScreeningAmountCents] 的样本价格（单位分）。
+	keptValidPrices := make([]int64, 0, len(result.Results))
+	// maxSampledAt 是参与去噪的全部样本中的最大 SampledAtUnix。
+	var maxSampledAt int64
+	// item 是当前循环的单条去噪结论。
+	for _, item := range result.Results {
+		if item.Sample.SampledAtUnix > maxSampledAt {
+			maxSampledAt = item.Sample.SampledAtUnix
+		}
+		if item.Keep && item.Sample.PriceCents > 0 && item.Sample.PriceCents <= maxScreeningAmountCents {
+			keptValidPrices = append(keptValidPrices, item.Sample.PriceCents)
+		}
+	}
+	if len(keptValidPrices) == 0 || maxSampledAt <= 0 {
+		return
+	}
+	sort.Slice(keptValidPrices, func(i, j int) bool { return keptValidPrices[i] < keptValidPrices[j] })
+	// medianCents 是整数中位数（奇数取中值，偶数取中间两值平均）。
+	var medianCents int64
+	// mid 是排序后价格切片的中间下标。
+	mid := len(keptValidPrices) / 2
+	if len(keptValidPrices)%2 == 1 {
+		medianCents = keptValidPrices[mid]
+	} else {
+		medianCents = (keptValidPrices[mid-1] + keptValidPrices[mid]) / 2
+	}
+	if medianCents <= 0 {
+		return
+	}
+	// appendErr 保存只追加批次表写入失败原因；去噪结果已完成，不因摘要失败而报错。
+	if appendErr := s.snapshots.AppendDenoiseSnapshot(ctx, MarketDenoiseSnapshot{
+		UserID:        userID,
+		Keyword:       result.Keyword,
+		SampleCount:   int64(len(result.Results)),
+		KeptCount:     int64(result.KeptCount),
+		MedianCents:   medianCents,
+		SampledAtUnix: maxSampledAt,
+		Degraded:      result.Degraded,
+	}); appendErr != nil {
+		slog.Default().Warn("行情去噪批次摘要写入失败，已忽略不影响去噪结果", "keyword", result.Keyword)
+	}
 }
 
 // resolveVerdicts 返回与 samples 逐条对应的判定，并在模型不可用时走确定性规则降级。

@@ -42,6 +42,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     { id: 'resale-drafts', icon: PackageCheck, label: '上架草稿' },
     { id: 'resale-sales', icon: Receipt, label: '成交与退货' },
     { id: 'resale-profits', icon: Coins, label: '毛利与压货' },
+    { id: 'resale-daily-brief', icon: ScrollText, label: '每日简报' },
     { id: 'cards', icon: CreditCard, label: '卡密库存' },
     { id: 'items', icon: Box, label: '商品列表' },
     { id: 'orders', icon: ShoppingBag, label: '订单管理' },

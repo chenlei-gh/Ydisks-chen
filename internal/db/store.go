@@ -74,6 +74,10 @@ type Store struct {
 	ResaleReconcileCases *ResaleReconcileCases
 	// ResaleManagedReprice 保存转卖滞销托管降价策略、账号级持久熔断与本地只读事实查询；默认全局关闭。
 	ResaleManagedReprice *ResaleManagedReprice
+	// ResaleDailyBrief 保存每日经营简报的运行台账与本地只读指标聚合查询。
+	ResaleDailyBrief *ResaleDailyBrief
+	// ResaleDenoiseBatches 保存行情去噪中位数摘要批次（只追加幂等，不改写行情样本表）。
+	ResaleDenoiseBatches *ResaleDenoiseBatches
 	// ResaleAIUsage 保存转卖 AI（选品解析与上架写稿）的用户级用量账本；追加式，只新增不覆盖。
 	// 它与账号级 AIUsage 刻意分成两张表：转卖用例只持有使用者身份、没有账号上下文，
 	// 写账号级账本会因缺少 cookie_id 外键行而失败，账号级聚合也必须 JOIN cookies 才取得到数据。
@@ -172,6 +176,8 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		ResaleReprice:           &ResaleRepriceEvents{DB: db, Dialect: dialect},
 		ResaleReconcileCases:    &ResaleReconcileCases{DB: db, Dialect: dialect},
 		ResaleManagedReprice:    &ResaleManagedReprice{DB: db, Dialect: dialect},
+		ResaleDailyBrief:        &ResaleDailyBrief{DB: db, Dialect: dialect},
+		ResaleDenoiseBatches:    &ResaleDenoiseBatches{DB: db, Dialect: dialect},
 		ResaleAIUsage:           &ResaleAIUsage{DB: db},
 		ResaleAIBudget:          &ResaleAIBudget{DB: db, Dialect: dialect},
 		ResaleWrites:            newResaleWriteUnitOfWork(db, resaleSales, resaleReturns, resalePurchases),

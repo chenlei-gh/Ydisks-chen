@@ -174,6 +174,16 @@ func (server *Server) resaleManagedRepriceApplication() ResaleManagedRepricePort
 	return server.applicationServiceSet().resaleManagedReprice
 }
 
+// resaleDailyBriefApplication 返回每日经营简报用例；返回值可能为 nil 接口，调用方必须先判空再使用。
+func (server *Server) resaleDailyBriefApplication() ResaleDailyBriefPort {
+	return server.applicationServiceSet().resaleDailyBrief
+}
+
+// resaleAdvancedModelsApplication 返回进阶只读观察模型用例；返回值可能为 nil 接口，调用方必须先判空再使用。
+func (server *Server) resaleAdvancedModelsApplication() ResaleAdvancedModelsPort {
+	return server.applicationServiceSet().resaleAdvancedModels
+}
+
 // applicationServiceSet 返回构造期注入的不可变 Port 快照；零值 Server 不会隐式装配业务服务。
 func (server *Server) applicationServiceSet() *ApplicationPorts {
 	if server == nil || server.applications == nil {

@@ -495,6 +495,10 @@ func buildResaleAssistanceService(dependencies Dependencies, libraryService *lib
 		// marketDenoise、marketDenoiseErr 是行情去噪服务及其构造错误。
 		marketDenoise, marketDenoiseErr := resaleapp.NewMarketDenoiseService(marketRepository, denoiseParser)
 		if marketDenoiseErr == nil {
+			// snapshotWriter 是把去噪批次摘要幂等追加到独立批次表的可选写入器；只写摘要不改行情样本表。
+			if snapshotWriter := dependencies.ResaleDependencies.NewResaleDenoiseSnapshotWriter(); snapshotWriter != nil {
+				marketDenoise.WithSnapshotSink(snapshotWriter)
+			}
 			assistance.marketDenoise = marketDenoise
 		}
 	}

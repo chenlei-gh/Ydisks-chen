@@ -46,6 +46,8 @@ Windows registers the `YdisksXianyuHelper` service. macOS provides Apple Silicon
 - [Bargain Orders and Delivery Flow](Bargain-Orders-and-Delivery-Flow)
 - [Request Pacing and Risk Control](Request-Pacing-and-Risk-Control)
 - [Notification Events](Notification-Events)
+- [Resale Workbench & Models](Resale-Workbench) (sidebar entry: “每日简报”, Daily Brief)
+- [Resale Operations, Backup & Recovery](Resale-Operations)
 - [Admin API](Admin-API)
 - [Configuration Reference](Configuration-Reference) (flags and environment variables)
 - [FAQ](FAQ)

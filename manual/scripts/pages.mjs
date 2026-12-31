@@ -30,6 +30,10 @@ export const groups = [
     ['notifications', 'AI、通知与运维.zh-CN', 'AI-Notifications-and-Operations', '通知设置与运维', 'Notifications and Operations'],
     ['notification-events', '通知事件参考.zh-CN', 'Notification-Events', '通知事件参考', 'Notification Events'],
   ] },
+  { zh: '转卖与经营分析', en: 'Resale & Analytics', pages: [
+    ['resale-workbench', '转卖工作台.zh-CN', 'Resale-Workbench', '转卖工作台与统计模型', 'Resale Workbench & Models'],
+    ['resale-operations', '转卖运维与备份.zh-CN', 'Resale-Operations', '转卖运维、备份与恢复', 'Resale Operations, Backup & Recovery'],
+  ] },
   { zh: '风控与排障', en: 'Risk Control & Troubleshooting', pages: [
     ['pacing', '请求频率与风控设计.zh-CN', 'Request-Pacing-and-Risk-Control', '请求频率与风控设计', 'Request Pacing and Risk Control'],
     ['risk', '风控处理.zh-CN', 'Risk-Control-Troubleshooting', '账号被风控了怎么办', 'Risk-Control Troubleshooting'],

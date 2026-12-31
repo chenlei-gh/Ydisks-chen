@@ -41,7 +41,9 @@ const (
 	EventManualDeliveryResult = "manual_delivery_result"
 	// EventManualInterventionRequired 表示自动化已停止且必须由用户人工判断或处理。
 	EventManualInterventionRequired = "manual_intervention_required"
-	EventSystemError                = "system_error"
+	// EventResaleDailyBrief 表示转卖每日经营简报通知，使用独立订阅类别且不回退到交易通知。
+	EventResaleDailyBrief = "resale_daily_brief"
+	EventSystemError      = "system_error"
 	// legacyNotifierOperationTimeout 是兼容无 Context 通知与等待入口的最长数据库或网络预算。
 	legacyNotifierOperationTimeout = 10 * time.Second
 )

@@ -143,3 +143,41 @@ export type ResaleStaleLadderRungResponseTransport = components['schemas']['Resa
 export type ResaleStaleAdviceResponseTransport = components['schemas']['ResaleStaleAdviceResponse'];
 /** ResaleCopyAdviceResponseTransport 表示生成的换题文案建议响应；writeback_available 恒为 false，不提供平台写回。 */
 export type ResaleCopyAdviceResponseTransport = components['schemas']['ResaleCopyAdviceResponse'];
+/** ResaleDailyBriefSettingsResponseTransport 表示生成的每日简报开关与时间响应传输契约。 */
+export type ResaleDailyBriefSettingsResponseTransport = components['schemas']['ResaleDailyBriefSettingsResponse'];
+/** ResaleDailyBriefSettingsRequestTransport 表示生成的每日简报开关与时间写入请求传输契约。 */
+export type ResaleDailyBriefSettingsRequestTransport = components['schemas']['ResaleDailyBriefSettingsRequest'];
+/** ResaleDailyBriefPreviewRequestTransport 表示生成的每日简报预览可选 AI 开关请求传输契约。 */
+export type ResaleDailyBriefPreviewRequestTransport = components['schemas']['ResaleDailyBriefPreviewRequest'];
+/** ResaleDailyBriefEmptyRequestTransport 表示生成的每日简报手动发送空对象请求传输契约。 */
+export type ResaleDailyBriefEmptyRequestTransport = components['schemas']['ResaleDailyBriefEmptyRequest'];
+/** ResaleBriefWindowMetricsResponseTransport 表示生成的简报半开窗口经营与 AI 用量指标；金额为元字符串传输契约。 */
+export type ResaleBriefWindowMetricsResponseTransport = components['schemas']['ResaleBriefWindowMetricsResponse'];
+/** ResaleBriefPressureItemResponseTransport 表示生成的简报压货提示明细；金额字段为元字符串传输契约。 */
+export type ResaleBriefPressureItemResponseTransport = components['schemas']['ResaleBriefPressureItemResponse'];
+/** ResaleBriefReconcileItemResponseTransport 表示生成的简报待核对明细；amount 为元字符串传输契约。 */
+export type ResaleBriefReconcileItemResponseTransport = components['schemas']['ResaleBriefReconcileItemResponse'];
+/** ResaleBriefAccountHealthResponseTransport 表示生成的简报账号数量与运行时状态快照传输契约。 */
+export type ResaleBriefAccountHealthResponseTransport = components['schemas']['ResaleBriefAccountHealthResponse'];
+/** ResaleDailyBriefMetricsResponseTransport 表示生成的每日简报结构化指标汇总；嵌套金额均为元字符串传输契约。 */
+export type ResaleDailyBriefMetricsResponseTransport = components['schemas']['ResaleDailyBriefMetricsResponse'];
+/** ResaleDailyBriefRunResponseTransport 表示生成的每日简报运行台账响应；时间字段为 Unix 秒传输契约。 */
+export type ResaleDailyBriefRunResponseTransport = components['schemas']['ResaleDailyBriefRunResponse'];
+/** ResaleDailyBriefResultResponseTransport 表示生成的每日简报生成结果；含运行台账与结构化指标传输契约。 */
+export type ResaleDailyBriefResultResponseTransport = components['schemas']['ResaleDailyBriefResultResponse'];
+/** ResaleJSCategoryItemResponseTransport 表示生成的James-Stein 单类目收缩观察明细；比率均为 bps 整数传输契约。 */
+export type ResaleJSCategoryItemResponseTransport = components['schemas']['ResaleJSCategoryItemResponse'];
+/** ResaleJSModelResponseTransport 表示生成的经验贝叶斯让幅收缩模型结果传输契约。 */
+export type ResaleJSModelResponseTransport = components['schemas']['ResaleJSModelResponse'];
+/** ResaleMVTSignalItemResponseTransport 表示生成的边际价值止损单件信号；金额字段均为元字符串传输契约。 */
+export type ResaleMVTSignalItemResponseTransport = components['schemas']['ResaleMVTSignalItemResponse'];
+/** ResaleMVTModelResponseTransport 表示生成的边际价值止损模型结果；switch_cost 为元字符串传输契约。 */
+export type ResaleMVTModelResponseTransport = components['schemas']['ResaleMVTModelResponse'];
+/** ResaleKellyCategoryItemResponseTransport 表示生成的分数凯利单品类仓位观察；上限金额为元字符串传输契约。 */
+export type ResaleKellyCategoryItemResponseTransport = components['schemas']['ResaleKellyCategoryItemResponse'];
+/** ResaleKellyModelResponseTransport 表示生成的分数凯利模型汇总结果传输契约。 */
+export type ResaleKellyModelResponseTransport = components['schemas']['ResaleKellyModelResponse'];
+/** ResaleAdvancedModelsSnapshotResponseTransport 表示生成的四个进阶统计模型的只读快照响应传输契约。 */
+export type ResaleAdvancedModelsSnapshotResponseTransport = components['schemas']['ResaleAdvancedModelsSnapshotResponse'];
+/** ResaleBOCPDResponseTransport 表示生成的低频 BOCPD 变点观察结果；参考与最新中位数为元字符串传输契约。 */
+export type ResaleBOCPDResponseTransport = components['schemas']['ResaleBOCPDResponse'];

@@ -588,3 +588,34 @@ func TestResaleAIUsageStaleTipRetitleTaskTypes(t *testing.T) {
 		}
 	}
 }
+
+// TestResaleAIUsageBriefTaskType 验证第十五批新增每日简报任务类型 resale_brief 可正常入账，账号级 text 类型仍被拒绝。
+func TestResaleAIUsageBriefTaskType(t *testing.T) {
+	// s、cleanup 是已完成迁移的临时库与清理函数。
+	s, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是本测试读写上下文。
+	ctx := context.Background()
+	// userID 是发起简报模型调用的本地用户主键。
+	userID := seedResaleUser(t, s, "brief-usage-owner")
+
+	// briefRec 是一条任务类型为每日简报的转卖 AI 用量记录。
+	briefRec := ResaleAIUsageRecord{
+		UserID: userID, Provider: "ai.example.test", Model: "brief-model",
+		TaskType: ResaleAIUsageTaskBrief, PromptTokens: 100, CompletionTokens: 30, TotalTokens: 130,
+		DurationMS: 1200, Status: "success",
+	}
+	// ledger 是转卖 AI 用量账本仓储。
+	ledger := s.ResaleAIUsage
+	// 简报任务类型应被账本白名单接受。
+	if err := ledger.Record(ctx, briefRec); err != nil {
+		t.Fatalf("记录 resale_brief 用量: %v", err)
+	}
+	// accountTask 是把账号级任务类型 text 写入转卖账本的记录，必须被白名单拒绝。
+	accountTask := briefRec
+	accountTask.TaskType = "text"
+	// 账号级任务类型应被拒绝，此处检查预期内的非 nil 错误。
+	if err := ledger.Record(ctx, accountTask); err == nil {
+		t.Fatal("账号级任务类型 text 不应写入转卖账本")
+	}
+}

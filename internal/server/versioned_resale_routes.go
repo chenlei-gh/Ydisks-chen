@@ -111,5 +111,15 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Post("/api/v1/resale/managed-reprice/run", s.runResaleManagedReprice)
 		r.Post("/api/v1/resale/purchases/{purchase_id}/stale-advice", s.adviseResaleStaleLadder)
 		r.Post("/api/v1/resale/purchases/{purchase_id}/copy-advice", s.adviseResaleCopy)
+
+		// 每日经营简报与进阶只读模型：全部只读本地数据库事实与通知队列，零 MTOP/平台请求。
+		// AI 点评仅在 preview(use_ai=true) 或 send 时按应用层单次上限尝试，失败自动回退确定性规则文案。
+		r.Get("/api/v1/resale/daily-brief/settings", s.getResaleDailyBriefSettings)
+		r.Put("/api/v1/resale/daily-brief/settings", s.putResaleDailyBriefSettings)
+		r.Get("/api/v1/resale/daily-brief/runs", s.listResaleDailyBriefRuns)
+		r.Post("/api/v1/resale/daily-brief/preview", s.previewResaleDailyBrief)
+		r.Post("/api/v1/resale/daily-brief/send", s.sendResaleDailyBrief)
+		r.Get("/api/v1/resale/advanced-models/snapshot", s.getResaleAdvancedModelsSnapshot)
+		r.Get("/api/v1/resale/advanced-models/bocpd", s.getResaleAdvancedModelsBocpd)
 	})
 }

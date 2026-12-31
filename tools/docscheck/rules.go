@@ -272,6 +272,8 @@ var pagePairs = []zhEnPair{
 	{"系统设置.zh-CN.md", "System-and-AI.md"},
 	{"AI、通知与运维.zh-CN.md", "AI-Notifications-and-Operations.md"},
 	{"通知事件参考.zh-CN.md", "Notification-Events.md"},
+	{"转卖工作台.zh-CN.md", "Resale-Workbench.md"},
+	{"转卖运维与备份.zh-CN.md", "Resale-Operations.md"},
 	{"管理API.zh-CN.md", "Admin-API.md"},
 	{"仪表盘.zh-CN.md", "Dashboard.md"},
 	{"销售统计.zh-CN.md", "Sales-Statistics.md"},

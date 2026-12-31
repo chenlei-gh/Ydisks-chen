@@ -170,6 +170,13 @@ export default defineConfig({
           ) {
             return 'resale-reconcile';
           }
+          // 第十五批每日简报与进阶模型只读观察的页面、面板、Hook 与适配器共用独立静态分片，避免挤占 ResaleProfits 主分片预算。
+          if (
+            modulePath.includes('/app/features/resale/pages/ResaleDailyBrief.') ||
+            modulePath.includes('/app/features/resale/dailyBrief/')
+          ) {
+            return 'resale-daily-brief';
+          }
           // 第十四批新增的滞销调价参谋、换题文案建议与白名单托管面板独立成静态分片；
           // 页面受架构门禁约束使用顶层静态 import，由 manualChunks 隔离体积并避免挤占 ResaleProfits 主分片预算。
           if (modulePath.includes('/app/features/resale/staleAdvice/')) {

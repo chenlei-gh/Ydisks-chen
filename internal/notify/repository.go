@@ -28,6 +28,12 @@ type Repository interface {
 	GetSetting(ctx context.Context, key string) (string, error)
 }
 
+// userChannelsRepository 是按本地用户查询启用通知渠道的可选能力，不扩展 8 方法 Repository 接口。
+type userChannelsRepository interface {
+	// UserChannels 返回指定用户名下所有启用绑定中的启用渠道（同一渠道可能出现多行）。
+	UserChannels(ctx context.Context, userID int64) ([]db.NotificationChannel, error)
+}
+
 // userScopedSettings 是通知器按渠道所有者读取敏感系统设置的可选能力。
 type userScopedSettings interface {
 	// GetSettingForUser 读取指定用户可用的系统设置，并为敏感键写入访问审计。
@@ -86,6 +92,11 @@ func (r storeRepository) GetSetting(ctx context.Context, key string) (string, er
 		return r.store.ReadSensitiveSettingForAccount(ctx, r.cookieID, key, "settings.use", "notifications")
 	}
 	return r.store.Settings.Get(ctx, key)
+}
+
+// UserChannels 委托按本地用户聚合启用绑定的通知渠道查询。
+func (r storeRepository) UserChannels(ctx context.Context, userID int64) ([]db.NotificationChannel, error) {
+	return r.store.Notifications.UserChannelsForUser(ctx, userID)
 }
 
 // GetSettingForUser 按通知渠道所属用户读取系统设置，避免全局通知器丢失敏感设置所有者。

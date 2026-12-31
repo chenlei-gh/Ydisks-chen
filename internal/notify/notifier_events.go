@@ -46,6 +46,8 @@ func eventLabel(eventType string) string {
 		return "手动发货"
 	case EventManualInterventionRequired:
 		return "需要人工处理"
+	case EventResaleDailyBrief:
+		return "转卖每日简报"
 	case EventSystemError:
 		return "系统错误"
 	default:

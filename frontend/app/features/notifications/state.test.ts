@@ -1,5 +1,6 @@
 import { expect,test } from 'vitest';
 import type { NotificationChannel } from './api';
+import { normalizeNotificationEventTypes } from './models';
 import { buildNotificationPayload,emptyNotificationForm,isCurrentNotificationRequest,normalizeNotificationForm,notificationErrorMessage,notificationEventSummary,notificationEvents,validateNotificationForm } from './state';
 import type { NotificationForm } from './types';
 
@@ -41,6 +42,18 @@ test('旧版统一交易开关归一为自动化与人工处理开关',
   )).toHaveLength(4);
   expect(notificationEventSummary(['manual_intervention_required'])).toBe('需要人工处理');
   });
+
+test('转卖每日简报事件独立订阅且不随交易开关展开',
+  // 简报订阅测试验证独立标签与旧交易开关隔离。
+  () => {
+  // dailyBriefSummary 验证简报事件映射为中文摘要。
+  const dailyBriefSummary = notificationEventSummary(['resale_daily_brief']);
+  expect(dailyBriefSummary).toBe('转卖每日简报');
+  // deliveryExpanded 是旧交易开关展开后的类别列表，不应包含简报。
+  const deliveryExpanded = normalizeNotificationEventTypes(['delivery_result']);
+  expect(deliveryExpanded).not.toContain('resale_daily_brief');
+  expect(normalizeNotificationEventTypes(['resale_daily_brief'])).toEqual(['resale_daily_brief']);
+});
 
 test('通知请求代次拒绝过期响应',
   // 过期响应测试验证刷新或取消后旧请求不能覆盖当前状态。
