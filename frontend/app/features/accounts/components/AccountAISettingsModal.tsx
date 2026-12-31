@@ -111,7 +111,7 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
 
           <div className="border-t border-gray-200 pt-6">
             <h3 className="text-lg font-bold text-gray-900 mb-3">模型输出限制</h3>
-            <div className="max-w-xs"><label className={fieldLabelClass}>最大输出 Token 数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_completion_tokens ?? 0} onChange={handleMaxCompletionTokensChange} className={inputClass} /><p className={hintClass}>设为 0 表示不设置应用层上限，实际输出由模型服务商决定。不同模型可能有各自的限制。</p></div>
+            <div className="max-w-md"><label className={fieldLabelClass}>最大输出 Token 数</label><input type="number" inputMode="numeric" min="0" step="1" value={settings.max_completion_tokens ?? 0} onChange={handleMaxCompletionTokensChange} className={inputClass} /><p className={hintClass}>设为 0 表示不设置应用层上限，实际输出由模型服务商决定。不同模型可能有各自的限制。</p><p className="text-xs text-amber-700 mt-1.5">提示：使用推理模型时，思考过程也会消耗输出 Token；若数值设得过小，可能导致额度耗尽、回复为空。建议保持为 0（不限制）或设得足够大。</p></div>
           </div>
 
           <div className="border-t border-gray-200 pt-6">

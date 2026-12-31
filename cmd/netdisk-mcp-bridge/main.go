@@ -34,8 +34,10 @@ func main() {
 	if tokenErr != nil {
 		log.Fatalf("读取上游 MCP 令牌失败: %v", tokenErr)
 	}
-	// client 是调用上游 MCP 工具的客户端。
+	// client 是调用上游 MCP 工具的客户端，可能持有 SSE 长连接与 fsid 缓存。
 	client := newMCPClient(cfg, mcpToken, nil)
+	// 服务退出时取消 SSE 流并等待读取 goroutine 清理，避免优雅关闭遗留后台任务。
+	defer client.Close()
 	// bridge 是处理鉴权、白名单路由、幂等缓存与熔断的 HTTP 服务核心。
 	bridge, bridgeErr := newBridgeServer(cfg, apiKey, client)
 	if bridgeErr != nil {
@@ -47,8 +49,9 @@ func main() {
 		Handler:           bridge.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      cfg.requestTimeout() + 10*time.Second,
-		IdleTimeout:       60 * time.Second,
+		// 一次发货最多依次执行 file_list、file_keyword_search 与分享调用，写超时覆盖三个独立上游预算。
+		WriteTimeout: 3*cfg.requestTimeout() + 10*time.Second,
+		IdleTimeout:  60 * time.Second,
 	}
 
 	// sigCtx 监听中断与终止信号以触发优雅退出。

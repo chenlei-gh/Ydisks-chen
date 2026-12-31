@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react';
-import { describe, expect, test, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import Sidebar from './Sidebar';
 
 describe('Sidebar', /* 当前测试组验证全局聊天新消息状态在侧边栏中的可见标记。 */ () => {
+  // vitest 默认环境为 node，不会自动注册 testing-library 的 cleanup；逐用例卸载 DOM，避免多次 render 累积导致按名称查询命中多个元素。
+  afterEach(/* 当前回调清理当前用例挂载的侧边栏 DOM。 */ () => cleanup());
+
   test('发货模板入口位于自动化规则上方', /* 当前回调验证两个相关自动化入口保持连续且符合操作顺序。 */ () => {
     // navigationHandler 是侧边栏导航测试使用的无副作用回调。
     const navigationHandler = vi.fn();
@@ -83,5 +86,112 @@ describe('Sidebar', /* 当前测试组验证全局聊天新消息状态在侧边
       />,
     );
     expect(screen.queryByLabelText('在线聊天有未读消息')).toBeNull();
+  });
+
+  // createSidebarHarness 构造渲染侧边栏所需的最小无副作用回调与构建信息，供分组行为用例复用。
+  const createSidebarHarness = () => ({
+    // navigationHandler 记录导航入口点击，不产生任何副作用。
+    navigationHandler: vi.fn(),
+    // logoutHandler 记录注销按钮点击，不产生任何副作用。
+    logoutHandler: vi.fn(),
+    // collapseHandler 记录折叠按钮点击，不产生任何副作用。
+    collapseHandler: vi.fn(),
+    // buildInfo 是渲染侧边栏所需的最小公开构建标识。
+    buildInfo: { version: 'dev', commit: 'test' },
+  });
+
+  test('当前页面不在转卖工作台时该分组默认收起，其余分组默认展开', /* 当前回调验证默认展开策略与各分组的使用频率一致。 */ () => {
+    // navigationHandler、logoutHandler、collapseHandler 与 buildInfo 是渲染侧边栏所需的最小依赖。
+    const { navigationHandler, logoutHandler, collapseHandler, buildInfo } = createSidebarHarness();
+    render(<Sidebar activeTab="dashboard" collapsed={false} onToggleCollapsed={collapseHandler} onNavigate={navigationHandler} onLogout={logoutHandler} buildInfo={buildInfo} />);
+
+    expect(screen.getByRole('button', { name: '转卖工作台' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: '采购台账' })).toBeNull();
+    expect(screen.getByRole('button', { name: '仪表盘' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '卡密库存' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '发货模板' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '常用' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  test('点击分组标题可手动展开或收起分组且不影响其他分组', /* 当前回调验证分组标题是独立的折叠开关。 */ () => {
+    // navigationHandler、logoutHandler、collapseHandler 与 buildInfo 是渲染侧边栏所需的最小依赖。
+    const { navigationHandler, logoutHandler, collapseHandler, buildInfo } = createSidebarHarness();
+    render(<Sidebar activeTab="dashboard" collapsed={false} onToggleCollapsed={collapseHandler} onNavigate={navigationHandler} onLogout={logoutHandler} buildInfo={buildInfo} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '转卖工作台' }));
+    expect(screen.getByRole('button', { name: '采购台账' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '转卖工作台' }).getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: '转卖工作台' }));
+    expect(screen.queryByRole('button', { name: '采购台账' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '商品与订单' }));
+    expect(screen.queryByRole('button', { name: '卡密库存' })).toBeNull();
+    expect(screen.getByRole('button', { name: '商品与订单' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: '发货模板' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '商品与订单' }));
+    expect(screen.getByRole('button', { name: '卡密库存' })).toBeTruthy();
+    expect(navigationHandler).not.toHaveBeenCalled();
+  });
+
+  test('页面切换进入已收起分组时自动展开该分组', /* 当前回调验证默认收起的分组在页面进入后立即可见。 */ () => {
+    // navigationHandler、logoutHandler、collapseHandler 与 buildInfo 是渲染侧边栏所需的最小依赖。
+    const { navigationHandler, logoutHandler, collapseHandler, buildInfo } = createSidebarHarness();
+    // view 保存可在不同 activeTab 之间重新渲染的侧边栏控制器。
+    const view = render(<Sidebar activeTab="dashboard" collapsed={false} onToggleCollapsed={collapseHandler} onNavigate={navigationHandler} onLogout={logoutHandler} buildInfo={buildInfo} />);
+    expect(screen.queryByRole('button', { name: '行情搜索' })).toBeNull();
+
+    view.rerender(<Sidebar activeTab="resale-market" collapsed={false} onToggleCollapsed={collapseHandler} onNavigate={navigationHandler} onLogout={logoutHandler} buildInfo={buildInfo} />);
+    expect(screen.getByRole('button', { name: '行情搜索' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: '转卖工作台' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  test('手动收起当前页面所在分组后，再次切换页面会重新展开该分组', /* 当前回调验证用户的手动收起不会让后续页面的入口持续隐藏。 */ () => {
+    // navigationHandler、logoutHandler、collapseHandler 与 buildInfo 是渲染侧边栏所需的最小依赖。
+    const { navigationHandler, logoutHandler, collapseHandler, buildInfo } = createSidebarHarness();
+    // view 保存可在不同 activeTab 之间重新渲染的侧边栏控制器。
+    const view = render(<Sidebar activeTab="resale" collapsed={false} onToggleCollapsed={collapseHandler} onNavigate={navigationHandler} onLogout={logoutHandler} buildInfo={buildInfo} />);
+    expect(screen.getByRole('button', { name: '采购台账' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '转卖工作台' }));
+    expect(screen.queryByRole('button', { name: '采购台账' })).toBeNull();
+
+    view.rerender(<Sidebar activeTab="resale-inspections" collapsed={false} onToggleCollapsed={collapseHandler} onNavigate={navigationHandler} onLogout={logoutHandler} buildInfo={buildInfo} />);
+    expect(screen.getByRole('button', { name: '验货记录' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: '转卖工作台' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  test('窄栏模式隐藏分组标题并以图标展示全部分组入口', /* 当前回调验证折叠侧边栏时默认收起的分组仍可直达。 */ () => {
+    // navigationHandler、logoutHandler、collapseHandler 与 buildInfo 是渲染侧边栏所需的最小依赖。
+    const { navigationHandler, logoutHandler, collapseHandler, buildInfo } = createSidebarHarness();
+    render(<Sidebar activeTab="dashboard" collapsed onToggleCollapsed={collapseHandler} onNavigate={navigationHandler} onLogout={logoutHandler} buildInfo={buildInfo} hasUnreadChatMessage />);
+
+    expect(screen.queryByText('常用')).toBeNull();
+    expect(screen.queryByText('转卖工作台')).toBeNull();
+    // marketEntry 是默认收起分组中的入口按钮，窄栏下只保留图标和悬浮提示。
+    const marketEntry = screen.getByRole('button', { name: '行情搜索' });
+    expect(marketEntry.getAttribute('title')).toBe('行情搜索');
+    expect(marketEntry.textContent).toBe('');
+    expect(screen.getByLabelText('在线聊天有未读消息')).toBeTruthy();
+    // 非管理员会话共 19 个导航入口，加上折叠与退出两个底部按钮，且不存在任何分组标题按钮。
+    expect(screen.getAllByRole('button')).toHaveLength(21);
+  });
+
+  test('系统与AI、运行日志和开卖就绪仅对管理员显示且位于自动化与系统分组', /* 当前回调验证管理员门控在分组结构下保持不变。 */ () => {
+    // navigationHandler、logoutHandler、collapseHandler 与 buildInfo 是渲染侧边栏所需的最小依赖。
+    const { navigationHandler, logoutHandler, collapseHandler, buildInfo } = createSidebarHarness();
+    // view 保存可在管理员与非管理员之间重新渲染的侧边栏控制器。
+    const view = render(<Sidebar activeTab="dashboard" collapsed={false} isAdmin={false} onToggleCollapsed={collapseHandler} onNavigate={navigationHandler} onLogout={logoutHandler} buildInfo={buildInfo} />);
+    expect(screen.queryByRole('button', { name: '系统与AI' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '运行日志' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '开卖就绪' })).toBeNull();
+
+    view.rerender(<Sidebar activeTab="dashboard" collapsed={false} isAdmin onToggleCollapsed={collapseHandler} onNavigate={navigationHandler} onLogout={logoutHandler} buildInfo={buildInfo} />);
+    // automationGroup 是“自动化与系统”分组的无障碍分组容器，用于确认管理员入口没有落入其他分组。
+    const automationGroup = screen.getByRole('group', { name: '自动化与系统' });
+    expect(within(automationGroup).getByRole('button', { name: '系统与AI' })).toBeTruthy();
+    expect(within(automationGroup).getByRole('button', { name: '运行日志' })).toBeTruthy();
+    expect(within(automationGroup).getByRole('button', { name: '开卖就绪' })).toBeTruthy();
+    // 展开默认收起的转卖工作台后，全部 22 个导航入口、4 个分组标题和 2 个底部按钮应同时可见，证明管理员入口是在原有基础上追加而非替换。
+    fireEvent.click(screen.getByRole('button', { name: '转卖工作台' }));
+    expect(screen.getAllByRole('button')).toHaveLength(28);
   });
 });

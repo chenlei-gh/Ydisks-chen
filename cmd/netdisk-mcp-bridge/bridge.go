@@ -18,10 +18,19 @@ import (
 // errCircuitOpen 表示上游连续失败已触发熔断，在冷却期结束前拒绝继续调用外部 MCP。
 var errCircuitOpen = errors.New("上游 MCP 处于熔断冷却中")
 
+// tokenExpiringSoonWindow 是健康检查把有效 Token 标记为即将过期的剩余时间阈值。
+const tokenExpiringSoonWindow = 7 * 24 * time.Hour
+
 // shareCreator 定义桥接服务调用上游创建分享链的最小接口，便于单元测试注入假实现。
 type shareCreator interface {
 	// CreateShareLink 为指定白名单网盘路径创建分享链接并返回结构化结果。
 	CreateShareLink(ctx context.Context, remotePath string) (shareResult, error)
+}
+
+// configurableShareCreator 是真实 MCP 客户端提供的条目参数扩展接口，旧测试桩与替代实现仍可只实现 shareCreator。
+type configurableShareCreator interface {
+	// CreateShareLinkWithOptions 使用商品条目覆盖的 fsid、pwd 与 period 创建分享链接。
+	CreateShareLinkWithOptions(ctx context.Context, remotePath string, override ItemShareOverride) (shareResult, error)
 }
 
 // deliverRequest 对应主仓 internal/adapter/api_delivery_client.go 可注入的 POST JSON 字段。
@@ -46,6 +55,24 @@ type deliverResponse struct {
 	ExtractCode string `json:"extract_code,omitempty"`
 	// IdempotentHit 表示本次结果是否命中幂等缓存而未再次请求上游 MCP。
 	IdempotentHit bool `json:"idempotent_hit"`
+}
+
+// healthResponse 描述桥接存活、缓存、熔断与 Token 到期状态；不包含 Token、Cookie 或商品路径。
+type healthResponse struct {
+	// Status 固定为 ok，仅表示本地桥接进程可响应，不代表上游 Token 一定有效。
+	Status string `json:"status"`
+	// CachedCount 是当前已成功持久化或内存保存的幂等发货记录数。
+	CachedCount int `json:"cached_count"`
+	// CircuitOpen 表示当前是否因连续上游失败处于熔断冷却期。
+	CircuitOpen bool `json:"circuit_open"`
+	// TokenStatus 取 not_configured、valid、expiring_soon 或 expired。
+	TokenStatus string `json:"token_status"`
+	// TokenExpiresAt 是配置到期时刻的 RFC3339 UTC 表示，未配置时省略。
+	TokenExpiresAt string `json:"token_expires_at,omitempty"`
+	// TokenRemainingSeconds 是距离到期的整秒数，已过期时为负数，未配置时省略。
+	TokenRemainingSeconds *int64 `json:"token_remaining_seconds,omitempty"`
+	// TokenExpiringSoon 仅在 Token 仍有效且剩余时间不超过 7 天时为 true。
+	TokenExpiringSoon bool `json:"token_expiring_soon"`
 }
 
 // cachedEntry 保存单个幂等键对应的成功分享记录。
@@ -189,26 +216,66 @@ func (s *bridgeServer) persistStateLocked() error {
 
 // Handler 返回桥接服务的 HTTP 路由处理器。
 func (s *bridgeServer) Handler() http.Handler {
-	// mux 注册健康检查与动态发货两个最小接口。
+	// mux 注册健康检查、上游连通性探测与动态发货接口。
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("POST /probe", s.handleProbe)
 	mux.HandleFunc("POST /deliver", s.handleDeliver)
 	return mux
 }
 
-// handleHealth 返回本机桥接服务的存活状态与当前熔断/缓存计数（不含任何密钥或路径明文）。
+// handleHealth 返回本机存活、熔断/缓存计数和脱敏 Token 到期状态，响应可供未认证本机探针读取。
 func (s *bridgeServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	// currentNow 只读取一次测试或系统时钟，保证剩余秒数与状态使用同一时刻且不在锁内执行回调。
+	currentNow := s.now()
 	s.mu.Lock()
 	// cachedCount 记录已缓存的幂等发货记录数。
 	cachedCount := len(s.cache)
 	// circuitOpen 表示当前是否处于熔断冷却期。
-	circuitOpen := !s.openUntil.IsZero() && s.now().Before(s.openUntil)
+	circuitOpen := !s.openUntil.IsZero() && currentNow.Before(s.openUntil)
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":       "ok",
-		"cached_count": cachedCount,
-		"circuit_open": circuitOpen,
-	})
+	// response 默认按未配置 Token 到期时间构造，其他健康字段与旧接口保持兼容。
+	response := healthResponse{
+		Status:      "ok",
+		CachedCount: cachedCount,
+		CircuitOpen: circuitOpen,
+		TokenStatus: "not_configured",
+	}
+	if !s.cfg.tokenExpiresAt.IsZero() {
+		// remainingSeconds 保存到期的整秒差值，过期后保留负数便于运维判断超时时长。
+		remainingSeconds := int64(s.cfg.tokenExpiresAt.Sub(currentNow).Seconds())
+		response.TokenExpiresAt = s.cfg.tokenExpiresAt.UTC().Format(time.RFC3339)
+		response.TokenRemainingSeconds = &remainingSeconds
+		response.TokenStatus = "valid"
+		if !currentNow.Before(s.cfg.tokenExpiresAt) {
+			response.TokenStatus = "expired"
+		} else if remainingSeconds <= int64(tokenExpiringSoonWindow/time.Second) {
+			response.TokenStatus = "expiring_soon"
+			response.TokenExpiringSoon = true
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// handleProbe 在鉴权通过后调用 user_info 与 get_quota，失败仅返回固定脱敏错误，绝不透传上游正文或认证信息。
+func (s *bridgeServer) handleProbe(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "鉴权失败"})
+		return
+	}
+	// prober、supported 保存真实客户端的可选探测能力与类型匹配结果。
+	prober, supported := s.creator.(mcpProber)
+	if !supported {
+		writeJSON(w, http.StatusNotImplemented, probeResponse{Status: "unavailable", Error: "当前上游客户端不支持连通性探测"})
+		return
+	}
+	// response、probeErr 保存两项上游检查的安全摘要与脱敏失败状态。
+	response, probeErr := prober.Probe(r.Context())
+	if probeErr != nil {
+		writeJSON(w, http.StatusBadGateway, response)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // handleDeliver 校验鉴权、白名单映射并按幂等键获取或创建分享链接。
@@ -233,14 +300,14 @@ func (s *bridgeServer) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 idempotency_key"})
 		return
 	}
-	// remotePath、matched 保存白名单解析出的目标网盘路径及命中状态。
-	remotePath, matched := s.resolveItemPath(req.ItemID, req.SpecValue)
+	// remotePath、override、matched 保存白名单解析出的目标路径、条目分享参数及命中状态。
+	remotePath, override, matched := s.resolveItemMapping(req.ItemID, req.SpecValue)
 	if !matched {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "商品未在网盘白名单映射中"})
 		return
 	}
 	// result、hit、callErr 保存幂等获取或上游创建的最终结果。
-	result, hit, callErr := s.deliverIdempotent(r.Context(), req.IdempotencyKey, remotePath)
+	result, hit, callErr := s.deliverIdempotent(r.Context(), req.IdempotencyKey, remotePath, override)
 	if callErr != nil {
 		// status 默认返回上游网关错误；熔断时返回 503 提示调用方转人工或稍后核查。
 		status := http.StatusBadGateway
@@ -270,26 +337,44 @@ func (s *bridgeServer) authorized(r *http.Request) bool {
 	return len(header) == len(expected) && subtle.ConstantTimeCompare([]byte(header), []byte(expected)) == 1
 }
 
-// resolveItemPath 优先按 "item_id:spec_value" 精确匹配白名单，未命中时回退到 "item_id"。
+// resolveItemPath 保留原路径解析签名，优先按规格复合键匹配白名单，未命中时回退到商品键。
 func (s *bridgeServer) resolveItemPath(itemID, specValue string) (string, bool) {
+	// remotePath、matched 保存忽略条目覆盖参数后的路径解析结果。
+	remotePath, _, matched := s.resolveItemMapping(itemID, specValue)
+	return remotePath, matched
+}
+
+// resolveItemMapping 同时解析白名单路径与条目分享覆盖；规格级 override 优先于商品级默认值。
+func (s *bridgeServer) resolveItemMapping(itemID, specValue string) (string, ItemShareOverride, bool) {
 	if itemID == "" {
-		return "", false
+		return "", ItemShareOverride{}, false
 	}
+	// override 先继承商品级分享参数，规格级配置存在时再整体替换。
+	override := s.cfg.ItemShareOverrides[itemID]
 	if specValue != "" {
 		// specKey 是带规格值的复合白名单键。
 		specKey := itemID + ":" + specValue
-		// path、ok 保存复合规格键命中的网盘路径及命中标记。
-		if path, ok := s.cfg.ItemPathMap[specKey]; ok {
-			return path, true
+		// specOverride、hasSpecOverride 保存规格级分享覆盖及其存在标记。
+		if specOverride, hasSpecOverride := s.cfg.ItemShareOverrides[specKey]; hasSpecOverride {
+			override = specOverride
+		}
+		// remotePath、pathMatched 保存复合规格键命中的网盘路径及命中标记。
+		if remotePath, pathMatched := s.cfg.ItemPathMap[specKey]; pathMatched {
+			return remotePath, override, true
 		}
 	}
-	// path、ok 保存仅按商品 ID 匹配的默认映射结果。
-	path, ok := s.cfg.ItemPathMap[itemID]
-	return path, ok
+	// remotePath、pathMatched 保存仅按商品 ID 匹配的默认映射结果。
+	remotePath, pathMatched := s.cfg.ItemPathMap[itemID]
+	return remotePath, override, pathMatched
 }
 
-// deliverIdempotent 先查持久化幂等缓存与在途合并表，未命中时按节流与熔断策略调用一次上游 MCP。
-func (s *bridgeServer) deliverIdempotent(ctx context.Context, key, remotePath string) (shareResult, bool, error) {
+// deliverIdempotent 先查幂等缓存与在途合并表，未命中时按节流/熔断调用一次上游；可选 override 仅取首项并保持旧调用签名兼容。
+func (s *bridgeServer) deliverIdempotent(ctx context.Context, key, remotePath string, overrides ...ItemShareOverride) (shareResult, bool, error) {
+	// override 保存当前发货使用的条目分享参数，缺省为空结构并继承全局配置。
+	var override ItemShareOverride
+	if len(overrides) > 0 {
+		override = overrides[0]
+	}
 	s.mu.Lock()
 	// entry、exists 保存幂等缓存中命中的历史记录及存在标记。
 	if entry, exists := s.cache[key]; exists {
@@ -346,8 +431,16 @@ func (s *bridgeServer) deliverIdempotent(ctx context.Context, key, remotePath st
 	s.lastCall = s.now()
 	s.mu.Unlock()
 
-	// result、callErr 保存上游 MCP 创建分享链的实际结果。
-	result, callErr := s.creator.CreateShareLink(ctx, remotePath)
+	// result 保存上游 MCP 创建分享链成功后的结构化结果。
+	var result shareResult
+	// callErr 保存目标解析、传输或分享工具执行产生的错误。
+	var callErr error
+	// configurable、hasOptions 保存客户端的条目参数扩展能力及类型匹配结果。
+	if configurable, hasOptions := s.creator.(configurableShareCreator); hasOptions {
+		result, callErr = configurable.CreateShareLinkWithOptions(ctx, remotePath, override)
+	} else {
+		result, callErr = s.creator.CreateShareLink(ctx, remotePath)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if callErr != nil {

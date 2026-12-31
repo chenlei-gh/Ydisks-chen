@@ -10,10 +10,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
-// maxMCPResponseBytes 限制单次上游 MCP 响应体读取上限，防止异常响应耗尽内存。
+// maxMCPResponseBytes 限制单次上游 MCP 响应体及单个 SSE 事件的读取上限，防止异常响应耗尽内存。
 const maxMCPResponseBytes int64 = 1024 * 1024
 
 // shareResult 保存一次成功调用 MCP 创建分享链后的结构化结果。
@@ -26,24 +27,49 @@ type shareResult struct {
 	ExtractCode string `json:"extract_code,omitempty"`
 }
 
-// mcpClient 封装通过 HTTP JSON-RPC 2.0 调用上游 MCP tools/call 的客户端。
+// mcpClient 封装通过 JSON-RPC 2.0 调用上游 MCP tools/call 的客户端，并持有可选的 SSE 长连接与 fsid 缓存。
 type mcpClient struct {
-	// cfg 保存上游地址、工具名、参数映射与字段提取规则。
+	// cfg 保存上游地址、传输模式、工具名、参数映射与字段提取规则。
 	cfg Config
-	// authToken 保存启动时从环境变量读取的上游认证令牌，不写入日志或响应。
+	// authToken 保存启动时从环境变量读取的上游明文认证令牌，仅限出站请求头使用，禁止日志与 JSON 序列化。
 	authToken string
-	// httpClient 是带显式超时的出站 HTTP 客户端。
+	// httpClient 是 Streamable HTTP 与老式 SSE POST 共用的出站客户端，单次调用由 Context 限时。
 	httpClient *http.Client
-	// nextID 为每次 JSON-RPC 调用生成递增请求序号。
+	// legacySSE 在 auto 检测到 /sse 或 transport=sse 时持有长连接，Close 必须最终释放它。
+	legacySSE *legacySSETransport
+	// nextID 为每次 JSON-RPC 调用生成递增请求序号，供 SSE 流按 id 匹配响应。
 	nextID atomic.Int64
+	// fsidMu 只保护 fsidCache 与 fsidOrder，外部 MCP 调用期间不得持锁。
+	fsidMu sync.Mutex
+	// fsidCache 保存规范化网盘路径到数字 fsid 的内存映射，进程重启后自动重建。
+	fsidCache map[string]string
+	// fsidOrder 按首次写入顺序记录缓存键，达到容量上限时淘汰最旧条目。
+	fsidOrder []string
 }
 
-// newMCPClient 创建面向单个 MCP 服务端的客户端实例。
+// newMCPClient 使用 cfg、环境变量令牌和可选 HTTP 客户端创建 MCP 客户端；httpClient 为 nil 时使用带超时的默认客户端。
 func newMCPClient(cfg Config, authToken string, httpClient *http.Client) *mcpClient {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: cfg.requestTimeout()}
 	}
-	return &mcpClient{cfg: cfg, authToken: authToken, httpClient: httpClient}
+	// client 初始化原子序号与有界 fsid 缓存，长连接按需建立而不在构造阶段阻塞启动。
+	client := &mcpClient{
+		cfg:        cfg,
+		authToken:  authToken,
+		httpClient: httpClient,
+		fsidCache:  make(map[string]string),
+	}
+	if cfg.useLegacySSE() {
+		client.legacySSE = newLegacySSETransport(cfg, authToken, httpClient)
+	}
+	return client
+}
+
+// Close 释放老式 SSE 连接、唤醒 pending 调用并等待读取 goroutine 退出；Streamable HTTP 模式无需额外操作，可重复调用。
+func (c *mcpClient) Close() {
+	if c.legacySSE != nil {
+		c.legacySSE.Close()
+	}
 }
 
 // jsonRPCRequest 是标准 MCP JSON-RPC 2.0 请求信封。
@@ -68,6 +94,8 @@ type mcpCallParams struct {
 
 // jsonRPCResponse 是 MCP 服务端返回的 JSON-RPC 2.0 响应信封。
 type jsonRPCResponse struct {
+	// ID 保留数字或字符串形式的响应 id，供老式 SSE 与 pending 请求精确匹配。
+	ID json.RawMessage `json:"id"`
 	// Result 保存工具调用成功时的返回负载。
 	Result json.RawMessage `json:"result"`
 	// Error 保存 JSON-RPC 协议层错误对象。
@@ -78,7 +106,7 @@ type jsonRPCResponse struct {
 type jsonRPCError struct {
 	// Code 是协议错误码。
 	Code int `json:"code"`
-	// Message 是脱敏后的错误说明。
+	// Message 是上游错误说明；/probe 不回显该字段，避免潜在敏感信息外泄。
 	Message string `json:"message"`
 }
 
@@ -86,7 +114,7 @@ type jsonRPCError struct {
 type mcpToolResult struct {
 	// Content 是 MCP 工具返回的文本或内容片段列表。
 	Content []mcpContentPart `json:"content"`
-	// StructuredContent 是可选的结构化返回对象（部分 Streamable HTTP 服务会直接提供）。
+	// StructuredContent 是可选的结构化返回对象，数字使用 json.Number 避免 fsid 精度损失。
 	StructuredContent map[string]any `json:"structuredContent"`
 	// IsError 表示工具执行失败。
 	IsError bool `json:"isError"`
@@ -100,84 +128,70 @@ type mcpContentPart struct {
 	Text string `json:"text"`
 }
 
-// CreateShareLink 调用上游 MCP 工具为指定白名单网盘路径创建分享链接。
+// CreateShareLink 保留原调用签名，以全局默认分享参数为 remotePath 指向的白名单文件创建分享链接。
 func (c *mcpClient) CreateShareLink(ctx context.Context, remotePath string) (shareResult, error) {
-	// args 保存本次 tools/call 传入的参数字典，先拷贝额外参数再覆写目标路径与有效期。
-	args := make(map[string]any, len(c.cfg.MCPExtraArgs)+2)
-	// key、value 分别代表配置中固定补充参数的键和值。
-	for key, value := range c.cfg.MCPExtraArgs {
-		args[key] = value
+	return c.CreateShareLinkWithOptions(ctx, remotePath, ItemShareOverride{})
+}
+
+// CreateShareLinkWithOptions 按条目覆盖参数创建分享链接；ctx 控制每次上游调用，错误表示未获得可确认的成功结果。
+func (c *mcpClient) CreateShareLinkWithOptions(ctx context.Context, remotePath string, override ItemShareOverride) (shareResult, error) {
+	// args、effectivePWD 保存最终工具参数和本次实际提取码，供响应缺少 pwd 字段时补全发货文本。
+	args, effectivePWD, argsErr := c.buildShareArguments(ctx, remotePath, override)
+	if argsErr != nil {
+		return shareResult{}, argsErr
 	}
-	args[c.cfg.MCPPathArg] = remotePath
-	if c.cfg.MCPPeriodArg != "" && c.cfg.SharePeriodDays > 0 {
-		args[c.cfg.MCPPeriodArg] = c.cfg.SharePeriodDays
+	// toolResp 保存分享工具的协议层与内容层已校验结果。
+	toolResp, callErr := c.callTool(ctx, c.cfg.MCPTool, args)
+	if callErr != nil {
+		return shareResult{}, callErr
 	}
+	// result、parseErr 保存从结构化对象或 JSON 文本提取的分享结果与解析错误。
+	result, parseErr := c.parseShareResult(toolResp)
+	if parseErr != nil {
+		return shareResult{}, parseErr
+	}
+	if result.ShareURL != "" && result.ExtractCode == "" && effectivePWD != "" {
+		result.ExtractCode = effectivePWD
+		result.Content += "\n提取码：" + effectivePWD
+	}
+	return result, nil
+}
+
+// callTool 为 name 工具生成唯一 JSON-RPC id，经当前传输发送 arguments，并把响应解码为已检查错误的工具结果。
+func (c *mcpClient) callTool(ctx context.Context, name string, arguments map[string]any) (mcpToolResult, error) {
+	// callCtx 限定单次工具调用的建连、POST 与响应等待总预算，cancel 在返回时释放计时器。
+	callCtx, cancel := context.WithTimeout(ctx, c.cfg.requestTimeout())
+	defer cancel()
 	// reqPayload 是待发送的 JSON-RPC 2.0 请求结构体。
 	reqPayload := jsonRPCRequest{
 		JSONRPC: "2.0",
 		ID:      c.nextID.Add(1),
 		Method:  "tools/call",
-		Params:  mcpCallParams{Name: c.cfg.MCPTool, Arguments: args},
+		Params:  mcpCallParams{Name: name, Arguments: arguments},
 	}
-	// bodyBytes 是序列化后的 JSON 请求字节。
-	bodyBytes, marshalErr := json.Marshal(reqPayload)
-	if marshalErr != nil {
-		return shareResult{}, fmt.Errorf("编码 MCP 请求失败: %w", marshalErr)
-	}
-	// httpReq 是发往上游 MCP 端点的 HTTP POST 请求。
-	httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.MCPURL, bytes.NewReader(bodyBytes))
-	if reqErr != nil {
-		return shareResult{}, fmt.Errorf("构造 MCP HTTP 请求失败: %w", reqErr)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json, text/event-stream")
-	if c.authToken != "" {
-		// prefix 是配置的认证前缀文本，允许为空串以传递裸令牌。
-		prefix := ""
-		if c.cfg.MCPAuthPrefix != nil {
-			prefix = *c.cfg.MCPAuthPrefix
-		}
-		httpReq.Header.Set(c.cfg.MCPAuthHeader, prefix+c.authToken)
-	}
-	// resp 是上游 MCP 服务返回的 HTTP 响应。
-	resp, doErr := c.httpClient.Do(httpReq)
-	if doErr != nil {
-		return shareResult{}, fmt.Errorf("请求上游 MCP 服务失败: %w", doErr)
-	}
-	defer resp.Body.Close()
-	// rawBody 是按上限读取后的上游响应体字节。
-	rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMCPResponseBytes+1))
-	if readErr != nil {
-		return shareResult{}, fmt.Errorf("读取上游 MCP 响应失败: %w", readErr)
-	}
-	if int64(len(rawBody)) > maxMCPResponseBytes {
-		return shareResult{}, errors.New("上游 MCP 响应超过大小上限")
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return shareResult{}, fmt.Errorf("上游 MCP 返回异常状态码: %d", resp.StatusCode)
-	}
-	// rpcBytes 保存从纯 JSON 或 SSE 流中提取出的 JSON-RPC 负载。
-	rpcBytes, extractErr := extractJSONRPCPayload(resp.Header.Get("Content-Type"), rawBody)
-	if extractErr != nil {
-		return shareResult{}, extractErr
-	}
-	// rpcResp 保存解析后的 JSON-RPC 响应信封。
+	// rpcResp 保存当前传输返回的 JSON-RPC 响应信封。
 	var rpcResp jsonRPCResponse
-	// unmarshalErr 保存 JSON-RPC 响应信封反序列化错误。
-	if unmarshalErr := json.Unmarshal(rpcBytes, &rpcResp); unmarshalErr != nil {
-		return shareResult{}, fmt.Errorf("解析 MCP JSON-RPC 响应失败: %w", unmarshalErr)
+	// rpcErr 保存建连、请求发送、响应读取或协议解析产生的错误。
+	var rpcErr error
+	if c.legacySSE != nil {
+		rpcResp, rpcErr = c.legacySSE.Call(callCtx, reqPayload)
+	} else {
+		rpcResp, rpcErr = c.callStreamableHTTP(callCtx, reqPayload)
+	}
+	if rpcErr != nil {
+		return mcpToolResult{}, rpcErr
 	}
 	if rpcResp.Error != nil {
-		return shareResult{}, fmt.Errorf("MCP 协议错误(%d): %s", rpcResp.Error.Code, strings.TrimSpace(rpcResp.Error.Message))
+		return mcpToolResult{}, fmt.Errorf("MCP 协议错误(%d): %s", rpcResp.Error.Code, strings.TrimSpace(rpcResp.Error.Message))
 	}
 	if len(rpcResp.Result) == 0 {
-		return shareResult{}, errors.New("MCP 响应缺少 result 字段")
+		return mcpToolResult{}, errors.New("MCP 响应缺少 result 字段")
 	}
 	// toolResp 保存 MCP tools/call 结果对象。
 	var toolResp mcpToolResult
-	// unmarshalErr 保存 tools/call 结果对象反序列化错误。
-	if unmarshalErr := json.Unmarshal(rpcResp.Result, &toolResp); unmarshalErr != nil {
-		return shareResult{}, fmt.Errorf("解析 MCP result 字段失败: %w", unmarshalErr)
+	// decodeErr 保存 result 解码错误，UseNumber 确保大整数 fsid 不经过 float64。
+	if decodeErr := decodeJSONWithNumbers(rpcResp.Result, &toolResp); decodeErr != nil {
+		return mcpToolResult{}, fmt.Errorf("解析 MCP result 字段失败: %w", decodeErr)
 	}
 	if toolResp.IsError {
 		// errText 保存工具返回的可读错误摘要。
@@ -185,9 +199,76 @@ func (c *mcpClient) CreateShareLink(ctx context.Context, remotePath string) (sha
 		if errText == "" {
 			errText = "未知工具错误"
 		}
-		return shareResult{}, fmt.Errorf("MCP 工具执行失败: %s", errText)
+		return mcpToolResult{}, fmt.Errorf("MCP 工具执行失败: %s", errText)
 	}
-	return c.parseShareResult(toolResp)
+	return toolResp, nil
+}
+
+// callStreamableHTTP 通过原有 Streamable HTTP 端点发送单个请求，并兼容 application/json 与一次性 text/event-stream 响应。
+func (c *mcpClient) callStreamableHTTP(ctx context.Context, reqPayload jsonRPCRequest) (jsonRPCResponse, error) {
+	// bodyBytes 是序列化后的 JSON 请求字节。
+	bodyBytes, marshalErr := json.Marshal(reqPayload)
+	if marshalErr != nil {
+		return jsonRPCResponse{}, fmt.Errorf("编码 MCP 请求失败: %w", marshalErr)
+	}
+	// httpReq 是发往上游 MCP 端点的 HTTP POST 请求。
+	httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.MCPURL, bytes.NewReader(bodyBytes))
+	if reqErr != nil {
+		return jsonRPCResponse{}, fmt.Errorf("构造 MCP HTTP 请求失败: %w", reqErr)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json, text/event-stream")
+	applyMCPAuth(httpReq, c.cfg, c.authToken)
+	// resp 是上游 MCP 服务返回的 HTTP 响应。
+	resp, doErr := c.httpClient.Do(httpReq)
+	if doErr != nil {
+		return jsonRPCResponse{}, fmt.Errorf("请求上游 MCP 服务失败: %w", doErr)
+	}
+	defer resp.Body.Close()
+	// rawBody 是按上限读取后的上游响应体字节。
+	rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMCPResponseBytes+1))
+	if readErr != nil {
+		return jsonRPCResponse{}, fmt.Errorf("读取上游 MCP 响应失败: %w", readErr)
+	}
+	if int64(len(rawBody)) > maxMCPResponseBytes {
+		return jsonRPCResponse{}, errors.New("上游 MCP 响应超过大小上限")
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return jsonRPCResponse{}, fmt.Errorf("上游 MCP 返回异常状态码: %d", resp.StatusCode)
+	}
+	// rpcBytes 保存从纯 JSON 或 SSE 流中提取出的 JSON-RPC 负载。
+	rpcBytes, extractErr := extractJSONRPCPayload(resp.Header.Get("Content-Type"), rawBody)
+	if extractErr != nil {
+		return jsonRPCResponse{}, extractErr
+	}
+	// rpcResp 保存解析后的 JSON-RPC 响应信封。
+	var rpcResp jsonRPCResponse
+	// unmarshalErr 保存 JSON-RPC 响应信封反序列化错误。
+	if unmarshalErr := json.Unmarshal(rpcBytes, &rpcResp); unmarshalErr != nil {
+		return jsonRPCResponse{}, fmt.Errorf("解析 MCP JSON-RPC 响应失败: %w", unmarshalErr)
+	}
+	return rpcResp, nil
+}
+
+// applyMCPAuth 把配置的认证前缀与明文令牌写入单个出站请求；令牌不进入日志、错误摘要或桥接响应。
+func applyMCPAuth(req *http.Request, cfg Config, authToken string) {
+	if authToken == "" {
+		return
+	}
+	// prefix 是配置的认证前缀文本，允许为空串以传递裸令牌。
+	prefix := ""
+	if cfg.MCPAuthPrefix != nil {
+		prefix = *cfg.MCPAuthPrefix
+	}
+	req.Header.Set(cfg.MCPAuthHeader, prefix+authToken)
+}
+
+// decodeJSONWithNumbers 把 data 解码到 target，并让嵌套动态对象中的 JSON 数字保留为 json.Number。
+func decodeJSONWithNumbers(data []byte, target any) error {
+	// decoder 使用精确数字模式，避免超过 2^53 的网盘 fsid 被 float64 舍入。
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode(target)
 }
 
 // extractJSONRPCPayload 从 application/json 或 text/event-stream 响应中提取 JSON-RPC 数据行。

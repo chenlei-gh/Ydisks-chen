@@ -432,3 +432,44 @@ func TestBridgeConcurrentDedupAndCircuitBreaker(t *testing.T) {
 		t.Fatalf("未观察到预期节流等待 500ms: %v", waitRecorded)
 	}
 }
+
+// TestLegacyStreamableConfigAndPWDValidation 验证旧路径配置仍可不提供 pwd，同时非法默认 pwd 会在启动前被拒绝。
+func TestLegacyStreamableConfigAndPWDValidation(t *testing.T) {
+	// cfg 使用升级前的字段集合，只显式选择 streamable_http，不引入任何 fsid 新配置。
+	cfg := Config{
+		Transport:    transportStreamableHTTP,
+		MCPURL:       "https://example.invalid/sse",
+		MCPTool:      "share_create",
+		MCPPathArg:   "path",
+		MCPPeriodArg: "period",
+		ItemPathMap:  map[string]string{"item": "/docs/a.zip"},
+	}
+	// normalizeErr 保存旧配置默认值补齐与传输校验结果。
+	if normalizeErr := cfg.normalizeAndValidate(); normalizeErr != nil {
+		t.Fatal(normalizeErr)
+	}
+	if cfg.useLegacySSE() {
+		t.Fatal("显式 streamable_http 必须保留旧传输，即使地址路径以 /sse 结尾")
+	}
+	// client 仅用于本地参数组装，不会向 example.invalid 发起网络请求。
+	client := newMCPClient(cfg, "", nil)
+	// args、pwd、err 保存旧路径模式的实际参数、空提取码和组装错误。
+	args, pwd, err := client.buildShareArguments(context.Background(), "/docs/a.zip", ItemShareOverride{})
+	if err != nil || pwd != "" {
+		t.Fatalf("旧路径配置不应强制要求 pwd: pwd=%q err=%v", pwd, err)
+	}
+	if args["path"] != "/docs/a.zip" || args["period"] != defaultSharePeriodDays {
+		t.Fatalf("旧路径或默认 period 行为发生变化: %+v", args)
+	}
+	// exists 表示旧配置没有启用 fsid 模式时是否意外产生 fsid_list。
+	if _, exists := args["fsid_list"]; exists {
+		t.Fatalf("旧路径配置不应发送 fsid_list: %+v", args)
+	}
+	// invalidConfig 复制旧配置并写入含特殊符号的非法提取码。
+	invalidConfig := cfg
+	invalidConfig.SharePWD = "ab!2"
+	// invalidErr 保存启动前严格 pwd 校验应返回的错误。
+	if invalidErr := invalidConfig.normalizeAndValidate(); invalidErr == nil {
+		t.Fatal("非法 share_pwd 必须在配置校验阶段被拒绝")
+	}
+}

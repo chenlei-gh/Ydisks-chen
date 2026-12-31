@@ -91,6 +91,7 @@ describe('账号 feature 展示组件', /* 当前回调覆盖账号页面子模�
     const onSave = vi.fn();
     // view 允许测试在 AI 开启后重新渲染同一受控弹窗。
     const view = render(<AccountAISettingsModal account={accountFixture} settings={aiSettingsFixture} saving={false} onChange={onChange} onClose={noopAccountAction} onSave={onSave} />);
+    expect(screen.getByText(/使用推理模型时，思考过程也会消耗输出 Token/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText('切换 AI 自动回复'));
     fireEvent.change(screen.getByDisplayValue('10'), { target: { value: '20' } });
     fireEvent.click(screen.getByText('保存'));
