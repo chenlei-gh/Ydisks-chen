@@ -91,7 +91,7 @@ func buildResaleDailyBriefServices(dependencies Dependencies, services *Services
 	var costsPort resaleapp.CostSettingsRepository = costRepo
 
 	// briefTextAIImpl 是自带用量账本的简报点评文本模型适配器；未配置 AI 时由应用层回退规则文案。
-	briefTextAIImpl := dependencies.ResaleDependencies.NewResaleBriefTextAI()
+	briefTextAIImpl := dependencies.ResaleDependencies.NewResaleBriefTextAI().WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 	// textAIPort 是判 nil 后的文本模型接口；具体指针为 nil 时保持纯 nil 接口。
 	var textAIPort resaleapp.DailyBriefTextAI
 	if briefTextAIImpl != nil {

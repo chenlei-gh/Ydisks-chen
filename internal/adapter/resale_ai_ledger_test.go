@@ -390,7 +390,7 @@ func TestResaleAIParserRecordsDecodeFailure(t *testing.T) {
 	})
 }
 
-// TestResaleAIParserRecordsConfigFailureWithoutRequest 验证配置读取失败时按 config 分类记账、耗时为 0 且零请求。
+// TestResaleAIParserRecordsConfigFailureWithoutRequest 验证配置读取失败时零请求且空模型在记账入口短路。
 func TestResaleAIParserRecordsConfigFailureWithoutRequest(t *testing.T) {
 	// fake 是用于统计请求数的本地替身。
 	fake := newResaleAITestServer(t, http.StatusOK, resaleAIChatReply(resaleAIFullCandidateJSON))
@@ -408,20 +408,14 @@ func TestResaleAIParserRecordsConfigFailureWithoutRequest(t *testing.T) {
 	if fake.requestCount() != 0 {
 		t.Fatalf("配置读取失败时不得发出请求，got %d", fake.requestCount())
 	}
-	// record 是唯一一条落库摘要。
-	record := recorder.only(t)
-	if record.Status != resaleAIUsageStatusFailed || record.ErrorKind != resaleAIErrorKindConfig {
-		t.Fatalf("配置失败必须记为 failed/config: %+v", record)
+	// records 是零请求配置失败后的记账快照；按偏离 19 不得调用 Record。
+	records := recorder.snapshot()
+	if len(records) != 0 {
+		t.Fatalf("零请求配置失败不得写用量账本，got %d 条", len(records))
 	}
-	if record.DurationMS != 0 {
-		t.Fatalf("零请求失败耗时必须为 0: %d", record.DurationMS)
-	}
-	assertResaleAIUsageRecordLeaksNothing(t, record, []string{
-		testResaleAPIKey, "sk-", "系统设置不可用", fake.server.URL,
-	})
 }
 
-// TestResaleAIParserRecordsMissingModelWithoutRequest 验证模型名未配置时按 config 分类记账、耗时为 0 且零请求。
+// TestResaleAIParserRecordsMissingModelWithoutRequest 验证模型名未配置时零请求且零记账。
 func TestResaleAIParserRecordsMissingModelWithoutRequest(t *testing.T) {
 	// fake 是用于统计请求数的本地替身。
 	fake := newResaleAITestServer(t, http.StatusOK, resaleAIChatReply(resaleAIFullCandidateJSON))
@@ -439,16 +433,10 @@ func TestResaleAIParserRecordsMissingModelWithoutRequest(t *testing.T) {
 	if fake.requestCount() != 0 {
 		t.Fatalf("模型未配置时不得发出请求，got %d", fake.requestCount())
 	}
-	// record 是唯一一条落库摘要。
-	record := recorder.only(t)
-	if record.Status != resaleAIUsageStatusFailed || record.ErrorKind != resaleAIErrorKindConfig {
-		t.Fatalf("配置不全必须记为 failed/config: %+v", record)
-	}
-	if record.DurationMS != 0 {
-		t.Fatalf("零请求失败耗时必须为 0: %d", record.DurationMS)
-	}
-	if record.Model != "" {
-		t.Fatalf("模型未配置时不得凭空写入模型名: %q", record.Model)
+	// records 是模型未配置后的记账快照；空模型必须在 adapter 入口短路。
+	records := recorder.snapshot()
+	if len(records) != 0 {
+		t.Fatalf("模型未配置不得写用量账本，got %d 条", len(records))
 	}
 }
 
@@ -554,7 +542,7 @@ func TestResaleAIDraftWriterRecordsInvalidContentFailure(t *testing.T) {
 	})
 }
 
-// TestResaleAIDraftWriterRecordsConfigFailureWithoutRequest 验证写稿配置读取失败时按 config 分类记账、耗时为 0 且零请求。
+// TestResaleAIDraftWriterRecordsConfigFailureWithoutRequest 验证写稿配置读取失败时零请求且零记账。
 func TestResaleAIDraftWriterRecordsConfigFailureWithoutRequest(t *testing.T) {
 	// fake 是用于统计请求数的本地替身。
 	fake := newResaleAITestServer(t, http.StatusOK, resaleAIChatReply(resaleAIDraftReply("二手显示器", "自用一年")))
@@ -572,13 +560,10 @@ func TestResaleAIDraftWriterRecordsConfigFailureWithoutRequest(t *testing.T) {
 	if fake.requestCount() != 0 {
 		t.Fatalf("配置读取失败时不得发出请求，got %d", fake.requestCount())
 	}
-	// record 是唯一一条落库摘要。
-	record := recorder.only(t)
-	if record.Status != resaleAIUsageStatusFailed || record.ErrorKind != resaleAIErrorKindConfig {
-		t.Fatalf("配置失败必须记为 failed/config: %+v", record)
-	}
-	if record.DurationMS != 0 {
-		t.Fatalf("零请求失败耗时必须为 0: %d", record.DurationMS)
+	// records 是零请求配置失败后的记账快照；按偏离 19 不得调用 Record。
+	records := recorder.snapshot()
+	if len(records) != 0 {
+		t.Fatalf("零请求配置失败不得写用量账本，got %d 条", len(records))
 	}
 }
 

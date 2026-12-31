@@ -184,12 +184,17 @@ func NewRuntimeBundle(store *db.Store, bm *browser.Manager, logger *slog.Logger,
 	var replyDelivery engine.ReplyDelivery
 	// floorPort 是转卖采购台账适配出的 engine 侧冻结底价只读端口。
 	floorPort := NewEngineFloorReader(NewResaleRepository(store))
+	// reversePricer 保存自动化中心构造完成后赋值的反向改价端口，账号实例创建时经闭包读取。
+	var reversePricer engine.AIReversePricer
 	// manager 是自动化中心的在线发送器来源，同时在启动期把 Adapter 固定为账号事件处理器。
 	// 底价端口在每个账号实例构造时固定注入；台账不可用时由 validate 返回错误，议价自动退回折扣边界。
-	manager := accountmanager.NewManagerWithReplyDelivery(store, runtimeAdapter, logger, func() engine.ReplyDelivery {
+	// 反向改价端口同理在账号实例创建时读取，此时 autoCenter 已完成赋值。
+	manager := accountmanager.NewManagerWithRuntimePorts(store, runtimeAdapter, logger, func() engine.ReplyDelivery {
 		return replyDelivery
 	}, func() engine.FloorReader {
 		return floorPort
+	}, func() engine.AIReversePricer {
+		return reversePricer
 	})
 	// chatApplication 是人工消息页面和自动回复共用的聊天应用服务。
 	chatApplication := NewChatSendingApplication(chatService, store, manager, func() mtop.Client { return mtop.NewClient() })
@@ -204,6 +209,8 @@ func NewRuntimeBundle(store *db.Store, bm *browser.Manager, logger *slog.Logger,
 		Notifier:           notifier,
 		APICardFetcher:     newAPIDeliveryClient(store, logger),
 	})
+	// autoCenter 构造完成后立即挂到反向改价端口闭包，供随后创建的账号运行时实例读取。
+	reversePricer = autoCenter
 	runtimeAdapter.chat = chatService
 	runtimeAdapter.automation = autoCenter
 	runtimeAdapter.notifier = notifier

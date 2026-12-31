@@ -1624,10 +1624,86 @@ func TestMultiDB_LatestMigrationsDownUp(t *testing.T) {
 				{"chat_messages", "read_status"},
 				{"chat_messages", "read_at"},
 				{"chat_messages", "media_duration"},
+				{"resale_candidates", "risk_flags_json"},
+				{"resale_reprice_events", "source"},
 			} {
 				if !columnExistsForDialect(t, tg.store.DB, tg.dialect, c.table, c.col) {
 					t.Fatalf("column missing after re-up: %s.%s", c.table, c.col)
 				}
+			}
+			// tbl 是当前核对 Down 再 Up 后存在性的 00076–00080 收口迁移新建表名。
+			for _, tbl := range []string{
+				"resale_ai_usage_records",
+				"resale_ai_budget_counters",
+				"resale_reconcile_cases",
+				"resale_managed_policies",
+				"resale_managed_circuits",
+				"resale_daily_brief_runs",
+				"resale_market_denoise_batches",
+			} {
+				if !tableExistsForDialect(t, tg.store.DB, tg.dialect, tbl) {
+					t.Fatalf("table missing after re-up: %s", tbl)
+				}
+			}
+			// probeCtx 是收口迁移可写性探针使用的上下文。
+			probeCtx := context.Background()
+			// probeUserID 是满足各表用户外键的真实临时探针用户。
+			probeUserID := seedTargetUser(t, tg.store, tg.name+"_closure_probe")
+			if // usageErr 是向 00076 AI 用量表写入探针记录的数据库错误。
+			usageErr := tg.store.ResaleAIUsage.Record(probeCtx, ResaleAIUsageRecord{UserID: probeUserID, Model: "probe-model", TaskType: ResaleAIUsageTaskParse, Status: "success"}); usageErr != nil {
+				t.Fatalf("resale_ai_usage_records not writable after re-up: %v", usageErr)
+			}
+			// probeSession、probeRequest 是 00076 预算探针的会话与请求作用域。
+			probeSession, probeRequest := ResaleAIBudgetScope{ScopeType: ResaleAIBudgetScopeSession, ScopeID: "probe-session"}, ResaleAIBudgetScope{ScopeType: ResaleAIBudgetScopeRequest, ScopeID: "probe-request"}
+			if // reserveErr 是 00076 预算计数器探针预留的数据库错误。
+			_, reserveErr := tg.store.ResaleAIBudget.Reserve(probeCtx, probeUserID, probeSession, probeRequest, ResaleAIBudgetLimits{}); reserveErr != nil {
+				t.Fatalf("resale_ai_budget_counters not writable after re-up: %v", reserveErr)
+			}
+			// probeCandidateID、candidateErr 是 00077 候选探针新建行 ID 与创建错误。
+			probeCandidateID, candidateErr := tg.store.ResaleCandidates.Create(probeCtx, ResaleCandidate{UserID: probeUserID, RiskFlagsJSON: `["probe_risk"]`})
+			if candidateErr != nil {
+				t.Fatalf("resale_candidates not writable after re-up: %v", candidateErr)
+			}
+			// probeCandidate、getCandidateErr 是回读的候选行与读取错误，用于验证 risk_flags_json 非默认值往返一致。
+			probeCandidate, getCandidateErr := tg.store.ResaleCandidates.Get(probeCtx, probeUserID, probeCandidateID)
+			if getCandidateErr != nil {
+				t.Fatalf("resale_candidates not readable after re-up: %v", getCandidateErr)
+			}
+			if probeCandidate.RiskFlagsJSON != `["probe_risk"]` {
+				t.Fatalf("risk_flags_json round-trip mismatch after re-up: %q", probeCandidate.RiskFlagsJSON)
+			}
+			// probeCase、caseCreated、caseErr 是 00078 对账待办探针的创建结果。
+			probeCase, caseCreated, caseErr := tg.store.ResaleReconcileCases.Create(probeCtx, ResaleReconcileCase{UserID: probeUserID, CaseType: "probe", OrderID: "probe-order", ActiveKey: "probe-active-key", CreatedAtUnix: 1700000000, UpdatedAtUnix: 1700000000})
+			if caseErr != nil || !caseCreated || probeCase.ID <= 0 {
+				t.Fatalf("resale_reconcile_cases not writable after re-up: created=%v err=%v", caseCreated, caseErr)
+			}
+			// probeEvent、eventErr 是 00079 改价事件探针的追加结果，验证 source 列可写托管来源。
+			probeEvent, eventErr := tg.store.ResaleReprice.Append(probeCtx, ResaleRepriceEvent{UserID: probeUserID, PurchaseID: 1, DraftID: 1, CookieID: "probe-cookie", ItemID: "probe-item", BeforePriceCents: 100, AfterPriceCents: 90, FloorPriceCents: 80, Status: "draft", Source: "managed", CreatedAtUnix: 1700000000})
+			if eventErr != nil {
+				t.Fatalf("resale_reprice_events not writable after re-up: %v", eventErr)
+			}
+			if probeEvent.Source != "managed" {
+				t.Fatalf("resale_reprice_events.source round-trip mismatch after re-up: %q", probeEvent.Source)
+			}
+			// probePolicy、policyErr 是 00079 托管策略探针的 Upsert 结果。
+			probePolicy, policyErr := tg.store.ResaleManagedReprice.UpsertPolicy(probeCtx, ResaleManagedPolicy{UserID: probeUserID, PurchaseID: 1, MinPriceCents: 80, MaxSingleDropBps: 300, MinIntervalDays: 3, CreatedAtUnix: 1700000000, UpdatedAtUnix: 1700000000})
+			if policyErr != nil || probePolicy.ID <= 0 {
+				t.Fatalf("resale_managed_policies not writable after re-up: err=%v", policyErr)
+			}
+			// probeCircuit、circuitErr 是 00079 托管熔断探针的触发结果。
+			probeCircuit, circuitErr := tg.store.ResaleManagedReprice.TripCircuit(probeCtx, ResaleManagedCircuit{UserID: probeUserID, CookieID: "probe-cookie", Reason: "probe", TriggerPurchaseID: 1, TrippedAtUnix: 1700000000, UpdatedAtUnix: 1700000000})
+			if circuitErr != nil || probeCircuit.ID <= 0 || !probeCircuit.CircuitOpen {
+				t.Fatalf("resale_managed_circuits not writable after re-up: err=%v", circuitErr)
+			}
+			// probeRun、runClaimed、runErr 是 00080 日报运行探针的认领结果。
+			probeRun, runClaimed, runErr := tg.store.ResaleDailyBrief.ClaimScheduledBriefRun(probeCtx, probeUserID, "daily:probe", "2026-01-01", 1700000000)
+			if runErr != nil || !runClaimed || probeRun.ID <= 0 {
+				t.Fatalf("resale_daily_brief_runs not writable after re-up: claimed=%v err=%v", runClaimed, runErr)
+			}
+			// batchCreated、batchErr 是 00080 去噪批次探针的幂等插入结果。
+			batchCreated, batchErr := tg.store.ResaleDenoiseBatches.AppendBatch(probeCtx, ResaleDenoiseBatch{UserID: probeUserID, Keyword: "probe", SampleCount: 1, KeptCount: 1, MedianCents: 100, LatestSampledAtUnix: 1700000000})
+			if batchErr != nil || !batchCreated {
+				t.Fatalf("resale_market_denoise_batches not writable after re-up: created=%v err=%v", batchCreated, batchErr)
 			}
 		})
 	}

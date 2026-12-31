@@ -167,7 +167,8 @@ func recordResaleAIUsageFor(
 	durationMS int64,
 	errorKind string,
 ) {
-	if recorder == nil {
+	// 未装配 recorder 或模型名为空时跳过：零请求配置失败按偏离 19 不写账本，空白模型也不得触发仓储拒收。
+	if recorder == nil || strings.TrimSpace(model) == "" {
 		return
 	}
 	// status 是本次调用的结果：errorKind 为空即成功，否则为失败；账本只接受这两个取值。

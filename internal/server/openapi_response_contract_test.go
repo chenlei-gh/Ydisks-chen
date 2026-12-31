@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
-	"github.com/getkin/kin-openapi/routers/legacy"
 )
 
 // TestOpenAPISuccessContractCoverage 从唯一 OpenAPI 文档自动枚举普通 operation，确认每个 operation 都有真实成功响应断言记录。
@@ -116,18 +114,8 @@ func TestOpenAPISuccessContractCoverage(t *testing.T) {
 // assertOpenAPIResponse 验证真实 HTTP 响应的状态码、Content-Type 和 JSON 形状符合对应 OpenAPI operation。
 func assertOpenAPIResponse(t *testing.T, request *http.Request, recorder *httptest.ResponseRecorder) {
 	t.Helper()
-	// specPath 是从 Server 包测试目录定位的唯一 OpenAPI 契约文件。
-	specPath := filepath.Join("..", "..", "api", "openapi.yaml")
-	// document、loadErr 分别是解析后的契约文档和加载失败原因。
-	document, loadErr := openapi3.NewLoader().LoadFromFile(specPath)
-	if loadErr != nil {
-		t.Fatalf("加载 OpenAPI 契约失败: %v", loadErr)
-	}
-	// router、routerErr 分别是将 OpenAPI operation 映射到 HTTP 请求的路由器和构建失败原因。
-	router, routerErr := legacy.NewRouter(document)
-	if routerErr != nil {
-		t.Fatalf("构建 OpenAPI 路由器失败: %v", routerErr)
-	}
+	// router 是进程内共享的只读 OpenAPI 路由器；每次请求仍需真实执行路由匹配与响应校验。
+	router := loadSharedOpenAPIRouter(t)
 	// route、pathParams、findErr 分别是匹配到的 operation、解析出的路径参数和匹配失败原因。
 	route, pathParams, findErr := router.FindRoute(request)
 	if findErr != nil {
@@ -224,18 +212,8 @@ func serveOpenAPISuccess(t *testing.T, handler http.Handler, sessionCookie *http
 // openAPIOperationIDForRequest 使用唯一 OpenAPI 文档匹配真实请求并返回稳定 operationId。
 func openAPIOperationIDForRequest(t *testing.T, request *http.Request) string {
 	t.Helper()
-	// specPath 是从 Server 测试目录定位到唯一 OpenAPI 契约文件的路径。
-	specPath := filepath.Join("..", "..", "api", "openapi.yaml")
-	// document、loadErr 分别是解析后的 OpenAPI 文档及其加载失败原因。
-	document, loadErr := openapi3.NewLoader().LoadFromFile(specPath)
-	if loadErr != nil {
-		t.Fatalf("加载 OpenAPI 契约失败: %v", loadErr)
-	}
-	// router、routerErr 分别是请求与 operation 匹配使用的 OpenAPI 路由器及其构建错误。
-	router, routerErr := legacy.NewRouter(document)
-	if routerErr != nil {
-		t.Fatalf("构建 OpenAPI 路由器失败: %v", routerErr)
-	}
+	// router 是进程内共享的只读 OpenAPI 路由器；每次请求仍需真实执行路由匹配。
+	router := loadSharedOpenAPIRouter(t)
 	// route、_、findErr 分别是匹配结果、无需读取的路径参数和路由匹配失败原因。
 	route, _, findErr := router.FindRoute(request)
 	if findErr != nil || route.Operation == nil || route.Operation.OperationID == "" {

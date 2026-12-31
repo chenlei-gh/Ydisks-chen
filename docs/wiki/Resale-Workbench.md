@@ -42,7 +42,17 @@ The actual net never adds the expected return loss on top; the two measures are 
 - The model is called only when AI is enabled (scheduled and manual sends enable it by default; preview can opt in), at most once per brief. A failure falls back to deterministic rule-based commentary and does not mark the brief itself as failed.
 - The prompt sent to the model contains only aggregated numeric summaries; it never contains product titles, purchase or order IDs, buyer identifiers, chat text, Cookies, or secrets.
 - Returned text that is empty, longer than 400 characters, or contains `http://`, `https://`, `www.`, `微信`, `vx`, or `qq` is rejected by the compliance check and the rule-based commentary is used instead.
-- Pre-request rejections and soft intercepts from the AI budget are not persisted separately, so the AI failure count in the brief reflects model call failures only, not budget intercepts; the resale budget ledger records usage but never trips.
+- Pre-request rejections and soft intercepts from the AI budget are not persisted separately, so the AI failure count in the brief reflects model call failures only, not budget intercepts; resale AI budget circuit breaking is active according to user settings (all four default limits are `0`, meaning unlimited). Budget rejections happen before the model HTTP request is sent, consume no tokens, and are not written to the `resale_ai_usage_records` model usage ledger, so brief readers see rule-based fallback commentary rather than a budget error.
+- Resale AI budget limits are stored in the existing `user_settings` table and can be written as non-negative integer strings via `PUT /api/v1/settings/user/{key}` (`0`, a missing key, or an empty string means unlimited for that dimension):
+
+| Budget setting key | Scope and unit | Default |
+| --- | --- | --- |
+| `resale_ai_max_calls_per_session` | Maximum model calls per user session; the same intake shares one session counter when vision parsing falls back to text-only parsing | `0` (unlimited) |
+| `resale_ai_max_calls_per_request` | Maximum model calls per request identifier; each model invocation uses its own request identifier | `0` (unlimited) |
+| `resale_ai_max_duration_ms_per_session` | Maximum cumulative model call duration per user session, in milliseconds | `0` (unlimited) |
+| `resale_ai_max_duration_ms_per_request` | Maximum cumulative model call duration per request identifier, in milliseconds | `0` (unlimited) |
+
+- Invalid values (negative numbers, decimals, non-numeric text, or integer overflow) are treated as `0` and only log the key name without echoing the raw value; failure to read user settings fails closed and falls back to rule-based commentary. Idle budget counter rows older than 30 days with no in-flight reservation are pruned by the existing 24-hour audit sweep without extra platform calls.
 
 ## Settings and scheduling
 

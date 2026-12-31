@@ -115,11 +115,12 @@ type resaleVisionCallOutcome struct {
 }
 
 // executeResaleVisionCall 执行一次多模态调用：读取视觉配置、发送请求、提取正文与上游用量。
-// 配置失败、请求失败与正文提取失败都在此按统一样式记账，避免各解析器重复实现同一口径；
+// 配置失败在发请求前返回且不写用量账本；请求失败与正文提取失败按统一样式记账，避免各解析器重复实现同一口径；
 // 解码与落地校验失败由调用方继续记账。
 // ctx 绑定调用方取消信号；newHTTPClient 是受信任端点客户端工厂；config 读取视觉连接配置；
 // recorder 与 recordUsage 决定记账任务类型；userID 是发起调用的使用者；
-// errorPrefix 是面向使用者的用途词（如「视觉解析」）；input 是已校验的调用输入。
+// errorPrefix 是面向使用者的用途词（如「视觉解析」）；input 是已校验的调用输入；
+// budgetGate 在请求前预留预算并返回幂等结算闭包，nil 表示不受限。
 func executeResaleVisionCall(
 	ctx context.Context,
 	newHTTPClient func(string) (*http.Client, error),
@@ -129,11 +130,17 @@ func executeResaleVisionCall(
 	userID int64,
 	errorPrefix string,
 	input resaleVisionCallInput,
+	budgetGate *ResaleAIBudgetGate,
 ) (resaleVisionCallOutcome, error) {
 	// baseURL、apiKey、model、configErr 保存连接配置与读取失败原因；apiKey 只用于请求头。
 	baseURL, apiKey, model, configErr := resolveResaleVisionConnection(ctx, config, recorder, recordUsage, userID)
 	if configErr != nil {
 		return resaleVisionCallOutcome{}, configErr
+	}
+	// settle、budgetErr 分别是本次预算预留的幂等结算闭包与请求前拒绝原因；nil 闸门同样安全放行。
+	settle, budgetErr := budgetGate.ReserveCall(ctx, userID, resaleBudgetSessionScopeID(ctx), resaleBudgetRequestScopeID())
+	if budgetErr != nil {
+		return resaleVisionCallOutcome{}, budgetErr
 	}
 	// start 是本次出站请求的计时起点；只包住请求本身，解码与校验耗时不计入 DurationMS。
 	start := time.Now()
@@ -141,6 +148,10 @@ func executeResaleVisionCall(
 	raw, requestErr := requestResaleVisionCompletion(ctx, newHTTPClient, baseURL, apiKey, model, errorPrefix, input)
 	// durationMS 是本次请求的实测耗时（毫秒）；失败与成功都记同一个实测值。
 	durationMS := time.Since(start).Milliseconds()
+	// 响应已返回后先结算与账本同口径的请求耗时，再提取正文；预算错误路径不会到达这里。
+	if settle != nil {
+		settle(durationMS)
+	}
 	if requestErr != nil {
 		// 阶段标签由请求内部失败点附加，这里只做归类，不改写对外错误文本。
 		recordUsage(ctx, recorder, userID, baseURL, model, resaleAIChatUsage{}, durationMS, resaleAIFailureKind(ctx, requestErr, ""))
@@ -306,13 +317,13 @@ func requestResaleVisionCompletion(ctx context.Context, newHTTPClient func(strin
 }
 
 // resolveResaleVisionConnection 读取并校验视觉类调用所需的连接配置。
-// ctx 是调用方上下文；config 是 AI 配置读取端口；recorder 与 recordUsage 决定零请求配置失败如何记账；
+// ctx 是调用方上下文；config 是 AI 配置读取端口；recorder 与 recordUsage 接收配置失败的空模型摘要并由记账入口短路；
 // userID 是发起调用的用户。返回规范化地址、密钥、模型名与失败原因；错误文本不含密钥。
 func resolveResaleVisionConnection(ctx context.Context, config AIConfigReader, recorder ResaleAIUsageRecorder, recordUsage resaleAIUsageRecordFunc, userID int64) (string, string, string, error) {
 	// baseURL、apiKey、model 保存该用户当前生效的连接配置；apiKey 只用于请求头，不进入任何日志与错误。
 	baseURL, apiKey, model, configErr := config.AIConfig(ctx, userID)
 	if configErr != nil {
-		// 零请求的配置失败同样记账：账本必须能区分「配置不可用」与「模型调用失败」。
+		// 零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误。
 		recordUsage(ctx, recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return "", "", "", fmt.Errorf("读取 AI 配置失败: %w", configErr)
 	}
@@ -323,13 +334,13 @@ func resolveResaleVisionConnection(ctx context.Context, config AIConfigReader, r
 	// normalizedModel 是去除首尾空白后的模型名称。
 	normalizedModel := strings.TrimSpace(model)
 	if normalizedKey == "" || normalizedModel == "" {
-		// 配置不全同样是零请求失败：按 config 分类记账，耗时为 0，绝不为此发出任何请求。
-		recordUsage(ctx, recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
+		// 零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误。
+		recordUsage(ctx, recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return "", "", "", errors.New("未配置 AI API Key 或模型")
 	}
 	if normalizedURL == "" {
-		// 地址缺失同样是零请求失败：按 config 分类记账，耗时为 0。
-		recordUsage(ctx, recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
+		// 零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误。
+		recordUsage(ctx, recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return "", "", "", errors.New("未配置 AI API 地址")
 	}
 	return normalizedURL, normalizedKey, normalizedModel, nil

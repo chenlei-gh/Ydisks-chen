@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"errors"
+	"log/slog"
 
 	"xianyu-go/internal/db"
 )
@@ -19,6 +20,14 @@ func NewResaleDependencies(store *db.Store) (*ResaleDependencies, error) {
 		return nil, errors.New("转卖依赖 Store 不能为空")
 	}
 	return &ResaleDependencies{store: store}, nil
+}
+
+// NewResaleAIBudgetGate 创建转卖 AI 用户级预算闸门；nil 接收者返回 nil，调用方按不受限处理。
+func (d *ResaleDependencies) NewResaleAIBudgetGate() *ResaleAIBudgetGate {
+	if d == nil {
+		return nil
+	}
+	return NewResaleAIBudgetGate(d.store, slog.Default())
 }
 
 // NewResaleRepository 创建采购台账与成本参数仓储适配器；nil 接收者返回 nil 以便组合根统一判空。

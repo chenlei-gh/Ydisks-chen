@@ -105,6 +105,8 @@ type ResaleAIParser struct {
 	// recorder 追加转卖 AI 用量摘要；nil 表示不记账，解析行为与未接入记账时逐字一致。
 	// 记账是纯旁路：写入失败只丢弃该错误，绝不把一次成功的解析翻成错误返回。
 	recorder ResaleAIUsageRecorder
+	// budgetGate 在模型请求前预留并在请求返回后结算用户预算；nil 表示不受限。
+	budgetGate *ResaleAIBudgetGate
 }
 
 // resaleAIChatRequest 是发往 OpenAI 兼容 chat completion 端点的请求载荷；不含任何凭证。
@@ -238,8 +240,7 @@ func (p *ResaleAIParser) Parse(ctx context.Context, userID int64, rawText string
 	// baseURL、apiKey、model 保存该用户当前生效的连接配置；apiKey 只用于请求头，不进入任何日志与错误。
 	baseURL, apiKey, model, configErr := p.config.AIConfig(ctx, userID)
 	if configErr != nil {
-		// 零请求的配置失败同样记账：账本必须能区分「配置不可用」与「模型调用失败」；
-		// 此时没有任何请求发出，耗时按 0 记账，且没有模型名与地址可记。
+		// 零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误。
 		recordResaleAIParseUsage(ctx, p.recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.ParsedCandidate{}, fmt.Errorf("读取 AI 配置失败: %w", configErr)
 	}
@@ -250,14 +251,19 @@ func (p *ResaleAIParser) Parse(ctx context.Context, userID int64, rawText string
 	// normalizedModel 是去除首尾空白后的模型名称。
 	normalizedModel := strings.TrimSpace(model)
 	if normalizedKey == "" || normalizedModel == "" {
-		// 配置不全同样是零请求失败：按 config 分类记账，耗时为 0，绝不为此发出任何请求。
-		recordResaleAIParseUsage(ctx, p.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
+		// 零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误。
+		recordResaleAIParseUsage(ctx, p.recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.ParsedCandidate{}, errors.New("未配置 AI API Key 或模型")
 	}
 	if normalizedURL == "" {
-		// 地址缺失同样是零请求失败：按 config 分类记账，耗时为 0。
-		recordResaleAIParseUsage(ctx, p.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
+		// 零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误。
+		recordResaleAIParseUsage(ctx, p.recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.ParsedCandidate{}, errors.New("未配置 AI API 地址")
+	}
+	// settle、budgetErr 分别是本次预算预留的幂等结算闭包与请求前拒绝原因；nil 闸门同样安全放行。
+	settle, budgetErr := p.budgetGate.ReserveCall(ctx, userID, resaleBudgetSessionScopeID(ctx), resaleBudgetRequestScopeID())
+	if budgetErr != nil {
+		return resaleapp.ParsedCandidate{}, budgetErr
 	}
 	// maxTokens、maxInputRunes 是本次解析生效的生成上限与输入上限。
 	maxTokens, maxInputRunes := p.effectiveLimits()
@@ -269,6 +275,10 @@ func (p *ResaleAIParser) Parse(ctx context.Context, userID int64, rawText string
 	raw, requestErr := p.requestCompletion(ctx, normalizedURL, normalizedKey, normalizedModel, trimmed, maxTokens, maxInputRunes)
 	// durationMS 是本次请求的实测耗时（毫秒）；失败与成功都记同一个实测值，失败时 token 一律按 0 记账。
 	durationMS := time.Since(start).Milliseconds()
+	// 响应已返回后先结算与账本同口径的请求耗时，再提取正文；预算错误路径不会到达这里。
+	if settle != nil {
+		settle(durationMS)
+	}
 	if requestErr != nil {
 		// 阶段标签由 requestCompletion 内部的失败点附加，这里只做归类，不改写对外错误文本。
 		recordResaleAIParseUsage(ctx, p.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, durationMS, resaleAIFailureKind(ctx, requestErr, ""))

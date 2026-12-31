@@ -207,6 +207,8 @@ func (s *CandidateService) AddCandidateWithImages(ctx context.Context, userID in
 		return CandidateWithDuplicates{}, invalid("候选文本不能为空")
 	}
 
+	// 预算会话标识在本入口生成一次并沿 ctx 传递，使视觉解析失败回退纯文本解析时共享同一份会话预算。
+	ctx = WithAIBudgetSession(ctx)
 	// loadedImages 保存按主键顺序读取并已校验的图片；无附图时保持 nil。
 	// 读图必须先于落库：任何一张读取失败都整体失败且不写入任何数据，不丢图降级后假装成功。
 	var loadedImages []VisionImage

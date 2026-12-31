@@ -190,6 +190,14 @@ export default defineConfig({
           ) {
             return 'resale-assist';
           }
+          // AI 用量面板与其请求 Hook 从 Settings 路由分片拆出为独立静态分片，避免用量图表逻辑挤占设置页主分片预算；
+          // chunk 名必须用小写 settings-ai-usage：bundleBoundary.test.ts 按 `Settings-` 前缀匹配产物，大写会匹配到 2 个文件而失败。
+          if (
+            modulePath.includes('/app/features/settings/components/AIUsagePanel.') ||
+            modulePath.includes('/app/features/settings/useAIUsage.')
+          ) {
+            return 'settings-ai-usage';
+          }
           if (!modulePath.includes('/node_modules/')) {
             return undefined;
           }

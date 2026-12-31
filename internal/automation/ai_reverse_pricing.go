@@ -197,9 +197,13 @@ func (c *Center) settleReversePricing(ctx context.Context, task Task, accountID 
 // 真正联系平台前必须经由 reversePricingPacingContext 包裹上下文，使 MTOP 走后台批量节流（账号级 5 秒间隔）。
 // 风控验证、登录会话失效、Token 无法恢复或结果不确定一律收敛为 needs_review 并推送人工处理通知，禁止自动重放。
 //
-// 本方法目前不挂载到任何事件流：center.go 的 handleTask 在本次改动边界之外，挂载点由上层统一决定。
+// 本方法由 engine 回复服务在 AI 报价确认发送并落库后异步旁路调用，仅接受 TriggerAIQuoteSent 触发；不进入 handleTask。
 func (c *Center) HandleAIReversePricing(ctx context.Context, task Task) (bool, error) {
 	if c == nil || c.store == nil || c.store.AIReply == nil || c.store.Orders == nil || c.store.AIReversePricing == nil || c.logger == nil {
+		return false, nil
+	}
+	// 白名单守卫：非报价发送事件（如订单创建、已付款、待刀成系统提示）一律不触发反向改价，避免与既有事件流重复改价。
+	if task.TriggerType != TriggerAIQuoteSent {
 		return false, nil
 	}
 	// accountID、chatID、buyerID、itemID 分别是账号、会话、买家、商品标识；四个值都先清理空白，避免历史事件里的空格让匹配落空。

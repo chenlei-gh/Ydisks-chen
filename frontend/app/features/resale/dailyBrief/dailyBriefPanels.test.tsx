@@ -156,7 +156,7 @@ describe('DailyBriefPanel', /* 验证固定口径、无危险按钮以及真实 
     expect(screen.getByText(/压货、对账与自动化待办均为生成时本地快照/)).not.toBeNull();
     expect(screen.getByText(/非触底高意向买家清单/)).not.toBeNull();
     expect(screen.getByText(/AI 预算请求前拒绝与软拦截未单独落库/)).not.toBeNull();
-    expect(screen.getByText(/转卖预算账本只记账不熔断/)).not.toBeNull();
+    expect(screen.getByText(/转卖 AI 预算熔断按用户设置生效/)).not.toBeNull();
     expect(screen.getByText(/不代表外部渠道实际送达/)).not.toBeNull();
     expect(screen.getByText('暂无简报运行记录')).not.toBeNull();
     expect(screen.queryByRole('button', { name: /一键改价|清空样本|压价/ })).toBeNull();

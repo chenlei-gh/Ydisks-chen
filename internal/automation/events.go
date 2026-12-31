@@ -20,6 +20,8 @@ import (
 const (
 	TriggerOrderCreated = "order_created"
 	TriggerOrderPaid    = "order_paid"
+	// TriggerAIQuoteSent 表示 AI 报价回复已确认发送且报价已落库的内部事件；仅供反向改价旁路白名单使用，不进入规则匹配与 handleTask。
+	TriggerAIQuoteSent = "ai_quote_sent"
 	// TriggerOrderCompleted 表示买家确认收货后平台发出的完成交易系统提示；仅用于更新本地订单事实。
 	TriggerOrderCompleted = "order_completed"
 	// TriggerBargainPending 表示砍价“我已小刀，待刀成”系统阶段；它不是用户可配置规则触发器。

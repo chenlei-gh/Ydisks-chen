@@ -63,6 +63,8 @@ type ResaleAIOcrParser struct {
 	// recorder 追加转卖 AI 用量摘要；nil 表示不记账，识别行为与未接入记账时逐字一致。
 	// 记账是纯旁路：写入失败只丢弃该错误，绝不把一次成功的调用翻成错误返回。
 	recorder ResaleAIUsageRecorder
+	// budgetGate 在模型请求前预留并在请求返回后结算用户预算；nil 表示不受限。
+	budgetGate *ResaleAIBudgetGate
 }
 
 // NewResaleAIOcrParser 构造面单识别适配器；config 为 nil 时立即返回错误，避免半构造对象被使用。
@@ -125,7 +127,7 @@ func (p *ResaleAIOcrParser) RecognizeShippingLabel(ctx context.Context, userID i
 		systemPrompt: resaleShippingLabelOCRSystemPrompt,
 		images:       images,
 		maxTokens:    p.effectiveMaxTokens(),
-	})
+	}, p.budgetGate)
 	if callErr != nil {
 		return resaleapp.ShippingLabelOCR{}, callErr
 	}

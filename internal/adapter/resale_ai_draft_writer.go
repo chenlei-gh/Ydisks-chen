@@ -76,6 +76,8 @@ type ResaleAIDraftWriter struct {
 	// recorder 追加转卖 AI 用量摘要；nil 表示不记账，写稿行为与未接入记账时逐字一致。
 	// 记账是纯旁路：写入失败只丢弃该错误，绝不把一次成功的写稿翻成错误返回。
 	recorder ResaleAIUsageRecorder
+	// budgetGate 在模型请求前预留并在请求返回后结算用户预算；nil 表示不受限。
+	budgetGate *ResaleAIBudgetGate
 }
 
 // NewResaleAIDraftWriter 构造上架写稿适配器；config 为 nil 时立即返回错误，避免半构造对象被使用。
@@ -143,8 +145,7 @@ func (w *ResaleAIDraftWriter) WriteDraft(ctx context.Context, userID int64, inpu
 	// baseURL、apiKey、model 保存该用户当前生效的连接配置；apiKey 只用于请求头，不进入任何日志与错误。
 	baseURL, apiKey, model, configErr := w.config.AIConfig(ctx, userID)
 	if configErr != nil {
-		// 零请求的配置失败同样记账：账本必须能区分「配置不可用」与「模型调用失败」；
-		// 此时没有任何请求发出，耗时按 0 记账，且没有模型名与地址可记。
+		// 零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误。
 		recordResaleAIDraftUsage(ctx, w.recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.DraftWriteResult{}, fmt.Errorf("读取 AI 配置失败: %w", configErr)
 	}
@@ -155,14 +156,19 @@ func (w *ResaleAIDraftWriter) WriteDraft(ctx context.Context, userID int64, inpu
 	// normalizedModel 是去除首尾空白后的模型名称。
 	normalizedModel := strings.TrimSpace(model)
 	if normalizedKey == "" || normalizedModel == "" {
-		// 配置不全同样是零请求失败：按 config 分类记账，耗时为 0，绝不为此发出任何请求。
-		recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
+		// 零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误。
+		recordResaleAIDraftUsage(ctx, w.recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.DraftWriteResult{}, errors.New("未配置 AI API Key 或模型")
 	}
 	if normalizedURL == "" {
-		// 地址缺失同样是零请求失败：按 config 分类记账，耗时为 0。
-		recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
+		// 零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误。
+		recordResaleAIDraftUsage(ctx, w.recorder, userID, "", "", resaleAIChatUsage{}, 0, resaleAIErrorKindConfig)
 		return resaleapp.DraftWriteResult{}, errors.New("未配置 AI API 地址")
+	}
+	// settle、budgetErr 分别是本次预算预留的幂等结算闭包与请求前拒绝原因；nil 闸门同样安全放行。
+	settle, budgetErr := w.budgetGate.ReserveCall(ctx, userID, resaleBudgetSessionScopeID(ctx), resaleBudgetRequestScopeID())
+	if budgetErr != nil {
+		return resaleapp.DraftWriteResult{}, budgetErr
 	}
 	// start 是本次出站请求的计时起点。计时只包住 requestCompletion 这一段：
 	// 账本字段 DurationMS 的语义是「本次请求从发出到收到响应的耗时」，不含本地配置读取与本地解码；
@@ -172,6 +178,10 @@ func (w *ResaleAIDraftWriter) WriteDraft(ctx context.Context, userID int64, inpu
 	raw, requestErr := w.requestCompletion(ctx, normalizedURL, normalizedKey, normalizedModel, userContent, maxTokens)
 	// durationMS 是本次请求的实测耗时（毫秒）；失败与成功都记同一个实测值，失败时 token 一律按 0 记账。
 	durationMS := time.Since(start).Milliseconds()
+	// 响应已返回后先结算与账本同口径的请求耗时，再提取正文；预算错误路径不会到达这里。
+	if settle != nil {
+		settle(durationMS)
+	}
 	if requestErr != nil {
 		// 阶段标签由 requestCompletion 内部的失败点附加，这里只做归类，不改写对外错误文本。
 		recordResaleAIDraftUsage(ctx, w.recorder, userID, normalizedURL, normalizedModel, resaleAIChatUsage{}, durationMS, resaleAIFailureKind(ctx, requestErr, ""))

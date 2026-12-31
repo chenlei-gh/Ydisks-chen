@@ -76,7 +76,7 @@ func buildResaleManagedRepriceServices(dependencies Dependencies, services *Serv
 	textAI := adapter.NewResaleStaleTextAI(
 		dependencies.ResaleDependencies.NewResaleStaleAIConfigReader(),
 		dependencies.ResaleDependencies.NewResaleAIUsage(),
-	)
+	).WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 
 	// staleAdvice 是分段阶梯调价与换题文案参谋服务；两个能力共享同一个无状态服务实例。
 	staleAdvice, staleErr := resaleapp.NewStaleAdviceService(repo, samples, repo, textAI, clockFn)

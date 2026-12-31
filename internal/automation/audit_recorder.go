@@ -180,17 +180,28 @@ func (s *Scheduler) pruneAuditEvents(ctx context.Context) {
 	s.pruneAIBudgetCounters(ctx, now)
 }
 
-// pruneAIBudgetCounters 删除空闲超过保留期的 AI 预算计数器，与审计清理共用同一次触发判断，不额外引入定时器。
+// pruneAIBudgetCounters 删除空闲超过保留期的账号级与转卖 AI 预算计数器，与审计清理共用同一次触发判断，不额外引入定时器。
 // 它只在调度循环 goroutine 内被调用，只访问本地数据库，不产生任何平台请求。
 // 结算失败会在计数器上永久留下在途预留；这类行因带有预留不会被本方法删除，其预算占用需要人工处理。
+// 账号级与转卖级清理相互独立：任一侧失败只记录告警，绝不提前返回而阻断另一侧清理。
 func (s *Scheduler) pruneAIBudgetCounters(ctx context.Context, now time.Time) {
-	// removed、pruneErr 保存本次删除的计数器行数及错误。
-	removed, pruneErr := s.center.store.AIBudget.PruneIdleCounters(ctx, now.Add(-aiBudgetRetention).Unix())
-	if pruneErr != nil {
-		s.center.logger.Warn("清理空闲 AI 预算计数器失败", "err", pruneErr)
+	// cutoff 是本次清理的 Unix 秒水位线：仅删除最后活动时间早于它的空闲行。
+	cutoff := now.Add(-aiBudgetRetention).Unix()
+	// accountRemoved、accountErr 保存账号级 AI 预算计数器的删除行数与错误。
+	accountRemoved, accountErr := s.center.store.AIBudget.PruneIdleCounters(ctx, cutoff)
+	if accountErr != nil {
+		s.center.logger.Warn("清理空闲 AI 预算计数器失败", "err", accountErr)
+	} else if accountRemoved > 0 {
+		s.center.logger.Info("已清理空闲 AI 预算计数器", "count", accountRemoved)
+	}
+	if s.center.store.ResaleAIBudget == nil {
 		return
 	}
-	if removed > 0 {
-		s.center.logger.Info("已清理空闲 AI 预算计数器", "count", removed)
+	// resaleRemoved、resaleErr 保存转卖 AI 预算计数器的删除行数与错误。
+	resaleRemoved, resaleErr := s.center.store.ResaleAIBudget.PruneIdleCounters(ctx, cutoff)
+	if resaleErr != nil {
+		s.center.logger.Warn("清理空闲转卖 AI 预算计数器失败", "err", resaleErr)
+	} else if resaleRemoved > 0 {
+		s.center.logger.Info("已清理空闲转卖 AI 预算计数器", "count", resaleRemoved)
 	}
 }

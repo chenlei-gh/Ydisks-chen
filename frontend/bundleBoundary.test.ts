@@ -106,6 +106,9 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   // resale-daily-brief 是第十五批新增的每日简报与进阶模型只读观察共享分片，只追加该 key，不改任何既有预算。
   // 设计初值预算 32 KiB（32768 字节），生产构建实测 24251 字节，按定稿明示授权收紧到 24 KiB（余量 325 字节，实测严格小于预算）。
   'resale-daily-brief': 24 * 1024,
+  // settings-ai-usage 是第十六批从 Settings 路由分片拆出的 AI 用量面板与请求 Hook 独立分片，只追加该 key，不改任何既有预算。
+  // 本批生产构建实测 9076 字节，超过 8 KiB 故取 10 KiB（余量 1164 字节）；拆分后 Settings 主分片实测降至 24455 字节，Settings 预算保持 32 KiB 不变。
+  'settings-ai-usage': 10 * 1024,
 };
 
 describe('frontend production bundle boundary', /* 当前回调验证生产入口包体和页面分片。 */ () => {

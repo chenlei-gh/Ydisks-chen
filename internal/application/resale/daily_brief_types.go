@@ -68,7 +68,7 @@ const (
 	DailyBriefFailWriteTimeout = 5 * time.Second
 
 	// DailyBriefAIBudgetNote 是简报中固定披露的 AI 预算账本口径说明。
-	DailyBriefAIBudgetNote = "AI 预算请求前拒绝与软拦截未单独落库，上述失败数为模型调用失败而非预算拦截；转卖预算账本当前只记账不熔断"
+	DailyBriefAIBudgetNote = "AI 预算请求前拒绝与软拦截未单独落库，上述失败数为模型调用失败而非预算拦截；转卖 AI 已支持按用户设置熔断（默认四项上限为 0 不受限）"
 	// DailyBriefFloorIntentNote 是简报中固定披露的意向计数口径说明（不输出买家清单）。
 	DailyBriefFloorIntentNote = "系统未持久化触底价与高意向评分，不输出买家清单；下方计数仅为窗口内有非空意向标记的去重会话数，供参考"
 )

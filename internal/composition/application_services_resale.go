@@ -272,14 +272,14 @@ func buildResaleCandidateParser(dependencies Dependencies) resaleapp.CandidatePa
 		if parserErr != nil {
 			return nil
 		}
-		return parser
+		return parser.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 	}
 	// recordedParser、recordedParserErr 是带记账的解析适配器及其构造错误。
 	recordedParser, recordedParserErr := adapter.NewResaleAIParserWithRecorder(configReader, recorder)
 	if recordedParserErr != nil {
 		return nil
 	}
-	return recordedParser
+	return recordedParser.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 }
 
 // buildResaleVisionImageSource 构造视觉链路图片读取适配器，任何失败都降级为 nil。
@@ -323,14 +323,14 @@ func buildResaleCandidateVisionParser(dependencies Dependencies) *adapter.Resale
 		if parserErr != nil {
 			return nil
 		}
-		return parser
+		return parser.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 	}
 	// recordedParser、recordedParserErr 是带记账的视觉解析适配器及其构造错误。
 	recordedParser, recordedParserErr := adapter.NewResaleAIVisionParserWithRecorder(configReader, recorder)
 	if recordedParserErr != nil {
 		return nil
 	}
-	return recordedParser
+	return recordedParser.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 }
 
 // buildResaleInspectionImageOwnership 构造验货图片归属判定适配器，失败时返回 nil 由调用方拒绝装配。
@@ -375,14 +375,14 @@ func buildResaleAIDraftWriter(dependencies Dependencies) resaleapp.DraftWriter {
 		if writerErr != nil {
 			return nil
 		}
-		return writer
+		return writer.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 	}
 	// recordedWriter、recordedWriterErr 是带记账的写稿适配器及其构造错误。
 	recordedWriter, recordedWriterErr := adapter.NewResaleAIDraftWriterWithRecorder(configReader, recorder)
 	if recordedWriterErr != nil {
 		return nil
 	}
-	return recordedWriter
+	return recordedWriter.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 }
 
 // buildResaleDraftPublisher 构造上架草稿发布适配器，任何失败都降级为 nil。
@@ -540,14 +540,14 @@ func buildResaleShippingLabelOCRParser(dependencies Dependencies) *adapter.Resal
 		if parserErr != nil {
 			return nil
 		}
-		return parser
+		return parser.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 	}
 	// recordedParser、recordedParserErr 是带记账的面单识别适配器及其构造错误。
 	recordedParser, recordedParserErr := adapter.NewResaleAIOcrParserWithRecorder(configReader, recorder)
 	if recordedParserErr != nil {
 		return nil
 	}
-	return recordedParser
+	return recordedParser.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 }
 
 // buildResaleMarketDenoiseParser 构造行情去噪适配器，任何失败都降级为 nil。
@@ -570,14 +570,14 @@ func buildResaleMarketDenoiseParser(dependencies Dependencies) *adapter.ResaleAI
 		if parserErr != nil {
 			return nil
 		}
-		return parser
+		return parser.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 	}
 	// recordedParser、recordedParserErr 是带记账的行情去噪适配器及其构造错误。
 	recordedParser, recordedParserErr := adapter.NewResaleAIDenoiseParserWithRecorder(configReader, recorder)
 	if recordedParserErr != nil {
 		return nil
 	}
-	return recordedParser
+	return recordedParser.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())
 }
 
 // buildKnowledgeResyncService 构造商品 AI 知识库一键重同步应用服务。

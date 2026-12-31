@@ -119,6 +119,10 @@ type ReplyService struct {
 	// delivery 是生产自动回复使用的聊天应用完整消息发送端口。
 	delivery ReplyDelivery
 	logger   *slog.Logger
+	// reversePricer 可选：AI 报价确认发送并落库后的反向改价旁路评估器；为空时不启用反向改价旁路。
+	reversePricer AIReversePricer
+	// beginTask 由账号生命周期提供，用于登记旁路任务并获取随账号停止取消的运行上下文与完成回调。
+	beginTask func() (context.Context, func(), bool)
 }
 
 // NewReplyService 构造。
@@ -313,6 +317,8 @@ func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, re
 		if quoteErr := r.store.AIReply.ReplacePendingQuote(ctx, quote, expiresAt); quoteErr != nil {
 			return fmt.Errorf("保存已发送的 AI 自动改价报价: %w", quoteErr)
 		}
+		// 报价已确认发送并落库后才异步触发反向改价旁路；评估结果与错误不影响本次已完成的回复。
+		r.triggerAIReversePricing(m)
 	}
 	if res.ReplyOnce && m.ChatID != "" {
 		// recordErr 保存完整回复记录收口结果。

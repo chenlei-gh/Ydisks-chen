@@ -33,6 +33,8 @@ type Manager struct {
 	replyDeliveryProvider func() engine.ReplyDelivery
 	// floorProvider 在每个账号运行实例构造时提供冻结成本底价只读端口；nil 表示不装配底价能力。
 	floorProvider func() engine.FloorReader
+	// reversePricerProvider 在每个账号运行实例构造时提供反向改价旁路评估端口；nil 表示不启用反向改价旁路。
+	reversePricerProvider func() engine.AIReversePricer
 
 	mu       sync.Mutex
 	accounts map[string]*managedAccount
@@ -64,20 +66,28 @@ func NewManager(store *db.Store, handler engine.Handler, logger *slog.Logger) *M
 // floorProvider 是可选的冻结成本底价端口提供函数：变参形式保证全部既有调用点零改动，
 // 未传时议价下界只由账号折扣上限决定；传入后每个账号实例在构造期固定该端口，不提供运行期 setter。
 func NewManagerWithReplyDelivery(store *db.Store, handler engine.Handler, logger *slog.Logger, provider func() engine.ReplyDelivery, floorProvider ...func() engine.FloorReader) *Manager {
-	if logger == nil {
-		logger = slog.Default()
-	}
-	// floors 是实际生效的底价端口提供函数；未传时保持未装配状态。
+	// floors 是变参中的首个底价端口提供函数；未传时保持未装配状态。
 	var floors func() engine.FloorReader
 	if len(floorProvider) > 0 {
 		floors = floorProvider[0]
+	}
+	return NewManagerWithRuntimePorts(store, handler, logger, provider, floors, nil)
+}
+
+// NewManagerWithRuntimePorts 构造同时装配回复发送、冻结底价与反向改价旁路端口的账号管理器。
+// provider、floorProvider、reversePricerProvider 都只在账号实例创建时读取；组合根须在启动管理器前完成闭包引用的服务装配。
+// 返回值是尚未启动任何账号实例的管理器。
+func NewManagerWithRuntimePorts(store *db.Store, handler engine.Handler, logger *slog.Logger, provider func() engine.ReplyDelivery, floorProvider func() engine.FloorReader, reversePricerProvider func() engine.AIReversePricer) *Manager {
+	if logger == nil {
+		logger = slog.Default()
 	}
 	return &Manager{
 		store:                 store,
 		handler:               handler,
 		logger:                logger,
 		replyDeliveryProvider: provider,
-		floorProvider:         floors,
+		floorProvider:         floorProvider,
+		reversePricerProvider: reversePricerProvider,
 		accounts:              make(map[string]*managedAccount),
 		stopping:              make(map[string]struct{}),
 	}
@@ -158,15 +168,21 @@ func (m *Manager) Start(ctx context.Context, cookieID, cookieValue string) error
 	if m.floorProvider != nil {
 		floors = m.floorProvider()
 	}
+	// reversePricer 保存构造该账号时固定的反向改价旁路端口；未装配时为 nil。
+	var reversePricer engine.AIReversePricer
+	if m.reversePricerProvider != nil {
+		reversePricer = m.reversePricerProvider()
+	}
 	// acc 用于本次流程后续判断的acc
 	acc := engine.New(engine.Config{
-		CookieID:      cookieID,
-		CookieStr:     cookieValue,
-		Store:         m.store,
-		Handler:       m.handler,
-		Logger:        m.logger,
-		ReplyDelivery: replyDelivery,
-		Floors:        floors,
+		CookieID:        cookieID,
+		CookieStr:       cookieValue,
+		Store:           m.store,
+		Handler:         m.handler,
+		Logger:          m.logger,
+		ReplyDelivery:   replyDelivery,
+		Floors:          floors,
+		AIReversePricer: reversePricer,
 	})
 	// accCtx、cancel 用于本次流程后续判断的accCtx、cancel
 	accCtx, cancel := context.WithCancel(ctx)

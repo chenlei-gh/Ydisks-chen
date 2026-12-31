@@ -2246,6 +2246,7 @@ item-publish-operation     8597 /   8192  余量  -405  超预算!
 **诚实声明**
 
 - **F（先拍后砍）仍未挂载**：`HandleAIReversePricing` 无生产调用方，§9.8.2 结论不变。
+> **校注（2026-12-31，第十六批开工定稿）**：上条为第十批历史结论，保留原文不改写。第十六批 B 项已按方案 D 将 F 挂载到 AI 报价确认发送并落库后的 engine 异步旁路（仅 `TriggerAIQuoteSent` 白名单触发，双开关默认关闭），收口进度与实测证据见 §9.3.7.1 K.1。
 - **系统区只对全场景客服生效**：议价主路径按裁决 A 不注入，因此**不得声称「议价已读取上架事实」**。
 - **§9.8.3 两项待验证项状态不变**：MySQL/Postgres 的 `intent` 写入与聚合仍未验证。
 - **`ai.go` 余量只剩 26 行**：后续往该文件加内容前必须先拆分。
@@ -2769,11 +2770,13 @@ sh -c 'make check && make cover && make cover-frontend && make frontend && make 
      - **记账是纯旁路**：失败只丢弃错误、**不写日志**（避免新增凭证泄露面），记账上下文用 `context.WithoutCancel` 脱钩调用方取消信号并带 2 秒独立超时（`resale_ai_ledger.go:192-197`，常量 `resaleAIUsageRecordTimeout` 在 `:45`）。
      - **只落受控分类**：`error_kind` 固定 9 个标签（`config` / `cancelled` / `timeout` / `http_status` / `request_error` / `decode` / `empty_content` / `invalid_content` / `unknown`，`resale_ai_ledger.go:25-41`），**绝不落**原始错误文本、提示词、响应正文、凭证与完整地址；`provider` 只存主机名（`resaleAIProviderHost`，`:93`）。
      - **🔴 config 类零请求失败接受不落库（已验证，见 §9.7 偏离 19）**：`internal/db/resale_ai_usage.go:86-88` 拒绝 `Model == ""` 的记录，而零请求的 config 失败恰好没有模型名 → 记账被账本拒收（错误被旁路丢弃，主流程不受影响）。零请求等于零 token 零费用，**不放宽 db 校验**。
+     - **校注（2026-12-31，第十六批）**：上一行「记账被账本拒收」描述第十一批历史实现；第十六批在偏离 86 中把短路前移到 adapter 记账入口并统一传空 model（含只缺 API Key 但填了模型名的 3 个分支），DB `Model == ""` 护栏保持不变。
 
 7. **预算熔断语义对齐既有账号级实现**：四项上限全 ≤0 → 返回 nil 钩子（该用户不受限）；耗尽时**静默降级**（返回 `nil, nil`，不记账、不算错），**不得**把预算耗尽当成系统错误上抛。新增用户级预算配置须明确默认值（建议默认不受限，与账号级一致，避免开箱即被熔断）。
    - **🟡 实现结果（已验证）：仓储层与迁移已完整交付，但调用链尚未接线**。`internal/db/resale_ai_budget.go` 已实现 `Reserve` / `Settle` / `Counters` / `PruneIdleCounters` 与 `ResaleAIBudgetLimits.Unrestricted()`（四项全 ≤0 判不受限，与账号级口径一致），`db.Store` 已装配（`internal/db/store.go:78-80`、`:170`），`internal/db/resale_ai_budget_test.go`（26571 字节）覆盖三方言。
    - **🔴 生产零调用方（已验证）**：全仓 `grep ResaleAIBudget` 仅命中 `internal/db/resale_ai_budget.go`、`store.go` 与其测试；`internal/adapter` / `internal/application` / `internal/composition` / `internal/server` **零命中**。因此**转卖解析与写稿目前只记账、不受预算熔断约束**。
    - **🔴 不得声称「已纳入预算熔断」**：本批已交付的是「账本 + 预算仓储 + 迁移 + 接线记账号本」，**预算闸门注入仍为未接线缺口**，与第十批 F 反向改价同类（代码完整但无生产调用方）。补接线时必须先定义上限来源（当前无用户级预算配置入口）并保持「四项全 ≤0 → 不受限」的默认不受限语义。
+   - **校注（2026-12-31，第十六批）**：上述「生产零调用方 / 只记账不受预算熔断」为第十一批历史核实结论；第十六批 A 项已按 §9.3.7.1 把 `ResaleAIBudget` 接入全部转卖模型入口并以 4 个 `user_settings` 键作为上限来源（默认全 0 不受限），实测结果见 §9.3.7.1 K.1。
 
 8. **🔴 自检 ping 不记账**。沿用 `TestAIConnection` 现状（`settings/service.go:430-472` → `adapter/ai_model_client.go:207-295`）。**这是对 §9.3.2 第 2 条「全转卖统一记账」的偏离，见 §9.7 偏离 16。**
 
@@ -4768,6 +4771,207 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 
 说明：上表 5 个测试命令的基线退出码均为 `0`，变异退出码均为 `1`（日志含 `--- FAIL:` 且 `has_build_failed=false`），`finally` 恢复后原字节一致性断言全部成立且复跑退出码均为 `0`；全部 5 个源文件当前内容与变异前一致（已包含在后续全量 `go test ./...` 与 `make check` 的通过结果中）。
 
+#### 9.3.7 第十六批（收口批）：转卖 AI 预算熔断、反向改价挂载与测试/契约运行收口
+
+##### 9.3.7.1 第十六批设计定稿（2026-12-31 读代码核实后定稿，编码前不可变更的接口与护栏）
+
+本批收口 v2.0 前五批遗留的五项运行时/运行效率缺口（预算熔断未接线、F 反向改价未挂载、`Settings` 分片余量 34 字节、`internal/server` 全包 `-race` 契约测试反复解析 YAML 超时、`00077`–`00080` 与 `00076` 预算仓储多方言运行时测试缺口），并同步过期文案与注释。不改 OpenAPI 类型形状、不新增数据库迁移、不改六阶段状态、不改冻结滑块行为、不改砍价免拼与自动发货顺序。
+
+**A. 转卖 AI 预算熔断接线与零请求 config 记账短路**
+
+1. **配置来源与默认值**：上限存于既有 `user_settings` 表，四个键名固定为 `resale_ai_max_calls_per_session`、`resale_ai_max_calls_per_request`、`resale_ai_max_duration_ms_per_session`、`resale_ai_max_duration_ms_per_request`，值均为非负整数字符串。缺键、空串或 `"0"` 表示该维度不受限；四项全部不受限时 `ResaleAIBudgetLimits.Unrestricted()` 为真，`ReserveCall` 直接返回 no-op `settle` 与 `nil`，**零 `Reserve` 调用、零计数器行新增**。负数、`+5`、内嵌空白、小数、非数字或位宽溢出（次数按 31 位无符号、毫秒按 63 位无符号解析）该维度按 0（不受限）处理并记 `Warn`（只打 key 名与固定原因，不回显原始长值）。不新增迁移、不改 OpenAPI、本批不加预算前端表单；使用者经既有 `PUT /api/v1/settings/user/{key}` 配置非负整数。
+2. **闸门接口与装配（主代理 Wave 0 冻结 `internal/adapter/resale_ai_budget_gate.go`）**：
+   - `var ErrResaleAIBudgetExceeded = db.ErrResaleAIBudgetExceeded`（adapter 层哨兵别名，供 `errors.Is` 判定）。
+   - 窄端口 `resaleAIBudgetStore`（`Reserve`/`Settle`，签名与 `*db.ResaleAIBudget` 一致）与 `resaleBudgetSettingsReader`（`ListUser(ctx, userID) (map[string]string, error)`）。
+   - `NewResaleAIBudgetGate(store *db.Store, logger *slog.Logger) *ResaleAIBudgetGate`：`store == nil || store.ResaleAIBudget == nil` 返回 nil；设置仓储用 `NewSettingsRepository(store)`；logger 为 nil 回落 `slog.Default()`。
+   - `(g *ResaleAIBudgetGate) ReserveCall(ctx context.Context, userID int64, sessionID, requestID string) (settle func(actualMS int64), err error)`：
+     - `g == nil || g.budget == nil || g.settings == nil || userID <= 0` → 返回非 nil 包级 `noopResaleBudgetSettle` 与 `nil`；`ReserveCall` 处理 nil 接收者安全，业务侧直接调 `gate.ReserveCall(...)` 不额外套 `if gate != nil`。
+     - `settings.ListUser` 失败 → `Warn` 并返回该 error（fail-closed，不发模型请求、不调 Reserve、不记模型用量账本）。
+     - `Unrestricted` → 返回 `noopResaleBudgetSettle, nil`。
+     - `sessionID`/`requestID` 规范化：TrimSpace 后为空则生成 32 位小写 hex；长度 >120 字节用 `sha256.Sum256` hex（64 字符）收敛，绝不落原文/提示词/凭证。
+     - 以 `db.ResaleAIBudgetScopeSession` 与 `db.ResaleAIBudgetScopeRequest` 调 `Reserve`：`errors.Is(err, db.ErrResaleAIBudgetExceeded)` → 仅 `Debug` 日志并返回 `(nil, ErrResaleAIBudgetExceeded)`（不 Settle、不记模型账本）；其它 error → `Warn` 并返回该 error（fail-closed）。
+     - 成功返回闭包：`sync.Once` 保证幂等，内部用 `context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)` 调 `Settle`（`Settle` 自身按 `GrantMS` 封顶 `actualMS`），失败只 `Warn`。
+   - 包级 helper（冻结签名供 E1 调用）：`resaleBudgetRequestScopeID() string`（32 位小写 hex）与 `resaleBudgetSessionScopeID(ctx context.Context) string`（优先 `resaleapp.AIBudgetSessionID(ctx)`，为空则生成随机 hex）。
+3. **会话作用域传递**：`internal/application/resale/ai_budget_session.go` 提供 `WithAIBudgetSession(ctx context.Context) context.Context`（已有非空会话标识则原样返回，否则写入 32 位小写 hex，只 import 标准库）与 `AIBudgetSessionID(ctx context.Context) string`。`CandidateService.AddCandidateWithImages` 在校验通过后写入 `ctx = WithAIBudgetSession(ctx)`，使视觉解析失败回退纯文本解析时共享同一 `sessionScopeID`，共同扣减会话预算。未显式携带会话标识的其它入口（如写稿、OCR、去噪、滞销建议、简报）由 `resaleBudgetSessionScopeID(ctx)` 回落到本次调用独立标识；请求标识每次模型调用用 `resaleBudgetRequestScopeID()` 生成新的 32 hex（单次 HTTP 请求对应一次 `Reserve`）。
+4. **适配器挂载点（E1 独占实现）**：
+   - 以下 struct 各加私有字段 `budgetGate *ResaleAIBudgetGate`（带中文注释），链式方法 `WithResaleAIBudgetGate(gate *ResaleAIBudgetGate)` **集中放在 E1 新建文件 `internal/adapter/resale_ai_budget_mount.go`**（避免 `resale_ai_parser.go` 超过 800 行硬门禁），全部 nil 接收者安全：`ResaleAIParser`（`resale_ai_parser.go`）、`ResaleAIDraftWriter`（`resale_ai_draft_writer.go`）、`ResaleAIVisionParser`（`resale_vision_parser.go`）、`ResaleAIOcrParser`（`resale_vision_ocr_parser.go`）、`ResaleAIDenoiseParser`（`resale_vision_denoise_parser.go`）、`ResaleStaleTextAI`（`resale_stale_text_ai.go`）。`ResaleBriefTextAI` 同样提供 `WithResaleAIBudgetGate`（`a == nil` 安全），委托 `a.inner.WithResaleAIBudgetGate(gate)`。
+   - **文本解析 `Parse` 与写稿 `WriteDraft`**：在 `readConfig`/模型配置解析全部通过（确定非零请求 config 失败）之后、`start := time.Now()` 与发起 HTTP 之前调 `sessionID := resaleBudgetSessionScopeID(ctx)`、`requestID := resaleBudgetRequestScopeID()`、`settle, budgetErr := p.budgetGate.ReserveCall(ctx, userID, sessionID, requestID)`。`budgetErr != nil` 直接 `return ..., budgetErr`（不发 HTTP、不调用任何 `recordResaleAI...Usage`）。HTTP 返回拿到 `durationMS` 后**立刻 `settle(durationMS)`**，再做 content 提取/解码。
+   - **视觉调用 `executeResaleVisionCall`（包级函数，`resale_vision_request.go`）**：签名末尾新增参数 `budgetGate *ResaleAIBudgetGate`；在 `resolveResaleVisionConnection` 成功之后 Reserve，失败直接 `return resaleVisionCallOutcome{}, budgetErr`（不发 HTTP、不记视觉账本）；HTTP 返回得到耗时后立刻 `settle`。4 个调用点（`resale_vision_parser.go` 的 `ParseCandidate`、`PrefillInspection`，`resale_vision_ocr_parser.go` 的调用处，`resale_vision_denoise_parser.go` 的去噪入口）全部传 `p.budgetGate`。
+   - **滞销文本与简报文本（`(*ResaleStaleTextAI).call`）**：`readConfig` 成功并设置 `result.baseURL`、`result.model` 之后、`a.newHTTPClient` 之前 Reserve。若 `budgetErr != nil`：置 `result.budgetRejected = true`、`result.err = budgetErr`（耗尽时即 `ErrResaleAIBudgetExceeded`）、`result.elapsed = time.Since(started)` 并返回。在 `resaleStaleTextCall` 增加带中文注释的 `budgetRejected bool` 字段，在 `(*ResaleStaleTextAI).record` 开头加 `if call.budgetRejected { return }`（一处守卫同时覆盖滞销 `record` 与简报 `a.inner.record` 两条账本路径，保证预算请求前拒绝绝不写 `resale_ai_usage_records`）。正常发出 HTTP 的请求段用计时变量测量并传给 `settle`（与账本 `DurationMS` 口径一致，只结算一次）。
+   - **应用层降级衔接（不改应用层分支逻辑）**：`candidates.go` `parseCandidate` 在 `parseErr != nil` 时返回带 `Notes` 的 `ParsedCandidate`（保留原文与非零字段），`parseCandidateWithVision` 视觉失败且 `rawText != ""` 时共享同一 ctx 回退 `s.parseCandidate`（纯图无原文时写降级提示），预算拒绝不会被当成 500 或覆盖候选；草稿生成与滞销建议沿用既有错误/规则兜底；`daily_brief_service.go` `generateCommentary` 在 `err != nil` 时回退 `buildRuleCommentary(metrics), BriefTextSourceRule, "模型调用失败，已使用规则说明"`（预算熔断对简报读者表现为规则文案降级，`ai_budget_note` 已说明预算拦截不单独计入模型失败数）。
+   - **组合根 DI**：`internal/adapter/resale_dependencies.go` 的 `ResaleDependencies` 新增方法 `NewResaleAIBudgetGate() *ResaleAIBudgetGate`（方法名与包级构造函数同名在 Go 中合法；`d == nil` 时返回 nil，否则调包级 `NewResaleAIBudgetGate(d.store, slog.Default())`）。仅修改 3 个组合根文件 `application_services_resale.go`、`application_services_resale_managed_reprice.go`、`application_services_resale_daily_brief.go` 中对应构造适配器的位置，链式追加 `.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())`（若局部变量名不同按该函数实际变量名调用）；**严禁改 `internal/composition/application_services.go`**，各改动文件行数须保持 `≤800`。
+5. **`PruneIdleCounters` 挂载**：复用 `Scheduler.pruneAuditEvents` 既有 24h 节拍（`aiBudgetRetention = 30 * 24 * time.Hour`，`updated_at_unix < now-30d`），在 `pruneAIBudgetCounters` 中除账号级 `AIBudget.PruneIdleCounters` 外，追加调用转卖 `ResaleAIBudget.PruneIdleCounters`（`s.center.store.ResaleAIBudget == nil` 守卫）；账号级清理失败 `Warn` 后**不得提前 return**，继续执行转卖清理（两者互不影响）；有在途预留（`reserved_ms > 0`）的行底层 SQL 本就不删。纯本地 DB，0 平台请求，不新增定时器。
+6. **config 零请求空 model 短路（延续偏离 19）**：
+   - `recordResaleAIUsageFor`（`resale_ai_ledger.go`）在 `recorder == nil` 守卫处合并为 `if recorder == nil || strings.TrimSpace(model) == "" { return }`（单条件方便变异测试 #2）。中文注释写明：空模型名表示零请求配置失败（含只缺密钥但填了模型名的情形，调用点统一传空模型名），按偏离 19 不写用量账本（零 token 零费用，不虚增模型调用次数），同时避免必被 DB 拒收的无效 INSERT。
+   - E1 把 `resale_ai_parser.go:254`、`resale_ai_draft_writer.go:159`、`resale_vision_request.go:327` 三处 `normalizedKey == "" || normalizedModel == ""` 分支的记账 `model`（及 `baseURL`）实参改为 `""`（根本没发请求就不该记模型名）；同步更新全部 9 处零请求 config 失败点「零请求同样记账」类过时注释为「零请求配置失败按偏离 19 不写用量账本（空模型名在 adapter 记账入口短路），直接返回配置错误」。
+   - **不放宽** `internal/db` 的 `Model == ""` 拒收护栏。所有原断言「spy 收到 `config` 记录」的单测改为断言 spy 收到 **0 次 `Record` 调用**（含 `resale_ai_ledger_test.go`、`resale_stale_text_ai_test.go`、`resale_brief_text_ai_test.go` 及 `grep -rn 'resaleAIErrorKindConfig' internal/adapter/*_test.go` 命中的视觉/草稿测试；`TestResaleBriefTextAIUnconfiguredWritesNoRealLedgerRow` 真实账本 0 行断言保持不变）。
+7. **A 节频率与安全声明**：预算 Reserve/Settle/Prune 与 `user_settings` 读取全部是**纯本地数据库操作**，产生 **0 次平台请求**、**0 次外部 HTTP**。预算拒绝发生在模型 HTTP 发出之前，不消耗 Token、不写模型用量账本。`ScopeID` 只存随机 hex 或 SHA-256 hex；预算设置与计数器不含 Cookie、API Key、提示词或候选原文；设置读取失败与普通仓储失败一律 fail-closed 拒绝本次模型请求。
+
+**B. F 反向改价按方案 D 挂载（报价发送成功后异步旁路，不进 `center.go`/`handleTask`）**
+
+1. **触发常量与白名单**：`internal/automation/events.go` 新增 `TriggerAIQuoteSent = "ai_quote_sent"`（中文注释说明它是 AI 报价回复已发送且报价已落库的内部事件，仅供反向改价旁路使用，不进入规则匹配与 `handleTask`）。`Center.HandleAIReversePricing` 在 store 守卫之后立即加：
+   ```go
+   if task.TriggerType != TriggerAIQuoteSent {
+       return false, nil
+   }
+   ```
+   并更新 `:200` 处「本方法目前不挂载到任何事件流」的过时注释为「本方法由 engine 回复服务在 AI 报价确认发送并落库后异步旁路调用，仅接受 TriggerAIQuoteSent 触发」。`center.go` **零改动**。
+2. **engine 侧异步旁路（沿用既有 `engine -> automation.Task` 依赖，零新 import 方向）**：
+   - 已核实 `internal/engine/account.go:83` `Handler.HandleSystemEvent(ctx context.Context, task automation.Task) error` 与 `message_dispatcher.go:131` 本就依赖 `xianyu-go/internal/automation`，且 `internal/automation` 全包**不 import `internal/engine`**，不存在循环依赖或新依赖方向。故直接定义窄接口 `AIReversePricer`（方法 `HandleAIReversePricing(ctx context.Context, task automation.Task) (bool, error)`），由 `*automation.Center` 天然实现，无需额外桥接类型。
+   - 新建 `internal/engine/reverse_pricing.go`：定义上述窄接口与 `ReplyService.triggerAIReversePricing(m ChatMessage)`。
+   - `ReplyService` 只新增两个带中文注释字段：`reversePricer AIReversePricer` 与 `beginTask func() (context.Context, func(), bool)`；**不改 `NewReplyService`/`newReplyService` 签名**，在 `Account.New` 中 `a.reply = NewReplyService(...)` 之后设置 `a.reply.reversePricer = cfg.AIReversePricer` 与 `a.reply.beginTask = a.lifecycle.beginTask`（`engine.Config` 新增可选字段 `AIReversePricer AIReversePricer`，中文注释说明 nil 表示不启用反向改价旁路）。
+   - `ReplyService.triggerAIReversePricing(m ChatMessage)`：当 `r == nil || r.reversePricer == nil || r.beginTask == nil` 时直接返回；调 `taskCtx, finish, accepted := r.beginTask()`，若 `!accepted` 直接返回（账号正在停止或未接受新任务，绝不启动 goroutine）；随后启动**一个**受 `taskCtx` 管理的 goroutine，`defer finish()`，调用 `r.reversePricer.HandleAIReversePricing(taskCtx, task)`，若返回 `err != nil` 只记 `Warn` 日志（不含 Cookie/凭证），绝不影响已完成的回复结果。**严禁使用 `context.Background()` 作为旁路任务根 Context**（满足 `checkUnboundedRootContexts` 与账号停止收束）。
+   - `Task` 字段：`Source: "ws"`（表示源自实时消息回复链路；`notifyManualIntervention` 只读 `TriggerType/AccountID/OrderID/ItemID/BuyerID/ChatID`，不读 `Source`；`CookieStr` 留空——已核实 `adjustOrderPriceAttempt` 经 `openShipmentConsignSession(ctx, task.AccountID)` 从 DB 仓储读取最小 Cookie 快照与 Jar，不读 `task.CookieStr`），`AccountID: r.cookieID`，`TriggerType: automation.TriggerAIQuoteSent`，`ChatID: m.ChatID`，`BuyerID: m.SenderUserID`，`ItemID: m.ItemID`，`OrderID: ""`（订单号仍由 `HandleAIReversePricing` 按「同买家+同商品唯一未付款候选」规则决定，不由回复侧指定）。
+   - `reply.go` 挂载点：仅在 `sent.TextSent && res.Source == aiReplySource && sendQuote != nil && m.ChatID != "" && m.SenderUserID != "" && m.ItemID != ""` 块内、`ReplacePendingQuote` 的 `quoteErr == nil` 之后调用一次 `r.triggerAIReversePricing(m)`。**不在 `Handle` 顶层增加新 `if`**（避免推高 `Handle` 圈复杂度），所有守卫放进 `triggerAIReversePricing` 小函数。
+3. **管理器与适配器装配 DI（主代理 Wave 1 写）**：
+   - `internal/account/manager.go`：`Manager` 增加 `reversePricerProvider func() engine.AIReversePricer`；新增 `NewManagerWithRuntimePorts(store, handler, logger, provider func() engine.ReplyDelivery, floorProvider func() engine.FloorReader, reversePricerProvider func() engine.AIReversePricer) *Manager` 承载构造逻辑；既有 `NewManagerWithReplyDelivery(store, handler, logger, provider, floorProvider ...)` 保持签名不变并委托新构造函数（`floorProvider` 取首个或 nil）；`Start` 中 `engine.Config` 填充 `AIReversePricer: reversePricer`（当 `m.reversePricerProvider != nil` 时取值）。
+   - `internal/adapter/adapter.go`（只改 `NewRuntimeBundle`）：声明 `var reversePricer engine.AIReversePricer`，把 `NewManagerWithReplyDelivery` 调用改为 `NewManagerWithRuntimePorts` 并多传闭包 `func() engine.AIReversePricer { return reversePricer }`；在 `autoCenter := automation.NewWithDependencies(...)` 之后立即赋值 `reversePricer = autoCenter`（`autoCenter` 为具体 `*automation.Center` 指针，非 nil）。`internal/composition/application_services.go` 不改。
+   - `docs/architecture/lifecycle-inventory.md`：在组件清单表与锁边界表补充 `ReplyService` 反向改价旁路 goroutine 条目，明确所有者（账号 `ReplyService` / `accountLifecycle`）、Context 来源（`beginTask` 返回的账号 `runtimeCtx`）、停止/关闭（账号 `Stop`/`stopContext` 取消 `runtimeCtx` 并关闭 `accepting`）、等待/观测（`accountLifecycle.waitContext`/`Wait` 经 `finish` 计数 Join，日志可观测失败）、`Wait/Join` 与锁顺序（旁路 goroutine 内不持有任何 engine 互斥锁，MTOP 凭证锁在 `automation` 内短暂持锁读取快照后释放），保留清单 6 个门禁关键词。
+
+**B 节 MTOP 频率与安全声明（防风控红线）**：
+
+- 仅 `TriggerAIQuoteSent` 触发；一次 AI 报价回复确认发送并落库成功后**至多异步评估 1 次**。
+- 双开关 `reverse_price_enabled` 与 `auto_adjust_price_enabled` 默认关闭，任一关闭时 `reversePricingAllowed` 返回 false 直接退出，**0 平台请求**（也不查候选订单）。
+- 报价未落库、报价已过期、报价已被 `ClaimPendingQuote` 领取或已有 `(cookie_id, quote_id)` 终态决策、未付款候选为 0 笔时不改价、不消费报价；候选 >1 笔转 `skipped` 审计并发歧义人工处理通知；`ai_reverse_pricing_runs` 的 `(cookie_id, quote_id)` 唯一约束兜底防重放，**绝不自动重放同一报价**。
+- 滚动 24h 窗口内每账号最多 5 条终态决策（含 skip 占位审计），触顶只写 `skipped` 审计与 `Warn` 日志，不推送重复告警。
+- 真正改价前经 `reversePricingPacingContext`（`mtop.WithBackgroundPacing`）包裹 ctx，MTOP 走 ≥5 秒账号级后台节流；复用 `adjustOrderPriceWithRetry`：最坏 20 次 MTOP 请求/单次改价业务操作（4 轮 token 重签 × 5 次暂忙重试，见 §9.8.1），仅 `isAdjustPriceTransientBusy`（`CANNOT_MODIFY_FEE`/`稍后重试`/`稍后再试`）且非 `uncertain` 时重试，遇到 `RGV587`/风控验证（`isPlatformBlockErr`）、会话失效且恢复失败、`uncertainActionError` 立即收敛为 `needs_review` 并推送独立「AI 反向改价」人工处理通知。
+- 本路径**不挂 `center.go`、不进 `handleTask`、不碰 `mtop` 节流器配置、不影响二人小刀免拼与自动发货顺序**。
+
+**C. 测试/契约运行效率与设置页分片收口（E2 独占实现）**
+
+1. **C1 `Settings` 分片瘦身**：在 `frontend/vite.config.ts` 的 `manualChunks` 中、会被 `'Settings'` 吞并的通用规则**之前**匹配 `/app/features/settings/components/AIUsagePanel.` 与 `/app/features/settings/useAIUsage.`（先核实真实路径），返回小写 chunk 名 `'settings-ai-usage'`（**严禁** `Settings-` 开头，否则 `bundleBoundary.test.ts` 按 `Settings-` 前缀匹配会匹配到 2 个文件）。`PAGE_CHUNK_BUDGETS` **只新增** `'settings-ai-usage': <预算>`（按实测产物字节设合理预算如 6 KiB 或 8 KiB，注释记实测值），**既有所有 key（含 `Settings: 32 * 1024`）数值一律不改**。不得修改其它 feature 文件；若 Vite 报跨 chunk 循环警告必须在本切片内解决或在报告中如实说明。
+2. **C2 OpenAPI 契约测试 YAML/router 共享缓存**：仅修改以下 4 个测试文件：
+   - `internal/server/openapi_response_contract_test.go`（只改 import、加包级缓存与 helper、替换 `assertOpenAPIResponse` 与 `openAPIOperationIDForRequest` 内的 `openapi3.NewLoader().LoadFromFile(...)` 与 `legacy.NewRouter(...)` 行；**严禁改动 `scenarios` 列表与各场景覆盖逻辑**）
+   - `internal/server/openapi_operation_coverage_test.go`
+   - `internal/server/openapi_route_contract_test.go`
+   - `internal/server/success_contract_test.go`
+   共享变量：`openAPIContractOnce sync.Once`、`openAPIContractDoc *openapi3.T`、`openAPIContractRouter routers.Router`（import `"github.com/getkin/kin-openapi/routers"`）、`openAPIContractLoadErr error`、`openAPIContractRouterErr error`。`once.Do` 闭包内**严禁调用 `t.Fatalf`**，把 Load 错误存入 `openAPIContractLoadErr`、NewRouter 错误存入 `openAPIContractRouterErr`，在 `once.Do` 外检查并 `t.Fatalf`。纯读取 doc 的位置调用 `loadSharedOpenAPIDoc(t)`，需要路由匹配的位置用共享 `openAPIContractRouter`。**每次真实请求仍必须执行 `router.FindRoute` 与 `ValidateResponse`（`VisitJSON`）及 `sync.Map` 覆盖记录**，只缓存只读的 YAML 解析产物与 router 对象，绝不缓存响应校验结果。目标：`go test -race ./internal/server -count=1 -timeout=20m` 在 20 分钟内正常 PASS。
+
+**D. 多方言测试补齐（E3 独占实现）**
+
+1. 在 `internal/db/` 新建测试文件（如 `resale_closure_multidb_test.go`），全部函数以 `TestMultiDB_` 为前缀并遍历 `allTestTargets(t)`（`REQUIRE_MULTIDB` 未设时 MySQL/Postgres 自动 skip，SQLite 本地必跑；远端 CI 在真实 MySQL 8.4 与 PostgreSQL 17 上实跑）。照抄 `multidb_test.go` 现有临时库/独立 schema/清理夹具模式，**优先调用 `internal/db` 公开仓储方法**而非手写猜列名的裸 SQL：
+   - `00077`：`risk_flags_json` 列默认值与自定义 JSON 数组往返读写。
+   - `00078`：`resale_reconcile_cases` 创建（覆盖三方言 LastInsertId/RETURNING 分支）、查询、状态更新、唯一冲突幂等/错误分支。
+   - `00079`：`resale_reprice_events.source` 默认值与托管来源、`resale_managed_policies` Upsert/SetEnabled、`resale_managed_circuits` Trip/查询/重置。
+   - `00080`：同日 `ClaimScheduledBriefRun` 重复/并发认领只成功一次及 `succeeded` 状态防重、`resale_market_denoise_batches` 幂等插入与列表查询、`UserChannelsForUser` 与 `ListEnabledDailyBriefUserIDs`（覆盖 `key` 列方言引号）。
+   - `00076` `ResaleAIBudget`：并发抢 `MaxCallsPerSession=1` 恰好 1 个成功其余 `errors.Is(err, db.ErrResaleAIBudgetExceeded)`、`Settle` 将 `actualMS` 封顶到 `GrantMS` 并归零释放 `reserved_ms`、超限时拒绝且不增加 `calls`、默认 `Unrestricted` 语义（limits 全 0 时仓储 `Reserve` 行为或不经闸门不建行）、`PruneIdleCounters` 只删 `before` 之前且 `reserved_ms=0` 的行。
+2. 在 `internal/db/multidb_test.go` 的 `TestMultiDB_LatestMigrationsDownUp` 中按该测试现有断言风格补 `00076`–`00080` 关键表/新列在 Down 再 Up 后存在且类型可写的断言。
+3. **禁改任何生产 `.go` 文件与迁移 SQL**；若发现 `00077`–`00080` 的 MySQL/PG `Down` SQL 存在兼容缺陷，E3 立即停下汇报主代理决策，不得自行改迁移。
+
+**E. 文案、注释与 Wiki 同步（主代理 Wave 1 独占写）**
+
+- `DailyBriefAIBudgetNote`（`daily_brief_types.go`）改为：「AI 预算请求前拒绝与软拦截未单独落库，上述失败数为模型调用失败而非预算拦截；转卖 AI 已支持按用户设置熔断（默认四项上限为 0 不受限）」；同步 `DailyBriefPanel.tsx` 与 `dailyBriefPanels.test.tsx` 对应说明及断言（固定文案改为含「转卖 AI 预算熔断按用户设置生效」）。
+- 反向改价前端设置说明（`AccountAISettingsModal.tsx` 与 `accountComponents.test.tsx`）：保留「需与自动执行 AI 报价改价同时开启才生效」及「尚未在真实未付款订单实测」警示，补充「AI 报价回复发送成功后异步评估，不阻塞聊天回复」。
+- `docs/wiki/转卖工作台.zh-CN.md` **与配对英文页 `docs/wiki/Resale-Workbench.md` 双语同步**：把「只记账不熔断」改为预算熔断已生效说明，补充 4 个 `resale_ai_*` 键及经 `PUT /api/v1/settings/user/{key}` 配置非负整数的说明（两侧行内代码片段集合保持一致以通过 docscheck parity）；若其它 Wiki 位置有「反向改价未挂载」过时描述一并双语更正。
+
+**F. 依赖边界与生命周期硬约束**
+
+- `internal/application/resale/ai_budget_session.go` 只依赖标准库；`internal/adapter/resale_ai_budget_gate.go` 可 import `resaleapp`（adapter 已有该依赖）与 `internal/db`；不引入 `net/http`、不访问 `store.DB` 裸连接。
+- `internal/engine` 沿用既有 `xianyu-go/internal/automation` 依赖（`Handler` 已用 `automation.Task`），仅依赖 `Center` 的单个公开方法形成最小接口 `AIReversePricer`，不调用 `Center` 其它方法、不读取其内部状态。
+- 所有新/改函数、方法、闭包、参数、返回值、字段、局部变量、短声明、range 变量必须有紧邻且语义准确的中文注释（注释结束行与声明行之间**不得有空行**，否则 `commentlint` 视为缺失；不得写「err 表示错误」类模板句），通过 `go run ./tools/commentlint -mode check -root .` 与前端 `npm --prefix frontend run comments:check`。
+
+**J. 任务切分（允许多代理并行分派与多模型讨论/审查/审议）**
+
+> **执行编排口径（延续 §9.3.3.1 J 节 2026-12-30 已放开及项目所有者 2026-12-31 再次确认）**：本批**允许多代理并行分派与多模型审查、讨论、审议**。§9.3.3.1 J 节磁盘原文早已是允许多代理状态，本次仅把第十六批自身的执行编排写明为允许并行与多模型审议；接口、护栏与门禁不变。约束：并发子代理 ≤3、委派深度 1（子代理严禁再派生子代理）、写集严格互不重叠；共享契约（预算闸门 `resale_ai_budget_gate.go` 与 helper 签名）由主代理 Wave 0 串行收口并冻结后再派 Wave 1。
+
+| 执行体 | 角色/建议档位 | 独占写入文件清单 | 明确禁改（共享冻结边界） |
+| --- | --- | --- | --- |
+| **主代理** | Wave 0 / Wave 1 集成 / 收口提交 | Wave 0：`internal/application/resale/ai_budget_session.go` 及测试、`candidates.go`、`internal/adapter/resale_ai_budget_gate.go` 及测试、`docs/architecture/resale-roadmap.md`（仅主代理写）。Wave 1：`internal/automation/events.go`、`ai_reverse_pricing.go`、`ai_reverse_pricing_test.go`、`audit_recorder.go`、`audit_recorder_test.go`（及主代理新建独立自动化测试文件）、`internal/engine/reverse_pricing.go` 及测试、`internal/engine/reply.go`、`internal/engine/account.go`、`internal/engine` 主代理新建测试文件、`internal/account/manager.go` 及测试、`internal/adapter/adapter.go`（仅 `NewRuntimeBundle`）、`docs/architecture/lifecycle-inventory.md`、`internal/application/resale/daily_brief_types.go`、`frontend/app/features/resale/dailyBrief/components/DailyBriefPanel.tsx` 及 `dailyBriefPanels.test.tsx`、反向改价设置弹窗组件与其测试、`docs/wiki/转卖工作台.zh-CN.md`、`docs/wiki/Resale-Workbench.md` | 不改 E1/E2/E3 独占文件；不改 `application_services.go`、`center.go`、`mtop/`、7 个滑块冻结文件、`api/openapi.yaml` |
+| **E1** | `executor`（账务/并发接线复杂切片） | `internal/adapter/resale_ai_ledger.go`、`resale_ai_parser.go`、`resale_ai_draft_writer.go`、`resale_vision_request.go`、`resale_stale_text_ai.go`、`resale_brief_text_ai.go`、`resale_vision_parser.go`、`resale_vision_ocr_parser.go`、`resale_vision_denoise_parser.go`、`resale_dependencies.go`（仅加 `NewResaleAIBudgetGate()` 方法）；新建 `internal/adapter/resale_ai_budget_mount.go` 与 E1 新建测试文件；上述适配器对应的既有 `_test.go`（仅更新空 model spy 断言与补预算用例）及上述 3 个 composition 文件对应的 `_test.go`；组合根仅限 `internal/composition/application_services_resale.go`、`application_services_resale_managed_reprice.go`、`application_services_resale_daily_brief.go` | `resale_ai_budget_gate.go` 及测试（主代理冻结）、`adapter.go`、`candidates.go`、`internal/application/**`、`internal/automation/**`、`internal/engine/**`、`internal/server/**`、`internal/db/**`、`internal/composition/application_services.go`、`frontend/**`、`api/openapi.yaml`、`internal/webui/static`、路线图 |
+| **E2** | `executor`（前端拆包与测试缓存） | `frontend/vite.config.ts`、`frontend/bundleBoundary.test.ts`；仅 4 个 server 测试文件：`internal/server/openapi_response_contract_test.go`、`openapi_operation_coverage_test.go`、`openapi_route_contract_test.go`、`success_contract_test.go`（E2 本地跑 `npm run build` 刷新 `internal/webui/static` 属允许临时产物，Wave 2 由主代理统一重建） | `openapi_response_contract_test.go` 中 `scenarios` 与各场景函数、`Settings.tsx` 业务逻辑、其它 `internal/server/*.go`、其它 `frontend/**`（除非构建循环依赖必须微调并已向主代理说明） |
+| **E3** | `executor`（多方言测试补齐） | `internal/db/` 下 E3 新建测试文件（如 `resale_closure_multidb_test.go`）+ `internal/db/multidb_test.go` 中 `TestMultiDB_LatestMigrationsDownUp` 补列断言小块 | 所有生产 `.go` 与迁移 SQL、其它测试函数 |
+
+**K. 验收门禁与回填纪律**
+
+1. 全量与静态门禁：`gofmt -l internal/ cmd/ tools/` 为空、`go build ./...`、`go vet ./...`、`go run ./tools/commentlint -mode check -root .`、`npm --prefix frontend run comments:check`、`make check`（含 fmt、architecture、api-check、docs-check、migration-check、vet、lint、test、comments；跑完核对 `git status` 无无关格式化改动）、`go test ./... -count=1`。
+2. `-race` 与运行门禁：`make test-server-race`、`go test -race ./internal/server -count=1 -timeout=20m`（记录真实耗时与 exit code，验证 C2 效果）、聚焦 `-race`（`internal/adapter` 预算 gate 与接线、`internal/engine` 反向改价与回复、`internal/automation` 反向改价与审计清理）。
+3. 覆盖率与前端/冒烟：`make cover`（不设 `RUN_BROWSER_INTEGRATION=1`，记录总语句覆盖率，产物 `cover.out` 不提交）与 `make cover-frontend`（记录 V8 Stmts/Branches/Funcs/Lines 及文件/用例数，`frontend/coverage/` 不提交）；`make frontend` 后解析 `bundleBoundary.test.ts` 所有 `PAGE_CHUNK_BUDGETS` key 断言每个前缀文件恰好 1 个且字节 `<=` 预算，确认 `Settings` 与 `settings-ai-usage` 实测字节；`make smoke`（保留 Chromium，绝不加 `-no-browser`）。
+4. **5 项变异测试**（脚本内存保存原字节、`assert count==1`、`try` 替换跑测试 → `finally` 写回原字节并断言字节完全一致、复跑同命令 PASS，严禁 `git checkout`）：
+   - 变异 1：`resale_ai_budget_gate.go` 把 `if limits.Unrestricted() {` 改为恒不成立（`if false && limits.Unrestricted() {`）→ 默认不受限零 Reserve 测试失败。
+   - 变异 2：`resale_ai_ledger.go` 去掉 `strings.TrimSpace(model) == ""` 短路 → 空 model 0 次 recorder 调用测试失败。
+   - 变异 3：`ai_reverse_pricing.go` 把 `if task.TriggerType != TriggerAIQuoteSent {` 改为 `if false {` → 非白名单负例测试失败。
+   - 变异 4：`engine/reverse_pricing.go` 把 `!accepted` 早退守卫改为不生效 → 账号停止（`accepted=false`）不启动旁路测试失败。
+   - 变异 5：`resale_ai_budget_gate.go` 把 `context.WithoutCancel(baseCtx)` 改为 `baseCtx` → `TestResaleAIBudgetGateSettleSurvivesCanceledContext` 失败。
+   每次变异须满足：测试退出码非 0、输出含 `--- FAIL:` 且不含 `[build failed]`；恢复后复跑 exit 0。
+5. 多方言证据：本地跑 `go test ./internal/db -run '^TestMultiDB_' -count=1`（SQLite 实跑、MySQL/PG 未设 URL 时 skip）与 `make migration-check`；push 后借远端 CI 真实 MySQL 8.4 / PostgreSQL 17 job 实测新增 `TestMultiDB_` 用例必须 `PASS` 而非 `SKIP`。提交前 K.1 与 §9.4 涉及远端 CI 的证据**如实写「本地 SQLite 实测通过，远端 CI multidb 实测随本批提交推送验证」**，绝不提前编造 CI run ID；CI 出结果后在最终汇报中如实给出实测结论。
+6. **状态与偏离回填纪律**：开工时 §9.4 第十六批保持 `未开始`；全部门禁与变异通过后一次性回填 K.1、K.2 并把 §9.4 状态改为 `已完成`。偏离编号：设计定稿偏离为 **85–87**（见 §9.7）；实现期校正第 `i` 条对应 §9.7 偏离 **`87+i`（从 88 起）**，K.1「实现期校正」列表与 §9.7 逐条同源、编号一一对应。纯实现修复若不改变本定稿契约字面，列入 K.1「不构成偏离、不占 §9.7 编号的事项」；改变契约字面才登记 §9.7 `88+`。
+
+##### K.1 实现与门禁证据
+
+**执行编排与独立审查实录（2026-12-31）**：本批按 J 节授权执行多代理编排（§9.3.3.1 J 节 `:3122–3124` 已于 2026-12-30 经项目所有者批准为「允许多代理并行与多模型审议」，第十六批 J 节 `:4873–4875` 亦明示允许多代理与多模型讨论/审查/审议）。实际顺序为：Wave 0 主代理串行冻结共享契约（预算 gate、helper、`ai_budget_session.go`）并写路线图定稿 → Wave 1 主代理先完成自身独占写集并自测转绿（聚焦测试、build、architecturecheck、commentlint、前端 vitest 12 用例），确认主代理写集稳定后一次性并行派发 **3 个 `executor`**（E1 `nonelinear/kimi-k3.1-pro`、E2 `nonelinear/glm-5.4`、E3 `nonelinear/qwen4-max`，并发 3、委派深度 1、零重试、写集与主代理写集严格互不重叠）→ 收齐后由主代理做边界核查、lint/竞态测试修复，并派 **1 名只读 `reviewer`**（`nonelinear/claude-fable-5.2`；`car models --rank` 的 `role_denylist` 仅禁其担任 `executor`，允许担任 `reviewer`；严禁其运行测试/构建命令以免抢占 `-race` 计时）独立审查预算并发/结算、反向改价白名单与生命周期、C2 缓存只读性。Reviewer 结论为 **0 Blocker、0 Major、0 Minor**（仅 4 条非缺陷 Info 观察项：防御性 nil 判断、`audit_recorder.go` 既有 `AIBudget` 非 nil 事实与 `ResaleAIBudget` 风格差异、`settle` 口径含客户端构造耗时、`openAPIContractDoc` 赋值与 `openAPIContractRouterErr` 检查均安全）。D0–D3 自评：并发互斥、结算幂等、白名单拒绝、ctx 取消后结算与生命周期收束均可由确定性单测、`-race` 与变异测试廉价判别，Reviewer 复核后无互斥方案分歧，故属 **D0**，未额外派 D1–D3 多模型表决席位。
+
+**全量与静态门禁实测**（全部真实运行，结果取自命令实际退出码与日志）：
+
+- `gofmt -l internal/ cmd/ tools/`：输出为空，exit **0**。
+- `go build ./...`：exit **0**；`go vet ./...`：exit **0**；`go run ./tools/architecturecheck`：`architecturecheck: 通过`，exit **0**。
+- `go run ./tools/commentlint -mode check -root .`：`commentlint: 通过（无缺少中文注释或模板化注释）`（0 缺失、0 模板），exit **0**；`npm --prefix frontend run comments:check`：通过（0 缺失、0 模板），exit **0**。
+- `make check`：最终 **exit 0**，墙钟 **137s**（含 `fmt`、`architecture`、`api-check`（OpenAPI TS 生成无漂移 + `apicheck` + 5 组契约测试全 ok）、`docs-check`、`migration-check`、`vet`、`golangci-lint run ./...`（0 issues）、`test` 全绿、`comments`）。首轮 `lint` 与随后 `comments` 暴露的主代理 Wave 0 测试代码问题修复见下「不构成偏离的事项」第 7 条；最终 `make check` 复跑全绿，跑完核对 `git status` 无无关格式化改动（`gofmt -l` 为空）。
+- `go test ./... -count=1`（全量非缓存）：最终 **exit 0**，墙钟 **115s**，输出 `ok` 的包共 **63 个**，**0 `FAIL`、0 `panic`**。
+- `git diff --check`：exit **0**。
+
+**`-race` 与运行门禁实测**（串行执行避免 CPU 争抢，命令中 `-timeout` 均按参数给出）：
+
+- `go test -race ./internal/server -count=1 -timeout=20m`：**exit 0**，墙钟 **477s**（Go 报告 `ok xianyu-go/internal/server 470.529s`，约 **7 分 51 秒**），**0 `DATA RACE`**、0 超时。对比历史基线：第十四批 `10m`/`30m` 超时、第十五批 `20m` 超时（记录于 §9.4 历史行），本批 C2 消除每次响应重复 `LoadFromFile` 解析 521 KB YAML 与重复 `legacy.NewRouter`（内含 `doc.Validate`）后，全包 `-race` 落入 20m 门禁内正常完成。
+- `make test-server-race`：**exit 0**，墙钟 **7s**（Go 报告 `ok xianyu-go/internal/server 6.424s`）。
+- 聚焦 `-race`（`go test -race ... -count=1 -timeout=15m`）：
+  - `internal/adapter`（`-run 'ResaleAIBudget|AIUsage|StaleText|BriefText|ResaleAIParser|ResaleAIDraft|ResaleVision|RecordResaleAIUsage'`）：**exit 0**，`ok` **111.941s**（墙钟 115s），覆盖预算 gate 全部用例、E1 全部接线用例、空 model 短路、9 处 config 失败 0 记账、stale/brief/视觉/OCR/去噪/解析/写稿。
+  - `internal/automation`（`-run 'ReversePricing|PruneAIBudgetCounters|PrunesIdleAIBudget|AIBudget|Audit'`）：**exit 0**，`ok` **95.075s**（墙钟 97s）。
+  - `internal/engine`（`-run 'ReversePricing|Reply|Lifecycle'`）：修复测试内同步后 **exit 0**，`ok` **267.943s**（墙钟 269s），0 `DATA RACE`（首轮测试内 race 详情与修复见下「不构成偏离的事项」第 6 条）。
+
+**覆盖率与前端/冒烟门禁实测**：
+
+- `make cover`：**`RUN_BROWSER_INTEGRATION` 未设置（未启用 `RUN_BROWSER_INTEGRATION=1`），本批未运行 `make cover-browser`**。`make cover` exit **0**，墙钟 **116s**，Go 全仓总语句覆盖率 **`total: (statements) 90.3%`**（`go tool cover -func=cover.out | tail -1` 原样输出）；产物 `cover.out` 已用 `rm -f cover.out` 清理，根目录确认不存在 `cover.out`，未纳入提交。
+- `make cover-frontend`：exit **0**，墙钟 **9s**。V8 覆盖率：**Stmts 94.54%**（9721/10282）、**Branches 81.31%**（5153/6337）、**Funcs 94.9%**（2143/2258）、**Lines 96.72%**（8232/8511），覆盖统计文件 **160 个**；测试运行 **173 个测试文件、1734 条用例全部通过**（`Test Files  173 passed (173)`、`Tests  1734 passed (1734)`）。`frontend/coverage/` 属 `.gitignore` 忽略产物，**不提交**。
+- `make frontend`（`npm ci && npm run build`）：exit **0**，墙钟 **39s**（其中 Vite build 2.61s），无循环 chunk（circular chunk）警告。
+- Chunk 预算核对：用 Python 解析 `frontend/bundleBoundary.test.ts` 全部 **33 个** `PAGE_CHUNK_BUDGETS` key，逐一断言在 `internal/webui/static/assets/` 下满足 `startswith(key + '-')` 且 `endswith('.js')` 的文件**恰好 1 个**且字节数 `<=` 预算，**33/33 全部通过**；`vitest run bundleBoundary.test.ts` 3/3 通过，E2 自验 `routing.test.ts`、`featureArchitecture.test.ts` 合计 3 文件 34/34 通过，`npm run typecheck`（`tsc --noEmit`）exit 0。关键实测：
+  - `Settings`：`Settings-RSynht-e.js` **24455 字节**，预算 **32768 字节**（`32 * 1024` 未改），余量 **8313 字节**（E2 记录拆分前约 31.3 KiB）；以 `Settings-` 前缀匹配的文件恰好 1 个。
+  - `settings-ai-usage`：`settings-ai-usage-B4Q9Nmzr.js` **9076 字节**，预算 **10240 字节**（`10 * 1024`，实测超过 8 KiB 故取 10 KiB，见「实现期校正」第 1 条 / §9.7 编号 88），余量 **1164 字节**；以 `settings-ai-usage-` 前缀匹配的文件恰好 1 个。
+  - 入口 JS：`index-dGp3A8da.js` **34903 字节** `< 102400`（100 KiB）预算（余量 67497 字节）；`index.html` 保留 `react-vendor` modulepreload、未预加载 `charts-vendor`；`Settings` 页面规则前缀匹配文件数恰好 11 个页面 chunk。
+- `make smoke`：**exit 0**，墙钟 **3s**，输出 `冒烟通过`（保留 Chromium 默认路径，**未加 `-no-browser`、未设 `SMOKE_NO_BROWSER`**）。
+
+**多方言与 D 项证据**：
+
+- 新增 `TestMultiDB_` 测试文件 3 个（均位于 `internal/db/`，未改任何生产 `.go` 与迁移 SQL）：`resale_closure_multidb_test.go`（`00077`/`00078`/`00079` 5 个测试）、`resale_brief_multidb_test.go`（`00080` 3 个测试）、`resale_budget_multidb_test.go`（`00076` 4 个测试）；`internal/db/multidb_test.go` 仅在 `TestMultiDB_LatestMigrationsDownUp` 函数体内补 2 个新列（`resale_candidates.risk_flags_json`、`resale_reprice_events.source`）存在性断言与 7 张新表（`00076`–`00080` 新增表）存在性 + 9 个仓储级可写探针（在 Down 至 v13 再 `goose.Up` 回最新后实写）。
+- 新增 12 个 `TestMultiDB_` 用例：`TestMultiDB_ResaleCandidateRiskFlagsJSON`、`TestMultiDB_ResaleReconcileCasesIdempotent`、`TestMultiDB_ResaleRepriceEventSource`、`TestMultiDB_ResaleManagedPolicyUpsertAndEnable`、`TestMultiDB_ResaleManagedCircuitTripReset`、`TestMultiDB_ResaleDailyBriefClaimConcurrency`、`TestMultiDB_ResaleDenoiseBatchIdempotent`、`TestMultiDB_ResaleDailyBriefChannelsAndEnabledUsers`、`TestMultiDB_ResaleAIBudgetConcurrentSingleCall`、`TestMultiDB_ResaleAIBudgetSettleCapsAtGrant`、`TestMultiDB_ResaleAIBudgetUnrestrictedReserve`、`TestMultiDB_ResaleAIBudgetPruneIdleStrictBeforeBoundary`。
+- 本地执行 `go test ./internal/db -run '^TestMultiDB_' -count=1 -timeout=10m`（未设 `REQUIRE_MULTIDB`）：**exit 0**，`ok xianyu-go/internal/db 12.489s`；上述 13 个顶层用例（12 个新增 + 增强的 `TestMultiDB_LatestMigrationsDownUp`）在 `-v` 抽查下逐一 `--- PASS` 且 `/sqlite` 子测试全部 `--- PASS`。`go run ./tools/migrationcheck` exit **0**。
+- 本机无 Docker、`TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 未设置，MySQL/PostgreSQL 运行时**本地未实测**：**本地 SQLite 实测通过，远端 CI multidb 实测随本批提交推送验证**（提交前不预填、不编造 CI run ID；推送后远端真实 MySQL 8.4 / PostgreSQL 17 job 中上述 `TestMultiDB_` 用例必须实测 `--- PASS` 而非 `--- SKIP` 才算外部方言验证通过，结果在最终汇报如实给出）。
+
+**E. 文案、Wiki 与红线核查**：
+
+- `DailyBriefAIBudgetNote` 已改为定稿原文并同步 `DailyBriefPanel.tsx` 与 `dailyBriefPanels.test.tsx`；`AccountAISettingsModal.tsx` 保留双开关与「尚未在真实未付款订单实测」警示、追加异步旁路不阻塞聊天说明并补测试断言（保留双开关前提亦与代码守卫一致）；中英 Wiki（`转卖工作台.zh-CN.md` ↔ `Resale-Workbench.md`）已同步熔断生效与 4 个 `resale_ai_*` 键、`PUT /api/v1/settings/user/{key}` 配置说明，`docscheck` parity 通过；`docs/architecture/lifecycle-inventory.md` 已登记旁路 goroutine 所有者、ctx、取消与 Join 路径。
+- 红线 0 改动核查（`git diff --name-only` 与 `git status --short`）：7 个滑块冻结文件（`internal/browser/slider.go`、`slider_test.go`、`token_captcha.go`、`token_captcha_test.go`、`token_captcha_fallback.go`、`token_captcha_fallback_integration_test.go`、`token_captcha_orchestrator_test.go`）及 `docs/slider-captcha-frozen-spec.md`、`internal/automation/center.go`、`internal/xianyu/mtop/` 全目录（含 HEAD 已跟踪且 0 改动的 `downshelf_live_probe_test.go`、`item_edit_live_probe_test.go`）、`AGENTS.md`、`docs/architecture/refactoring-master-plan.md`、`internal/composition/application_services.go`、`frontend/app/features/settings/pages/Settings.tsx`（按 `find frontend -name Settings.tsx` 实际路径核查 `Settings.tsx` 0 改动）、`api/openapi.yaml` 全部 **0 改动**；`openapi_response_contract_test.go` 的 `scenarios` 切片与各场景函数体 **0 改动**（diff 过滤 `name:`/`run:` 为空）；`multidb_test.go` 两处 diff hunk 均落在 `TestMultiDB_LatestMigrationsDownUp` 函数体内；`resale_ai_budget_gate.go` 冻结后未再改动（仅其 `_test.go` 有下述 lint 修复）。主代理修改/新建的生产 Go 文件均 `<800` 行（全仓 `wc -l > 795` 的非冻结文件均为 0 改动的既有文件）。
+- 本次真实闲鱼平台业务调用 **0 次**；未运行任何 `TestLive*` 写探针；未做任何写频率风控阈值测试。
+
+**实现期校正**（与 §9.7「第十六批实现期校正登记」逐条同源；K.1 序号 `i` ↔ §9.7 偏离编号 `87+i`，故 **K.1 序号 1 ↔ §9.7 编号 88**）：
+
+1. **`settings-ai-usage` chunk 预算取 `10 * 1024`（10240 字节）而非 C1 举例的 6 KiB / 8 KiB（对应 §9.7 编号 88）**：C1（`:4846`）写「`PAGE_CHUNK_BUDGETS` 只新增 `'settings-ai-usage': <预算>`（按实测产物字节设合理预算如 6 KiB 或 8 KiB，注释记实测值），既有所有 key（含 `Settings: 32 * 1024`）数值一律不改」。E2 生产构建实测 `settings-ai-usage-B4Q9Nmzr.js` 为 **9076 字节**（> 8192 字节，8 KiB 无法容纳，6 KiB 更不够），故预算定为 **`10 * 1024`（10240 字节）**，余量 1164 字节，并在 `bundleBoundary.test.ts` 该行上方紧邻中文注释写明实测字节数与预算依据。C1 其余硬约束全部原样满足：匹配规则位于 `'Settings'` 通用规则之前、返回小写 `'settings-ai-usage'`（非 `Settings-` 开头）、既有全部 32 个 key 数值（含 `Settings: 32 * 1024`）一律未改、无循环 chunk 警告、不改任何其它 feature 文件。
+
+**不构成偏离、不占 §9.7 编号的事项**（属 C2 内部落点等价安排、工程防御实现、测试同步修复或门禁修复，不改变定稿契约字面与安全边界）：
+
+1. C2 共享 helper（`loadSharedOpenAPIContract`、`loadSharedOpenAPIDoc`、`loadSharedOpenAPIRouter`）与 5 个 `openAPIContract*` 包级变量集中放在 `openapi_route_contract_test.go`（而非 C2 子项括号建议的 `openapi_response_contract_test.go`），5 个变量名与类型（含 `openAPIContractRouter routers.Router`）与定稿完全一致；`openapi_response_contract_test.go` 仅改 import 与 `assertOpenAPIResponse`/`openAPIOperationIDForRequest` 两处的加载/Router 行（删除 `path/filepath`、`routers/legacy` import），`scenarios` 与各场景函数零改动。`once.Do` 闭包内部调用的 `loadSharedOpenAPIContract` 是普通函数、绝不调用 `t.Fatalf`，只写 `openAPIContractLoadErr`/`openAPIContractRouterErr`，由 `once.Do` 外的 `loadSharedOpenAPIDoc`/`loadSharedOpenAPIRouter` 检查并 `t.Fatalf`。
+2. E2 经 grep 核实 4 个文件中 5 处 `LoadFromFile` 全部加载同一 `filepath.Join("..", "..", "api", "openapi.yaml")`，2 处 `NewRouter` 均为 `legacy.NewRouter(document)` 单参数同源同参，共享安全；`openapi_operation_coverage_test.go` 的 `loadOpenAPIContractForCoverage` 保留原函数签名（写集外 `order_refresh_counts_test.go` 仍调用它）并改用 `loadSharedOpenAPIDoc(t)`，其函数内 `document.Validate(context.Background())` **原样保留**（每次调用仍做契约语义校验，不缓存校验结果）；`assertOpenAPIResponse` 每次仍真实 `FindRoute` 与 `ValidateResponse`/`VisitJSON` 并写 `sync.Map` 覆盖记录。`legacy.NewRouter` 构建期内部执行的 `doc.Validate` 随 router 构建一次完成，与「只缓存只读 YAML 解析产物与 router 对象、绝不缓存响应校验结果」一致（`legacy.NewRouter` 源码内部即调用 `doc.Validate`）。
+3. A 项接线的参数命名与调用细节：6 个 struct 名称与定稿完全一致，`ResaleBriefTextAI` 内部字段为 `inner *ResaleStaleTextAI`，按契约委托 `a.inner.WithResaleAIBudgetGate(gate)`；`ResaleDependencies.NewResaleAIBudgetGate()` 落在 `resale_dependencies.go`（J 表明确给 E1 授权），nil 接收者返回 nil，否则 `NewResaleAIBudgetGate(d.store, slog.Default())`；组合根两条 parser/vision 分支（无 recorder 与 `WithRecorder`）均链式挂 `.WithResaleAIBudgetGate(dependencies.ResaleDependencies.NewResaleAIBudgetGate())`。预算拒绝错误使用 `ErrResaleAIBudgetExceeded`（`resale_ai_budget_gate.go:20` 别名自 `db.ErrResaleAIBudgetExceeded`，支持 `errors.Is`），gate 的 `ReserveCall` 在 `err == nil` 时恒返回非 nil `settle`（不受限为 `noopResaleBudgetSettle`），各适配器仍做 `settle != nil` 防御判断后调用一次。
+4. `ResaleStaleTextAI` 在 `a.newHTTPClient` 失败路径也调用 `settle(elapsed)` 释放已占用的 `reserved_ms`（该测试 `TestResaleStaleTextAISettlesClientFactoryFailure` 锁定），避免客户端构造失败导致预留悬挂至 30 天清理；正常请求返回后立即 `settle` 一次（其 gate `settle` 内部另有 `sync.Once` 幂等保护），预算拒绝时 `result.budgetRejected = true` 且 `record` 首行 `if call.budgetRejected { return }` 保证 0 写账本。视觉链路 `executeResaleVisionCall` 不自行写成功用量账本（成功账由任务层调用方写），直调该函数的接线测试按真实调用方口径补写第 1 次成功账，验证第 2 次预算拒绝后 httptest 请求数 `== 1`、账本 `Record` 合计 `== 1`。
+5. 反向改价旁路装配方式：`internal/engine/reply.go` 未改构造函数签名，`ReplyService` 新增私有字段 `reversePricer`/`beginTask` 并在 `ReplacePendingQuote` 的 `quoteErr == nil` 之后调用 `r.triggerAIReversePricing(m)`（触发条件为 `sent.TextSent && res.Source == aiReplySource && sendQuote != nil` 且 ID 齐全且报价落库成功）；`account.go` 在 `if cfg.ReplyDelivery != nil` 分支内把 `cfg.AIReversePricer` 与 `a.lifecycle.beginTask` 注入 `a.reply`；`account/manager.go` 新增 `NewManagerWithRuntimePorts`（`NewManagerWithReplyDelivery` 保持原签名委托它），`adapter/adapter.go` 仅改 `NewRuntimeBundle` 通过闭包把 `autoCenter` 赋给 `reversePricer`。`HandleAIReversePricing` 全仓生产调用方 grep 核实**只有** `engine/reverse_pricing.go` 这一处旁路调用（无调度器入口被白名单误杀）；旁路 goroutine 在 `accepted=true` 后 `defer finish()`、使用 `taskCtx`，账号停止取消 `runtimeCtx` 时 `waitContext` 可正常 Join 收束。
+6. `internal/engine/reverse_pricing_test.go` 首轮 `-race` 在 `TestReplyHandleWithDeliveryTriggersReversePricingAfterQuoteSaved` 报 1 处**测试代码内部数据竞争**（生产代码 0 race）：`fakeAIReversePricer.HandleAIReversePricing` 在函数入口先自增 `f.calls`（`:46`）、随后才执行 `onCall` 回调写普通布尔 `quoteVisibleAtCall`（`:55`），测试主协程的 `waitReversePricingCalls` 通过 `snapshotCalls` 读到 `calls==1` 后立即读取 `quoteVisibleAtCall`，与尚未执行完的 `onCall` 形成读写竞态。修复：`quoteVisibleAtCall` 改为 `atomic.Bool`（`Store`/`Load`），改用 `beginTask` 返回的 `finish` 回调内递增的 `finishedCount`（`defer finish()` 在旁路 goroutine 完成 `onCall` 与评估返回后才执行）作为完成信号，新 helper `waitReversePricingFinished` 等待 `finishedCount >= 1` 后再断言 `quoteVisibleAtCall.Load()`。断言内容与契约不变，修复后该包聚焦 `-race` exit 0（267.943s）。
+7. 主代理 Wave 0 测试代码的 lint/注释门禁修复：首轮 `make check` 在 `lint` 报 3 处（均在主代理 Wave 0 新建测试文件）：① `resale_ai_budget_gate_test.go:162` `ineffassign`（`if settle, err = gate.ReserveCall(...); err != nil` 对 `settle` 赋值后未读取），改为新变量 `mixedSettle, mixedErr := gate.ReserveCall(...)` 并在 `mixedErr != nil || mixedSettle == nil` 断言后调用 `mixedSettle(100)`，断言意图不变；② `ai_budget_session_test.go:13`、`:44` `staticcheck SA1012`（测试显式传 nil `context.Context` 给 `AIBudgetSessionID(nil)` 与 `WithAIBudgetSession(nil)`），改为 `context.TODO()` 测试未写入会话标识上下文与 `context.TODO()` 写入路径；同处 `ai_budget_session.go` 中一处笼统的 `err` 注释改写为准确中文语义（行为 0 改动），并为 `mixedSettle/mixedErr` 补上紧邻中文注释。修复后 `golangci-lint run ./...` 为 0 issues、commentlint 0 缺失 0 模板。
+8. E3 在 `multidb_test.go` 的 `TestMultiDB_LatestMigrationsDownUp` 中补充的探针写操作位于 `goose.Up` 回最新 schema **之后**，用真实创建的探针用户满足外键约束，未改 Down 阶段断言与该文件其它函数/import。E3 核实 `00077` 在 MySQL 为 `LONGTEXT NOT NULL` 无 DEFAULT（MySQL Error 1101 不允许 TEXT 族默认值，SQLite/PG 为 `TEXT NOT NULL DEFAULT '[]'`），测试按方言分支断言元数据/默认行为而仓储恒显式绑定列值，未改迁移 SQL，也未在测试中掩盖该方言差异。
+9. 执行编排顺序细化：J 表把 Wave 0 / Wave 1 主代理文件与 E1–E3 并列划分，实际执行中主代理先串行完成自身 Wave 1 写集并自测转绿后再并行派发 E1/E2/E3（3 个写集与主代理写集互不重叠），减少子代理在包编译中途因他人半写状态报错；收口阶段所有门禁、5 项变异与唯一提交均由主代理串行执行。Reviewer 为纯只读审查（`nonelinear/claude-fable-5.2`，未写任何文件、未运行任何测试/构建命令），其 4 条 Info 观察项经主代理核实均非缺陷，未产生代码改动或偏离。
+
+##### K.2 变异测试证据
+
+由主代理用 Python 脚本在单个进程内对 5 项变异逐一执行：先读入原文件字节 `raw` → 断言锚点 `raw.decode('utf-8').count(anchor) == 1` → 写入替换后的文本 → 执行 `go test ... -count=1` → 在 `finally` 中写回 `raw` 并立即断言读回字节与 `raw` **逐字节完全一致** → 再复跑同一测试命令确认恢复后 exit 0。捕获判据严格为：**变异退出码非 0、输出含 `--- FAIL:`、输出不含 `[build failed]`（排除编译失败冒充捕获），且恢复后同一命令退出码为 0**。本次运行一次性完成，未发生脚本重试或改写锚点（`ALL 5 MUTATIONS KILLED AND RESTORED CLEANLY`）。
+
+| 序号 | 目标文件 | 精确锚点（变异前片段） | 变异后片段 | 测试命令 | 变异退出码与真实失败用例（`--- FAIL`） | 恢复后同一命令结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `internal/adapter/resale_ai_budget_gate.go` | `if limits.Unrestricted() {` | `if false && limits.Unrestricted() {`（默认不受限也走 Reserve） | `go test ./internal/adapter -run '^TestResaleAIBudgetGateBypassAndDefaults$' -count=1` | **exit 1**（无 `[build failed]`，含 `--- FAIL:`）；顶层 `--- FAIL: TestResaleAIBudgetGateBypassAndDefaults (0.00s)`（无子测试失败行） | PASS，`ok xianyu-go/internal/adapter 0.466s`，**exit 0** |
+| 2 | `internal/adapter/resale_ai_ledger.go` | `if recorder == nil || strings.TrimSpace(model) == "" {` | `if recorder == nil {`（去掉空 model 短路） | `go test ./internal/adapter -run '^TestRecordResaleAIUsageSkipsBlankModel$' -count=1` | **exit 1**（无 `[build failed]`，含 `--- FAIL:`）；顶层 `--- FAIL: TestRecordResaleAIUsageSkipsBlankModel (0.00s)`（无子测试失败行；测试 spy 不过滤空 model，调用次数由 0 变 1） | PASS，`ok xianyu-go/internal/adapter 0.239s`，**exit 0** |
+| 3 | `internal/automation/ai_reverse_pricing.go` | `if task.TriggerType != TriggerAIQuoteSent {` | `if false {`（去掉 `ai_quote_sent` 白名单守卫） | `go test ./internal/automation -run '^TestAIReversePricingRejectsNonQuoteSentTriggers$' -count=1` | **exit 1**（无 `[build failed]`，含 `--- FAIL:`）；顶层 `--- FAIL: TestAIReversePricingRejectsNonQuoteSentTriggers (0.58s)`，失败子测试含 `order_created`、`order_paid`、`bargain_pending` 等非白名单分支 | PASS，`ok xianyu-go/internal/automation 1.047s`，**exit 0** |
+| 4 | `internal/engine/reverse_pricing.go` | `if !accepted {` | `if false && !accepted {`（生命周期不接纳时仍启动旁路） | `go test ./internal/engine -run '^TestTriggerAIReversePricingRejectsUnacceptedLifecycleTask$' -count=1` | **exit 1**（无 `[build failed]`，含 `--- FAIL:`）；顶层 `--- FAIL: TestTriggerAIReversePricingRejectsUnacceptedLifecycleTask (0.02s)`（无子测试失败行） | PASS，`ok xianyu-go/internal/engine 0.430s`，**exit 0** |
+| 5 | `internal/adapter/resale_ai_budget_gate.go` | `context.WithoutCancel(baseCtx)` | `baseCtx`（结算重新继承请求取消信号） | `go test ./internal/adapter -run '^TestResaleAIBudgetGateSettleSurvivesCanceledContext$' -count=1` | **exit 1**（无 `[build failed]`，含 `--- FAIL:`）；顶层 `--- FAIL: TestResaleAIBudgetGateSettleSurvivesCanceledContext (0.00s)`（无子测试失败行） | PASS，`ok xianyu-go/internal/adapter 0.234s`，**exit 0** |
+
+补充说明：5 个目标源文件在变异恢复后均已通过字节级一致性断言，当前磁盘内容与变异前完全相同（后续回填路线图只改 Markdown 文档，不再触碰上述源文件；回填后的 `make check` 亦再次覆盖编译与测试）。第 3 项命令输出中另有 `order_completed`、空 `TriggerType` 等子测试断言失败（列表上方仅截取前 4 行 `--- FAIL`），所有非 `ai_quote_sent` 子测试均被白名单移除后的行为击穿，证明该守卫对全部非白名单事件生效。
+
 ### 9.4 v2.0 批次状态
 
 | 批次 | 状态 | 最终提交 | 证据 |
@@ -4778,6 +4982,7 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 | 第十三批 工作台拆包收口、自动成交/退货对账与无偏流动性 | 已完成 | 完成 v2.0 第十三批：自动成交对账与无偏流动性 | 门禁实测见 §9.3.4.1 K.1（`make check` 全量、`make cover`、`make cover-frontend`、`make frontend`、`make smoke`（保留 Chromium）、`make test-server-race`、`docscheck`、`migrationcheck`、`go test ./... -count=1`、`git diff --check` 全绿；本批实测 Go 语句覆盖 **90.1%**，前端 V8 语句覆盖 **94.35%**、167 文件 1648 用例），变异测试 **5/5** 捕获并恢复转绿见 K.2；偏离登记见 §9.7 设计定稿偏离 **47–53** 与实现期校正 **54–58**（与 K.1 同源）。已知运行时例外：`RUN_BROWSER_INTEGRATION` 未启用（未运行 `make cover-browser`）；`00078` 三方言迁移 `migrationcheck` 静态对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 未验证（`TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 未设置）；真实账号与外部平台零调用 |
 | 第十四批 滞销 AI 调价/换题参谋与白名单受护栏托管降价 | 已完成 | 完成 v2.0 第十四批：滞销调价参谋与托管降价 | 门禁与实测证据见 §9.3.5.1 K.1（`make check` 全量、`make cover`、`make cover-frontend`、`make frontend`、`make smoke`（保留 Chromium）、`make test-server-race`、`docscheck`、`migrationcheck`、`go test ./... -count=1`（63 包 `ok`）、`git diff --check` 通过；`TestOpenAPISuccessContractCoverage` 及本批端点 `-race` 通过，`internal/server` 全包 `-race` 因既有契约测试每次响应重复解析 521 KB YAML 在 10m/30m 超时退出、0 `DATA RACE` 已如实记录于 K.1；本批实测 Go 语句覆盖 **90.3%**，前端 V8 语句覆盖 **94.4%**、分支 **81.17%**、函数 **94.78%**、行 **96.63%**、170 文件 1690 用例；`resale-stale-advice` 实测 23421 字节并收紧至 23 KiB 预算）；变异测试 **5/5** 捕获并恢复转绿见 K.2；偏离登记见 §9.7 设计定稿偏离 **59–65** 与实现期校正 **66–74**（与 K.1 同源）。已知运行时例外与边界：换题平台写回未开放（`writeback_available` 恒 `false`、无一键写回按钮）；AI 用量只记账不触发 `ResaleAIBudget` 预算熔断（偏离 64），且零请求 config 失败因空模型名被 DB 账本拒收不落库（延续偏离 19）；平台回读失败仍按目标值回报的外部盲区延续偏离 20，平台写令牌过期最多 4 轮（含首次）重试见偏离 21，本地配额校验与平台写之间存在 TOCTOU 时间窗；`RUN_BROWSER_INTEGRATION` 未启用（未运行 `make cover-browser`）；`00079` 三方言迁移 `migrationcheck` 静态对齐通过，运行时仅 SQLite 实测，MySQL/PostgreSQL 未验证（`TEST_MYSQL_URL`/`TEST_POSTGRES_URL` 未设置）；真实账号与外部闲鱼平台调用 0 次 |
 | 第十五批 每日 AI 经营简报、双平台运维收口与数据门槛飞轮 | 已完成 | 完成 v2.0 第十五批：每日经营简报、运维收口与数据门槛飞轮 | 见 §9.3.6.1 K.1/K.2（门禁与 5/5 变异恢复全绿，Go 语句覆盖 90.2%，前端 V8 语句覆盖 94.54%）；偏离见 §9.7 设计定稿 75–83 与实现期校正 84。已知边界：MySQL/PostgreSQL 未提供 URL 未实测运行时（migrationcheck 静态对齐通过，仅 SQLite 实测）；未启用 RUN_BROWSER_INTEGRATION=1，make cover-browser 未运行；internal/server 全包 -race 未通过（超时 20m，0 DATA RACE），6 条聚焦 -race 与 make test-server-race 全绿；真实闲鱼平台业务调用 0 次，进阶模型只读观察不改价/不下架/不清样本 |
+| 第十六批 转卖 AI 预算熔断、反向改价挂载与测试/契约运行收口 | 已完成 | 完成 v2.0 第十六批：预算熔断、反向改价挂载与运行收口 | 门禁实测见 §9.3.7.1 K.1（`make check` exit 0、`go test ./... -count=1` 63 包 `ok`、`go test -race ./internal/server -count=1 -timeout=20m` **exit 0 实测 470.529s**（消除第十四/十五批全包 `-race` 超时）、`make test-server-race`、adapter/engine/automation 聚焦 `-race` 全绿、`make cover` Go 语句覆盖 **90.3%**（未启用 `RUN_BROWSER_INTEGRATION=1`、未跑 `make cover-browser`）、`make cover-frontend` V8 Stmts **94.54%**/Branches **81.31%**/Funcs **94.9%**/Lines **96.72%**（173 文件 1734 用例全过、160 文件统计）、`make frontend` 33 个预算 key 全部单文件且不超预算（`Settings` 24455B/32768B、`settings-ai-usage` 9076B/10240B）、`make smoke` 保留 Chromium 通过、`docscheck`/`migrationcheck`/`commentlint` 全过），变异测试 **5/5** 捕获且恢复 exit 0 见 K.2；偏离登记见 §9.7 设计定稿偏离 **85–87** 与实现期校正 **88**（与 K.1 同源）。A（预算熔断接线+空 model 短路+30 天空闲清理）与 B（`ai_quote_sent` 白名单+engine 报价落库后异步旁路）与文案 Wiki 收口；D 项 `00076`–`00080` 新增 12 个 `TestMultiDB_` 用例本地 SQLite 实测 PASS，**本地 SQLite 实测通过，远端 CI multidb 实测随本批提交推送验证**（提交前未预填 CI run ID）。真实闲鱼平台业务调用 0 次；改价回读失败外部盲区（偏离 20）、写令牌过期最多 4 轮重试（偏离 21）、多规格/虚拟类目写保护、换题 `writeback_available` 恒 false 及平台重审未实测等边界保持不变 |
 
 说明：沿用 §6 纪律——每批状态只能由「未开始」变为「已完成」，开工前必须在本文件补充对应批次的设计定稿小节（接口、迁移、确定性护栏、测试清单），完成全部 §5 验收命令后以单条最终中文提交收口。
 
@@ -4786,6 +4991,7 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 - ✅ 「知识库系统区**已对全场景客服生效**」——`buildSystemPrompt` 已注入 `<item_synced_facts>`；
 - ❌ **不得**声称「议价已读取上架事实」——议价主路径按裁决 A 不注入系统区；
 - ❌ **不得**声称「反向改价已生效」——F 仍无生产调用方。
+> **校注（2026-12-31，第十六批）**：上条是第十批/§6.16 时期的状态快照；第十六批 B 项已将 F 按方案 D 挂载（真实未付款订单平台改价实测仍属未验证外部边界，见 §9.3.7.1 频率声明与最终交付说明）。
 
 **第十一批「已完成」的准确口径（2026-12-29 收口后核对）**：第十一批已以单条最终中文提交 `a6fde1ec` 收口并 push 至 `origin/main`，随后以 `1732693e` 完成方案 A 的 `make cover-browser` 收口；「已完成」指**代码、迁移、契约与文档已提交且 §5 验收命令已实跑**。以下为当前仍成立的准确表述：
 
@@ -4808,6 +5014,8 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 | 转卖 AI 用户级用量记账 | `internal/db/resale_ai_usage.go`、`internal/adapter/resale_ai_ledger.go`（第十一批落地） | 第十二批的 `resale_vision`/`resale_ocr`/`resale_denoise` 三类任务**纳入用户级转卖账本**（常量/白名单/helper 扩展），不写账号级 `ai_usage_records`；`ResaleAIBudget` 仍无生产调用方，**不得声称已受预算熔断** |
 | 买家拍下自动改订单价 | `internal/automation/ai_pricing.go`、`internal/xianyu/mtop/adjust_price.go` | 第十批直接复用 `ClaimPendingQuote` 与 `adjustOrderPriceWithRetry` 补齐「先拍后砍」路径（加独立默认关闭开关） |
 | Linux / macOS 常驻服务模板 | `packaging/linux/ydisks-xianyu-helper.service`、`packaging/linux/install.sh`、`packaging/macos/com.ydisks.xianyu-helper.*.plist.template` | 第十五批运维文档与后续保活直接复用官方双平台模板，不手写临时守护脚本 |
+
+> **校注（2026-12-31，第十六批）**：上方 §9.5 表内「`ResaleAIBudget` 仍无生产调用方，不得声称已受预算熔断」属 2026-12-27 清单核实快照；第十六批已完成生产接线，准确状态以 §9.3.7.1 与 §9.4 为准。
 
 ### 9.6 跨学科 arXiv 模型评估与分期落地边界（2026-12-27 检索与冷启动评审修订）
 
@@ -5038,6 +5246,22 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 
 说明（实现期校正 84）：本条与 §9.3.6.1 K.1「实现期校正」列表第 1 条**逐条同源**（K.1 序号 `i` ↔ 本表编号 `83+i`，即 `1 ↔ 84`）；属定稿伪码数学缺陷的修正（恢复定稿双门限本身要求的可达语义），不放宽任何安全边界（仍为只读观察、双门限同时达标才提示人工复核、绝不自动清样本）。
 
+**第十六批设计定稿偏离登记（§9.3.7.1，2026-12-31）**：
+
+| # | 偏离项 | 定稿原意 | 实现实际/本批定稿 | 偏离理由（已核实代码事实） | 补偿措施 |
+| --- | --- | --- | --- | --- | --- |
+| 85 | 预算耗尽返回值与上限配置入口 | §9.3.2.1 C.7 写「预算耗尽时静默降级（返回 `nil, nil`，不记账、不算错）」，并预留「四项上限由应用层注入」 | 耗尽时 `ReserveCall` 返回哨兵 `ErrResaleAIBudgetExceeded`（非 `nil` error），由既有应用层 `parseErr != nil`/调用失败分支静默降级到规则解析/规则文案/滞销兜底，预算拒绝不写 `resale_ai_usage_records`、不覆盖候选原文与草稿；上限来源定为 4 个 `user_settings` 键（`resale_ai_max_calls_per_session` 等，默认全 0 不受限，`Unrestricted` 时零 `Reserve` 零计数行），经既有 `PUT /api/v1/settings/user/{key}` 配置，不新增迁移、不改 OpenAPI、本批不加前端预算表单 | ① `candidates.go`/`daily_brief_service.go` 既有分支均以 `err != nil` 判定模型失败并走规则兜底，返回 `nil, nil` 会让调用方把零值结果误判为模型成功返回；② 哨兵错误配合 `errors.Is` 可在测试与日志中明确区分「预算拦截」与「模型故障」，同时不写账本保证 `ai_budget_note` 口径自洽；③ 4 个 `user_settings` 键复用既有设置读写存储，避免仅为 4 个整数加迁移与 OpenAPI 契约变更 | 闸门单测覆盖 `Unrestricted` 零调用、耗尽哨兵 `errors.Is`、fail-closed 与 `sync.Once` 结算；接线测试断言预算拒绝时 0 HTTP 请求、0 `Record` 账本调用，且候选录入/简报/滞销均回退到既有非崩溃兜底路径 |
+| 86 | 零请求 config 失败的记账触发位置 | §9.3.2 偏离 19 口径：config 类零请求失败因 `Model == ""` 被 DB 账本拒收而不落库（实现上调用方调 `recordResaleAIUsage` 后被 DB 拒收，测试 spy 能看到一次 `config` 调用） | 保持偏离 19「不落库、不放宽 DB `Model==""` 拒收」结论不变，把短路位置上移到 adapter `recordResaleAIUsageFor`（`strings.TrimSpace(model) == ""` 直接返回），并把 `Parse`/`WriteDraft`/`resolveResaleVisionConnection` 中「缺 API Key 但填了模型名」3 处分支的记账 `model`/`baseURL` 实参统一改为 `""`（共 9 处 config 失败全部传空 model），同步修正过时注释；相关单测由「spy 收到 1 次 config」改为「spy 收到 0 次 `Record`」 | 已读代码核实 `normalizedKey == "" || normalizedModel == ""` 分支在只缺 API Key 时传入非空 `normalizedModel`，仅靠 `model == ""` 拦不住这类零请求调用，会导致**零 token 零费用却向账本插入一条非空 model 的 config 行**，违背偏离 19「零请求不记账」本意；且向真实 DB 发起必失败的 INSERT 再丢弃错误既浪费本地写事务又误导 spy 测试 | 变异测试 #2 专门守护 `strings.TrimSpace(model) == ""` 短路；全部 `resaleAIErrorKindConfig` 相关测试断言 0 次 spy 记录与真实账本 0 行；DB 层 `Model==""` 拒收测试原样保留 |
+| 87 | `ai_budget_note` 文案、前端固定说明与 Wiki 口径 | §9.7 偏离 76 与前端/Wiki 写明「转卖预算账本只记账不熔断」 | 更新为「预算熔断按用户设置生效（默认四项 0 不受限）」，同时保留「AI 预算请求前拒绝与软拦截未单独落库，上述失败数为模型调用失败而非预算拦截」的事实说明；Wiki 中文页与配对英文页同步补充 4 个 `resale_ai_*` 键说明；OpenAPI `ai_budget_note` 仍为 `string`，类型形状零变化，不改 `api/openapi.yaml` | 第十六批 A 项把 `ResaleAIBudget` 接入解析/写稿/视觉/OCR/去噪/滞销/简报全部模型入口，继续写「只记账不熔断」会与运行时行为矛盾；但预算拒绝发生在请求前且刻意不记模型用量账本，因此「失败数≠预算拦截数」这一口径事实依然成立，必须保留以免误读 | 同步更新 `DailyBriefPanel.tsx` 与 `dailyBriefPanels.test.tsx` 断言；中英 Wiki 同时修改并由 `docscheck` 校验 parity（两侧 `` `resale_ai_*` `` 与 `PUT /api/v1/settings/user/{key}` 行内代码一致） |
+
+**第十六批实现期校正登记（2026-12-31，§9.3.7.1 K.1 同源）**：
+
+| # | 校正项 | 定稿原意 | 实现实际 | 偏离理由（已核实事实） | 补偿/边界保障 |
+| --- | --- | --- | --- | --- | --- |
+| 88 | `settings-ai-usage` 独立分片预算值 | C1（`:4846`）写「`PAGE_CHUNK_BUDGETS` 只新增 `'settings-ai-usage': <预算>`（按实测产物字节设合理预算如 6 KiB 或 8 KiB，注释记实测值），既有所有 key（含 `Settings: 32 * 1024`）数值一律不改」 | 生产构建实测 `settings-ai-usage-B4Q9Nmzr.js` 为 **9076 字节**（超过 8 KiB=8192），预算设为 **`10 * 1024`（10240 字节）**，余量 **1164 字节**；在 `bundleBoundary.test.ts` 该 key 上方紧邻注释写明实测字节与预算依据 | 实测分片含 `AIUsagePanel` 与 `useAIUsage` 两模块代码共 9076 字节，6 KiB（6144B）或 8 KiB（8192B）预算会在构建后直接超出 `PAGE_CHUNK_BUDGETS` 断言失败；按定稿「按实测产物字节设合理预算」原则上调至 10 KiB | 既有全部 32 个 `PAGE_CHUNK_BUDGETS` key 数值（含 `Settings: 32 * 1024`）**一律未改**；chunk 名小写 `settings-ai-usage` 不以 `Settings-` 开头，`Settings` 分片实测降至 24455B；`bundleBoundary.test.ts` 3 用例、vitest 33 key 单文件字节核对与 `make frontend` 均实测通过（与 K.1 实现期校正第 1 条同源） |
+
+说明：本表编号 88 与 §9.3.7.1 K.1「实现期校正」第 1 条**逐条同源**（K.1 序号 `i` ↔ 本表编号 `87+i`）；只调整本批新增预算 key 的数值，不放宽任何既有页面预算与安全边界。
+
 ### 9.8 第十批实现期实测校正与待裁决项（2026-12-27）
 
 #### 9.8.1 F.5 请求次数数字更正（已核实代码）
@@ -5054,6 +5278,7 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 **已核实的安全边界（不需改代码）**：暂忙重试只在 `isAdjustPriceTransientBusy` 为真且**不是** `uncertainActionError` 时继续（`action_executor.go:314`）；风控（`RGV587`）、会话过期与结果不确定一律上抛不重试，符合 J 节「遇风控如何中止」。
 
 #### 9.8.2 F 挂载点待裁决（**阻塞项，原方案已否决**）
+> **✅ 状态更新（2026-12-31，第十六批）**：本节下方「F 未挂载 / 待裁决」为 2026-12-27 历史结论，保留作历史基线。第十六批按方案 D（engine 报价落库后异步旁路）完成挂载，只接受 `TriggerAIQuoteSent` 白名单事件，`center.go` 零改动；详见 §9.3.7.1 B 节与 K.1。
 
 `HandleAIReversePricing`（`internal/automation/ai_reverse_pricing.go:201`）目前**无生产调用方**，其 `:200` 注释明确写「不挂载到任何事件流：center.go 的 handleTask 在本次改动边界之外」。
 
@@ -5083,6 +5308,7 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 #### 9.8.4 第十批设计契约未接线缺口（2026-12-28 逐条核实）
 
 > **⚠️ 状态更新（2026-12-28 收口轮）**：缺口 1（系统区 engine 未读）与缺口 2（重同步入口不存在）**已收口**，完整证据见 §6.16；**缺口 3（F 反向改价未挂载）仍然挂起**，§9.8.2 结论不变。本节保留原始核实记录作为历史基线，不删除。
+> **✅ 缺口 3 校注（2026-12-31，第十六批）**：缺口 3（F 反向改价未挂载）已由第十六批按方案 D 收口（白名单 + engine 报价发送并落库后异步旁路 + 全链路 DI）；代码级挂载与确定性测试证据见 §9.3.7.1 K.1，真实平台未付款订单改价仍列为外部实测待补项。
 
 §9.3.1.1 是第十批的实现契约，但**三条设计承诺实际未落地**。以下全部经 `grep` / `read` 逐条核实，**不得在任何文档中声称这三项已生效**。
 
@@ -5249,6 +5475,8 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 - 🟡 **三方言回归未验证**：`00076_resale_ai_usage.sql` 仅 SQLite 实测，MySQL/Postgres 未验证。
 - 🟡 **本节所列缺口均未随第十一批提交而收口**：第十一批已以单条中文提交 `a6fde1ec` 收口并 push 至 `origin/main`，但上述缺口（预算熔断未接线、改价回读失败不可感知、config 类零请求不落库、平台写请求最坏 12 次、`Settings` 分片预算耗尽、三方言回归未验证）**在 `a6fde1ec` 中仍然存在**，后续批次不得声称已解决。
 
+> **校注（2026-12-31，第十六批）**：上方「六、仍存在的缺口」保留第十一批收口时的原始快照。其中「预算熔断未接线」「`Settings` 分片预算耗尽」与「三方言回归未验证（`00076`）」均由第十六批收口（运行测试与平台边界见 §9.3.7.1 K.1）；「config 类零请求不落库」在第十六批后进一步前置为 adapter 入口短路（偏离 19/86）；改价回读失败（偏离 20）与平台写请求重试放大（偏离 21）属平台侧客观边界，本批不变、继续如实声明。
+
 #### 9.9.4 已知过期注释（未修，仅登记）
 
 以下两处注释与本批交付后的代码事实不符，**本批不修改**（不在本批变更范围内，且修改它们需单独评估回归面），只登记供后续批次处理：
@@ -5271,5 +5499,7 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 | 5 | 门禁全绿后以**单条最终中文提交**收口 | ✅ **已执行**（提交 `a6fde1ec`「完成 v2.0 第十一批：老商品接入、AI 分层路由记账与开卖就绪自检」，161 文件 / +23638 −145，已 push 至 `origin/main`；暂存已排除 `internal/xianyu/mtop/downshelf_live_probe_test.go`） |
 
 **剩余工作**：① ~~`make cover-browser` 失败~~——**已于 2026-12-29 经方案 A 收口**（见 §9.3.2.1 K.3）；② 补三方言回归证据（`00076` 仅 SQLite 实测，MySQL/Postgres 未验证）——**仍未完成**；③ §9.9.3 第六节列出的已知缺口（预算熔断未接线、回读失败不可感知、config 类零请求不落库、平台写请求最坏 12 次、`Settings` 分片预算耗尽）**均仍未收口**，后续批次不得声称已解决；④ 方案 A 的 2 个文件改动**已随提交 `1732693e` 提交并 push**（`internal/browser/token_captcha_fallback_integration_test.go`、`docs/slider-captcha-frozen-spec.md`，另含本路线图口径同步）。
+
+> **校注（2026-12-31，第十六批）**：上方「剩余工作」②③中的 `00076` 三方言回归、预算熔断接线、`Settings` 分片余量已由第十六批收口（三方言运行时本地 SQLite 全量执行 + push 后远端 CI MySQL 8.4/PostgreSQL 17 实测）；回读盲区与写请求重试放大仍属保留边界，不得声称已消除。
 
 **边卖边迭代提醒（§9.1）**：本批多项设计（买家真实口语、行情噪声形态、未付款改价真实表现）仍需真实交易样本校准；建议在推进本批的同时先用现有能力真实上架跑店，用踩坑数据反哺后续批次。

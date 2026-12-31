@@ -57,7 +57,8 @@ type resaleStaleCopyPayload struct {
 // 敏感边界：提示词只由应用层传入的脱敏事实拼装，调价说明输入结构本身不含底价与买入价字段，适配器也不会从任何其它来源读取；
 // API Key 只写入请求头；错误文本只含固定文案与 HTTP 状态码，不含密钥、请求头、提示词与上游正文。
 //
-// 记账边界：每次调用（无论成败）都通过用量记账端口留一条摘要，任务类型区分调价说明与换题文案；recorder 为 nil 时跳过。
+// 记账边界：每次实际模型调用（无论成败）都通过用量记账端口留一条摘要，任务类型区分调价说明与换题文案；
+// 零请求配置失败与预算请求前拒绝不记账，recorder 为 nil 时也跳过。
 type ResaleStaleTextAI struct {
 	// config 提供该用户当前生效的地址、密钥与模型名。
 	config AIConfigReader
@@ -65,6 +66,8 @@ type ResaleStaleTextAI struct {
 	recorder ResaleAIUsageRecorder
 	// newHTTPClient 按基础地址构造出站客户端；生产走 netguard 受信任端点策略，测试注入本地替身。
 	newHTTPClient ResaleTextHTTPClientFactory
+	// budgetGate 在模型请求前预留并在请求阶段结束后结算用户预算；nil 表示不受限。
+	budgetGate *ResaleAIBudgetGate
 }
 
 // NewResaleStaleTextAI 创建滞销参谋文本模型适配器。
@@ -97,8 +100,10 @@ type resaleStaleTextCall struct {
 	content string
 	// usage 是上游 token 用量；上游缺失或请求未完成时各项为 0。
 	usage resaleAIChatUsage
-	// elapsed 是本次调用从配置读取到请求结束的实测耗时。
+	// elapsed 是本次调用从配置读取到请求结束的实测耗时，与用量账本 DurationMS 使用同一口径。
 	elapsed time.Duration
+	// budgetRejected 标记请求在预算预留阶段被拒绝；此时零 HTTP、零模型消耗，调用方不得写用量账本。
+	budgetRejected bool
 	// err 是请求阶段的失败原因；nil 表示已拿到模型正文，后续由调用方解析。
 	err error
 }
@@ -173,10 +178,22 @@ func (a *ResaleStaleTextAI) call(ctx context.Context, userID int64, userPrompt, 
 		return result
 	}
 	result.baseURL, result.model = baseURL, model
+	// settle、budgetErr 分别是本次预算预留的幂等结算闭包与请求前拒绝原因；nil 闸门同样安全放行。
+	settle, budgetErr := a.budgetGate.ReserveCall(ctx, userID, resaleBudgetSessionScopeID(ctx), resaleBudgetRequestScopeID())
+	if budgetErr != nil {
+		result.budgetRejected = true
+		result.err = budgetErr
+		result.elapsed = time.Since(started)
+		return result
+	}
 	// client、clientErr 是按基础地址构造的出站客户端与构造失败原因。
 	client, clientErr := a.newHTTPClient(baseURL)
 	if clientErr != nil {
 		result.elapsed = time.Since(started)
+		// 客户端构造失败没有模型消耗，但仍须按本次预留至失败的本地耗时释放预算预留。
+		if settle != nil {
+			settle(result.elapsed.Milliseconds())
+		}
 		result.err = wrapResaleAIStageError(resaleAIErrorKindRequestError, errors.New("文本模型出站客户端构造失败"))
 		return result
 	}
@@ -186,6 +203,10 @@ func (a *ResaleStaleTextAI) call(ctx context.Context, userID int64, userPrompt, 
 	// output、requestErr 是一次补全请求的解析结果与失败原因。
 	output, requestErr := requestResaleTextCompletion(requestCtx, client, baseURL, apiKey, model, systemPrompt, userPrompt, maxTokens)
 	result.elapsed = time.Since(started)
+	// 请求阶段结束后按账本同一计时口径立即结算一次；该耗时含配置读取、HTTP 与响应提取，不含业务 JSON 解码。
+	if settle != nil {
+		settle(result.elapsed.Milliseconds())
+	}
 	result.usage = output.usage
 	if requestErr != nil {
 		result.err = requestErr
@@ -217,6 +238,10 @@ func (a *ResaleStaleTextAI) readConfig(ctx context.Context, userID int64) (strin
 // ctx 用于派生独立记账上下文；userID 是使用者主键；call 携带地址、模型、用量与耗时；
 // taskType 是任务类型；errorKind 是失败时的受控标签，成功时传空串。
 func (a *ResaleStaleTextAI) record(ctx context.Context, userID int64, call resaleStaleTextCall, taskType, errorKind string) {
+	// 预算请求前拒绝没有模型消耗，滞销与简报共用此守卫，均不得写用量账本。
+	if call.budgetRejected {
+		return
+	}
 	recordResaleAIUsageFor(ctx, a.recorder, userID, call.baseURL, call.model, taskType, call.usage, call.elapsed.Milliseconds(), errorKind)
 }
 

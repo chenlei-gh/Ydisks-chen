@@ -125,7 +125,7 @@ func TestResaleBriefTextAIRejectsInvalidIdentity(t *testing.T) {
 }
 
 // TestResaleBriefTextAIUnconfiguredFailsBeforeHTTP 验证地址、密钥、模型任一缺省时在发请求前失败：
-// 零 HTTP 请求；记账替身收到一条 model 为空、error_kind 为 config 的 failed 记录（真实账本会因空模型拒收，见另一测试）。
+// 零 HTTP 请求，空模型在 adapter 记账入口短路，记账替身收到 0 次 Record。
 // 迁移已为地址与模型种子默认值，缺项形态通过显式写空串构造，避免替身工厂之外的真实出站请求。
 func TestResaleBriefTextAIUnconfiguredFailsBeforeHTTP(t *testing.T) {
 	// cases 枚举三种缺项形态及其期望的受控失败标签。
@@ -156,23 +156,17 @@ func TestResaleBriefTextAIUnconfiguredFailsBeforeHTTP(t *testing.T) {
 			if count != 0 {
 				t.Fatalf("未配置必须零 HTTP 请求，got %d", count)
 			}
-			// record 是唯一一条记账摘要；配置失败时模型名为空、状态 failed、标签 config。
-			record := harness.recorder.only(t)
-			if record.TaskType != db.ResaleAIUsageTaskBrief || record.Status != "failed" || record.ErrorKind != resaleAIErrorKindConfig {
-				t.Fatalf("配置失败记账口径不符: %+v", record)
-			}
-			if record.Model != "" {
-				t.Fatalf("配置失败时模型名必须为空，got %q", record.Model)
-			}
-			if !resaleAIErrorKindAllowlist[record.ErrorKind] {
-				t.Fatalf("失败标签必须落在受控闭集: %q", record.ErrorKind)
+			// records 是零请求配置失败后的记账快照；按偏离 19 不得调用 Record。
+			records := harness.recorder.snapshot()
+			if len(records) != 0 {
+				t.Fatalf("零请求配置失败不得写用量账本，got %d 条", len(records))
 			}
 		})
 	}
 }
 
 // TestResaleBriefTextAIUnconfiguredWritesNoRealLedgerRow 验证未配置时真实账本写入 0 行：
-// 记账 helper 仍会组装一条 model 为空的摘要，但 db.ResaleAIUsage.Record 拒绝空模型，故账本无记录。
+// 空模型在 adapter 记账入口直接短路，不依赖 db.ResaleAIUsage.Record 的拒收护栏。
 func TestResaleBriefTextAIUnconfiguredWritesNoRealLedgerRow(t *testing.T) {
 	// store、cleanup 是临时数据库及其关闭函数。
 	store, cleanup := newAdapterTestStore(t)

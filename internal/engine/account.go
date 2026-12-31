@@ -336,6 +336,8 @@ type Config struct {
 	ReplyDelivery ReplyDelivery
 	// Floors 可选：AI 议价读取上架商品冻结成本底价的只读端口；为空时议价下界只由账号折扣上限决定。
 	Floors FloorReader
+	// AIReversePricer 可选：AI 报价发送并落库后的反向改价旁路评估器；为空时不启用反向改价旁路。
+	AIReversePricer AIReversePricer
 }
 
 // New 构造单账号运行时（未启动）。
@@ -394,6 +396,8 @@ func New(cfg Config) *Account {
 		aiReplier := NewAIReplier(cfg.CookieID, cfg.Store, logger, cfg.Floors)
 		if cfg.ReplyDelivery != nil {
 			a.reply = NewReplyService(cfg.CookieID, cfg.Store, cfg.ReplyDelivery, nil, aiReplier, logger)
+			a.reply.reversePricer = cfg.AIReversePricer
+			a.reply.beginTask = a.lifecycle.beginTask
 		}
 	}
 	a.messageDispatcher = newMessageDispatcher(messageDispatcherConfig{

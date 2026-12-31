@@ -94,7 +94,7 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
           </div>
 
           <div className="flex items-center justify-between p-4 bg-red-50 border border-red-200 rounded-xl">
-            <div className="pr-4"><div className="font-bold text-gray-900">先拍后砍：反向自动改订单价</div><div className="text-xs text-gray-600 mt-1">买家先拍下未付款、聊天谈妥价格后，系统会自动修改真实订单价格。默认关闭；需与上方「自动执行 AI 报价改价」同时开启才生效。</div><div className="text-xs text-red-700 mt-2">风险提示：该平台路径尚未在真实未付款订单上实测，建议先小范围验证后再全量开启。</div></div>
+            <div className="pr-4"><div className="font-bold text-gray-900">先拍后砍：反向自动改订单价</div><div className="text-xs text-gray-600 mt-1">买家先拍下未付款、聊天谈妥价格后，系统会自动修改真实订单价格。默认关闭；需与上方「自动执行 AI 报价改价」同时开启才生效。AI 报价回复发送成功后异步评估，不阻塞聊天回复。</div><div className="text-xs text-red-700 mt-2">风险提示：该平台路径尚未在真实未付款订单上实测，建议先小范围验证后再全量开启。</div></div>
             <button type="button" onClick={handleReversePriceChange} className={`${switchTrackClass} flex-shrink-0 ${settings.reverse_price_enabled ? 'bg-red-500' : 'bg-gray-300'}`} aria-label="切换先拍后砍反向自动改价">
               <span className={`${switchThumbClass} ${settings.reverse_price_enabled ? 'translate-x-6' : 'translate-x-0'}`} />
             </button>

@@ -272,7 +272,7 @@ func reversePricingQuoteStatus(t *testing.T, store *db.Store, quoteID int64) str
 // 而不是由调用方事件携带，否则调用方就能绕过歧义判定直接指定改价订单。
 // chatID、buyerID、itemID 是会话、买家与商品标识；返回值是事件事实。
 func reversePricingTask(chatID, buyerID, itemID string) Task {
-	return Task{AccountID: "cid", TriggerType: TriggerOrderCreated, ChatID: chatID, BuyerID: buyerID, ItemID: itemID}
+	return Task{AccountID: "cid", TriggerType: TriggerAIQuoteSent, ChatID: chatID, BuyerID: buyerID, ItemID: itemID}
 }
 
 // TestAIReversePricingDisabledByDefault 验证账号从未配置 AI 开关时反向改价完全不参与。

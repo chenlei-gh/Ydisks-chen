@@ -112,7 +112,8 @@ var _ AIConfigReader = (*ResaleBriefAIConfigReader)(nil)
 // 敏感边界：用户消息只由应用层传入的统计日与聚合摘要行拼装，绝不包含商品标题、订单号、采购单 ID、买家 ID 或任何凭证；
 // API Key 只写入请求头；错误文本只含固定文案与 HTTP 状态码，不含密钥、提示词与上游正文。
 //
-// 记账边界：inner.call 不记账，本适配器对每次调用（无论成败）恰好记一次账，任务类型固定为 resale_brief。
+// 记账边界：inner.call 不记账，本适配器对每次实际模型调用（无论成败）恰好记一次账，任务类型固定为 resale_brief；
+// 零请求配置失败与预算请求前拒绝不记账。
 type ResaleBriefTextAI struct {
 	// inner 是复用的文本模型调用基础设施，负责配置读取、单次 HTTP 请求与用量记账 helper。
 	inner *ResaleStaleTextAI
@@ -151,7 +152,8 @@ func newResaleBriefTextAIWithClientFactory(reader *ResaleBriefAIConfigReader, re
 // GenerateBriefCommentary 根据聚合摘要生成简短中文经营点评。
 // ctx 携带外层超时与取消信号；userID 必须为正数，非法身份在发请求前拒绝（零 HTTP、零记账）；
 // prompt 只含统计日与脱敏摘要行。返回值是裁剪首尾空白后的点评文本与失败原因；
-// 失败路径按滞销参谋同一口径对同一次失败恰好记一次账（任务类型 resale_brief），错误文本不含上游正文与密钥。
+// 实际模型调用的失败路径按滞销参谋同一口径对同一次失败恰好记一次账（任务类型 resale_brief），
+// 零请求配置失败与预算请求前拒绝不记账；错误文本不含上游正文与密钥。
 func (a *ResaleBriefTextAI) GenerateBriefCommentary(ctx context.Context, userID int64, prompt resaleapp.BriefCommentaryPrompt) (string, error) {
 	if a == nil || a.inner == nil {
 		return "", newResaleAIStageError(resaleAIErrorKindConfig, "简报点评文本模型适配器未初始化")

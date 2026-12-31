@@ -111,6 +111,8 @@ describe('账号 feature 展示组件', /* 当前回调覆盖账号页面子模�
     const view = render(<AccountAISettingsModal account={accountFixture} settings={aiSettingsFixture} saving={false} onChange={onChange} onClose={noopAccountAction} onSave={noopAccountAction} />);
     expect(screen.getByText('先拍后砍：反向自动改订单价')).toBeTruthy();
     expect(screen.getByText(/尚未在真实未付款订单上实测/)).toBeTruthy();
+    expect(screen.getByText(/AI 报价回复发送成功后异步评估，不阻塞聊天回复/)).toBeTruthy();
+    expect(screen.getByText(/需与上方「自动执行 AI 报价改价」同时开启才生效/)).toBeTruthy();
     // AI 议价关闭时反向改价仍可切换，且不会被禁用。
     fireEvent.click(screen.getByLabelText('切换先拍后砍反向自动改价'));
     expect(onChange).toHaveBeenLastCalledWith({ ...aiSettingsFixture, reverse_price_enabled: true });

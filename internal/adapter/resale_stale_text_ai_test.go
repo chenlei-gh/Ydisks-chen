@@ -284,7 +284,7 @@ func TestResaleStaleTextAICopySuccess(t *testing.T) {
 	}
 }
 
-// TestResaleStaleTextAIUnconfiguredMakesNoRequest 验证配置缺失时在发请求前返回错误并记 config 失败账，零 HTTP 请求。
+// TestResaleStaleTextAIUnconfiguredMakesNoRequest 验证配置缺失时在发请求前返回错误，且零 HTTP、零用量账本。
 func TestResaleStaleTextAIUnconfiguredMakesNoRequest(t *testing.T) {
 	// cases 是「名称、配置」组合，覆盖地址、密钥、模型各自缺失与配置读取失败。
 	cases := []struct {
@@ -325,16 +325,10 @@ func TestResaleStaleTextAIUnconfiguredMakesNoRequest(t *testing.T) {
 			if count != 0 {
 				t.Fatalf("配置缺失时不得发出任何 HTTP 请求，got %d", count)
 			}
-			// records 是两条失败记账：一次调价说明、一次换题。
+			// records 是两次零请求配置失败后的记账快照；空模型必须在公共入口短路。
 			records := recorder.snapshot()
-			if len(records) != 2 {
-				t.Fatalf("两次失败调用必须各记一条账，got %d", len(records))
-			}
-			if records[0].TaskType != db.ResaleAIUsageTaskStaleTip || records[0].ErrorKind != resaleAIErrorKindConfig || records[0].Status != "failed" {
-				t.Fatalf("调价说明配置失败必须记 config 失败账，got %+v", records[0])
-			}
-			if records[1].TaskType != db.ResaleAIUsageTaskRetitle || records[1].ErrorKind != resaleAIErrorKindConfig {
-				t.Fatalf("换题配置失败必须记 config 失败账，got %+v", records[1])
+			if len(records) != 0 {
+				t.Fatalf("零请求配置失败不得写用量账本，got %d 条", len(records))
 			}
 		})
 	}
