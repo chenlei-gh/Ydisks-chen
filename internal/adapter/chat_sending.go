@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -51,12 +53,19 @@ func NewChatSendingApplication(domainService *domainchat.Service, store *db.Stor
 	if libraryImages, libraryErr := NewLibraryImageSource(store); libraryErr == nil {
 		service = chatapp.WithLibraryImages(service, libraryImages.ReadLibraryImage)
 	}
-	// 挂载主动开聊底座；SessionCreator 在核实闲鱼网页版「聊一聊/我想要」抓包协议前保持 nil，绝不编造接口。
+	// sessionCreator 按 PROACTIVE_SESSION_CREATOR_URL 环境变量可选挂载本机回环破冰服务；未配置或非法时保持 nil。
+	sessionCreator, sessionCreatorErr := NewHTTPSessionCreatorFromEnv()
+	if sessionCreatorErr != nil {
+		slog.Warn("主动开聊 SessionCreator 配置无效，保持未启用", "err", sessionCreatorErr)
+		sessionCreator = nil
+	}
+	// 挂载主动开聊底座；仅在显式配置合法回环地址时启用 SessionCreator，不影响未启用部署。
 	service = chatapp.WithProactiveChat(service, chatapp.ProactiveChatConfig{
 		Store:            NewProactiveOutreachRepository(store),
 		SellerReader:     NewChatItemSellerReader(store, clientProvider),
+		SelfUserReader:   NewChatAccountSelfReader(store),
 		ExistingSessions: NewChatExistingSessionFinder(store),
-		SessionCreator:   nil,
+		SessionCreator:   sessionCreator,
 	})
 	return chatapp.WithPlatformReadReporter(chatapp.WithChatItemCatalog(service, NewChatItemCatalog(store, clientProvider, manager)), readReporter)
 }
@@ -279,17 +288,25 @@ func (d chatReplyDelivery) SendReply(ctx context.Context, message engine.ReplyMe
 	return result, sendErr
 }
 
-// classifyChatPlatformError 将平台无法确认的发送结果映射为聊天应用错误；不会触发凭证恢复或重发。
+// classifyChatPlatformError 将平台发送结果映射为聊天应用错误，同时保留自动化未发送语义与底层 *ws.SendError 错误码。
 func classifyChatPlatformError(err error) error {
 	if err == nil {
 		return nil
+	}
+	// sendErr 保存可解析的类型化 WebSocket 发送错误，用于区分 401/403/429 风控拒绝与普通 4xx 拒绝。
+	var sendErr *ws.SendError
+	if errors.As(err, &sendErr) && sendErr.Kind == ws.SendRejected {
+		if sendErr.Code == http.StatusUnauthorized || sendErr.Code == http.StatusForbidden || sendErr.Code == http.StatusTooManyRequests {
+			return fmt.Errorf("%w: %w", chatapp.ErrProactiveRiskBlocked, fmt.Errorf("%w: %w", chatapp.ErrSendRejected, err))
+		}
+		return fmt.Errorf("%w: %w", chatapp.ErrSendRejected, err)
 	}
 	// 确定未发送的错误发生在平台动作不可回收之前，必须保留可安全重试语义。
 	if errors.Is(err, automation.ErrMessageNotSent) {
 		return err
 	}
 	if ws.SendResultKind(err) == ws.SendUncertain {
-		return fmt.Errorf("%w: %v", chatapp.ErrSendUncertain, err)
+		return fmt.Errorf("%w: %w", chatapp.ErrSendUncertain, err)
 	}
 	return err
 }

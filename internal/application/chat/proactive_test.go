@@ -45,14 +45,16 @@ func (f fakeProactiveRepo) MarkRead(context.Context, int64, string, string) erro
 
 // fakeProactiveOutgoing 记录创建与状态更新调用。
 type fakeProactiveOutgoing struct {
-	created   int
-	aiContext int
-	statuses  []string
+	created     int
+	aiContext   int
+	statuses    []string
+	lastSession Session
 }
 
 // CreateOutgoing 返回状态为 sending 的模拟消息。
 func (f *fakeProactiveOutgoing) CreateOutgoing(_ context.Context, session Session, text string) (Message, error) {
 	f.created++
+	f.lastSession = session
 	return Message{AccountID: session.AccountID, ChatID: session.ChatID, MessageKey: "msg-1", Content: text, Status: "sending"}, nil
 }
 
@@ -140,11 +142,44 @@ func (f *fakeSessionCreator) CreateSession(context.Context, string, string, stri
 	return f.chatID, f.err
 }
 
+// fakeSelfUserReader 模拟读取当前执行账号自身非敏感平台用户 ID。
+type fakeSelfUserReader struct {
+	userID string
+	err    error
+}
+
+// ReadSelfPlatformUserID 返回预设的账号自身平台用户 ID 或错误。
+func (f fakeSelfUserReader) ReadSelfPlatformUserID(context.Context, string) (string, error) {
+	return f.userID, f.err
+}
+
 // fakeProactiveStore 模拟内存中的主动开聊持久化仓储。
 type fakeProactiveStore struct {
-	records  map[string]ProactiveOutreachRecord
-	reserves int
-	last     ProactiveOutreachRecord
+	records       map[string]ProactiveOutreachRecord
+	reserves      int
+	checkQuotaErr error
+	riskBlocks    []ProactiveOutreachRiskBlockInput
+	last          ProactiveOutreachRecord
+}
+
+// CheckQuota 模拟调用平台前的前置风控熔断与频控只读检查。
+func (s *fakeProactiveStore) CheckQuota(context.Context, string, int64) error {
+	return s.checkQuotaErr
+}
+
+// RecordRiskBlock 模拟前置阶段命中风控时立刻落库 blocked_risk 记录。
+func (s *fakeProactiveStore) RecordRiskBlock(_ context.Context, input ProactiveOutreachRiskBlockInput) (ProactiveOutreachRecord, error) {
+	s.riskBlocks = append(s.riskBlocks, input)
+	// rec 是模拟持久化的风控熔断记录。
+	rec := ProactiveOutreachRecord{
+		ID: int64(len(s.records) + 1), UserID: input.UserID, AccountID: input.AccountID,
+		ItemID: input.ItemID, SellerID: normalizeGoofishID(input.SellerID),
+		RequestKey: input.RequestKey, Status: ProactiveStatusBlockedRisk,
+		ErrorKind: input.ErrorKind, CreatedAtUnix: input.NowUnix, UpdatedAtUnix: input.NowUnix,
+	}
+	s.records[input.RequestKey] = rec
+	s.last = rec
+	return rec, nil
 }
 
 // GetByRequestKey 按幂等键读取记录。
@@ -305,5 +340,145 @@ func TestStartProactiveChatCreatorRiskAndUncertain(t *testing.T) {
 		UserID: 1, AccountID: "acc-1", ItemID: "item-2", SellerID: "seller-2", RequestKey: "req-uncertain", Text: "你好",
 	}); !errors.Is(err, ErrSendUncertain) || store.last.Status != ProactiveStatusUncertain {
 		t.Fatalf("期望 uncertain 落库: err=%v status=%s", err, store.last.Status)
+	}
+}
+
+// TestStartProactiveChatPrecheckSkipsSellerLookupAndPersistsRisk 验证熔断/限流前置跳过详情请求且详情风控立刻落库熔断。
+func TestStartProactiveChatPrecheckSkipsSellerLookupAndPersistsRisk(t *testing.T) {
+	// limitedStore 预设前置预检命中限流。
+	limitedStore := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}, checkQuotaErr: ErrProactiveRateLimited}
+	// seller 是统计调用次数的模拟详情读取器。
+	seller := &fakeSellerReader{sellerID: "seller-1"}
+	// limitedSvc 是已装配模拟仓储与读取器的主动开聊服务。
+	limitedSvc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{
+			Store: limitedStore, SellerReader: seller, ExistingSessions: fakeExistingFinder{},
+			Now: func() time.Time { return time.Unix(1700000000, 0) },
+		},
+	)
+	// limitedErr 保存命中前置限流预检时的预期返回错误。
+	if _, limitedErr := limitedSvc.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", RequestKey: "req-limited", Text: "你好",
+	}); !errors.Is(limitedErr, ErrProactiveRateLimited) || seller.calls != 0 {
+		t.Fatalf("命中限流时应跳过详情请求: err=%v sellerCalls=%d", limitedErr, seller.calls)
+	}
+
+	// riskStore 记录详情触发风控时的落库调用。
+	riskStore := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// riskSeller 模拟详情接口触发风控。
+	riskSeller := &fakeSellerReader{err: ErrProactiveRiskBlocked}
+	// riskSvc 执行详情风控用例。
+	riskSvc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{
+			Store: riskStore, SellerReader: riskSeller, ExistingSessions: fakeExistingFinder{},
+			Now: func() time.Time { return time.Unix(1700000000, 0) },
+		},
+	)
+	// detailRiskErr 保存商品详情接口命中风控时返回的风控熔断错误。
+	if _, detailRiskErr := riskSvc.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", RequestKey: "req-detail-risk", Text: "你好",
+	}); !errors.Is(detailRiskErr, ErrProactiveRiskBlocked) {
+		t.Fatalf("期望返回 ErrProactiveRiskBlocked，实际: %v", detailRiskErr)
+	}
+	if len(riskStore.riskBlocks) != 1 || riskStore.last.Status != ProactiveStatusBlockedRisk {
+		t.Fatalf("详情风控应立即写入 blocked_risk: blocks=%+v last=%+v", riskStore.riskBlocks, riskStore.last)
+	}
+}
+
+// TestStartProactiveChatSelfGuardRoleAndNormalization 验证防自聊、复用角色校验、新建 buyer/manual 与 @goofish 归一化。
+func TestStartProactiveChatSelfGuardRoleAndNormalization(t *testing.T) {
+	// store 是本用例共享模拟仓储。
+	store := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// outgoing 记录新建会话字段。
+	outgoing := &fakeProactiveOutgoing{}
+	// sender 模拟发信成功。
+	sender := &fakeProactiveSender{}
+	// creator 返回带 @goofish 后缀的新建会话 ID。
+	creator := &fakeSessionCreator{chatID: "cid-new-1@goofish"}
+	// selfSvc 装配自身平台用户 ID 读取器，用于禁止联系自己。
+	selfSvc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, outgoing, fakeProactiveSenderProvider{sender: sender}, nil),
+		ProactiveChatConfig{
+			Store: store, SelfUserReader: fakeSelfUserReader{userID: "self-9@goofish"},
+			ExistingSessions: fakeExistingFinder{}, SessionCreator: creator,
+			Now: func() time.Time { return time.Unix(1700000000, 0) },
+		},
+	)
+	// selfErr 保存尝试向自己发起主动开聊时的预期参数拒绝错误。
+	if _, selfErr := selfSvc.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-self", SellerID: "self-9", RequestKey: "req-self", Text: "你好",
+	}); !errors.Is(selfErr, ErrProactiveInvalid) || creator.calls != 0 || store.reserves != 0 {
+		t.Fatalf("联系自己应直接拒绝且不建会/不占配额: err=%v creator=%d reserves=%d", selfErr, creator.calls, store.reserves)
+	}
+
+	// sellerRoleSvc 验证复用会话拒绝 account_role=seller 的会话。
+	sellerRoleSvc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, outgoing, fakeProactiveSenderProvider{sender: sender}, nil),
+		ProactiveChatConfig{
+			Store: store, SelfUserReader: fakeSelfUserReader{userID: "self-9"},
+			ExistingSessions: fakeExistingFinder{found: true, session: Session{AccountID: "acc-1", ChatID: "cid-seller", PeerUserID: "seller-77", AccountRole: "seller", ItemID: "item-77"}},
+			SessionCreator:   nil,
+			Now:              func() time.Time { return time.Unix(1700000000, 0) },
+		},
+	)
+	// roleRejectErr 保存拒绝复用 seller 角色会话后的预期无 SessionCreator 错误。
+	if _, roleRejectErr := sellerRoleSvc.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-77", SellerID: "seller-77", RequestKey: "req-role-reject", Text: "你好",
+	}); !errors.Is(roleRejectErr, ErrSessionCreatorUnavailable) {
+		t.Fatalf("不应复用 seller 角色会话: err=%v", roleRejectErr)
+	}
+
+	// newRes、newErr 验证新建会话持久化 buyer/manual 与归一化 ID。
+	newRes, newErr := selfSvc.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-buy", SellerID: "seller-88@goofish", RequestKey: "req-new", Text: "你好",
+	})
+	if newErr != nil || newRes.Record.ChatID != "cid-new-1" || newRes.Record.SellerID != "seller-88" {
+		t.Fatalf("新建会话应归一化 @goofish 并成功: res=%+v err=%v", newRes, newErr)
+	}
+	if outgoing.lastSession.AccountRole != "buyer" || outgoing.lastSession.AutoReplyMode != "manual" ||
+		outgoing.lastSession.BuyerUserID != "self-9" || outgoing.lastSession.SellerUserID != "seller-88" ||
+		outgoing.lastSession.RoleItemID != "item-buy" || outgoing.lastSession.RoleSource != "proactive_outreach" {
+		t.Fatalf("新建会话应显式写入 buyer 与 manual 模式: session=%+v", outgoing.lastSession)
+	}
+}
+
+// TestStartProactiveChatSendRejectedAndRiskKeepChatID 验证发信被拒计为 platform_rejected、风控落库 blocked_risk 且均保留 ChatID。
+func TestStartProactiveChatSendRejectedAndRiskKeepChatID(t *testing.T) {
+	// store 是本用例模拟仓储。
+	store := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// rejectedSvc 模拟平台明确拒绝（非风控 400）。
+	rejectedSvc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{err: ErrSendRejected}}, nil),
+		ProactiveChatConfig{
+			Store: store, ExistingSessions: fakeExistingFinder{}, SessionCreator: &fakeSessionCreator{chatID: "cid-rej-keep"},
+			Now: func() time.Time { return time.Unix(1700000000, 0) },
+		},
+	)
+	// rejRes、rejErr 是发信被拒后的返回结果。
+	rejRes, rejErr := rejectedSvc.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-rej", SellerID: "seller-rej", RequestKey: "req-rej", Text: "你好",
+	})
+	if !errors.Is(rejErr, ErrSendRejected) || rejRes.Record.ChatID != "cid-rej-keep" ||
+		store.last.Status != ProactiveStatusFailed || store.last.ErrorKind != ProactiveErrorPlatformRejected {
+		t.Fatalf("平台拒绝应落库 failed/platform_rejected 并保留 ChatID: res=%+v last=%+v err=%v", rejRes, store.last, rejErr)
+	}
+
+	// riskSvc 模拟发信阶段命中风控（如 403/429）。
+	riskSvc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{err: errors.Join(ErrSendRejected, ErrProactiveRiskBlocked)}}, nil),
+		ProactiveChatConfig{
+			Store: store, ExistingSessions: fakeExistingFinder{}, SessionCreator: &fakeSessionCreator{chatID: "cid-risk-keep"},
+			Now: func() time.Time { return time.Unix(1700000100, 0) },
+		},
+	)
+	// riskRes、riskErr 是发信风控后的返回结果。
+	riskRes, riskErr := riskSvc.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-risk", SellerID: "seller-risk", RequestKey: "req-send-risk", Text: "你好",
+	})
+	if !errors.Is(riskErr, ErrProactiveRiskBlocked) || riskRes.Record.ChatID != "cid-risk-keep" ||
+		store.last.Status != ProactiveStatusBlockedRisk {
+		t.Fatalf("发信风控应落库 blocked_risk 并保留 ChatID: res=%+v last=%+v err=%v", riskRes, store.last, riskErr)
 	}
 }

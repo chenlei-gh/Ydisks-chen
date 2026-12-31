@@ -23,6 +23,12 @@ const (
 	// ProactiveChatStatusUncertain 表示请求可能已到达平台但结果不确定，禁止自动重放。
 	ProactiveChatStatusUncertain = "uncertain"
 
+	// ProactiveChatErrorPlatformRejected 标记请求已到达平台并被明确拒绝（如 4xx），需要计入频控配额。
+	ProactiveChatErrorPlatformRejected = "platform_rejected"
+
+	// proactiveQuotaCountPredicate 统一定义占用冷却/小时/日配额的记录条件，排除未发往平台的离线等本地失败。
+	proactiveQuotaCountPredicate = `(status IN (?,?,?,?) OR (status=? AND error_kind=?))`
+
 	// ProactiveChatDefaultCooldownSeconds 是同账号两次主动开聊之间的默认最小冷却间隔（秒）。
 	ProactiveChatDefaultCooldownSeconds int64 = 60
 	// ProactiveChatDefaultMaxPerHour 是同账号滚动 1 小时内的默认主动开聊上限。
@@ -122,6 +128,24 @@ type ProactiveChatReserveInput struct {
 	Policy ProactiveChatPolicy
 }
 
+// ProactiveChatRiskBlockInput 是详情或建会等前置阶段命中风控时立即写入账号熔断记录的输入。
+type ProactiveChatRiskBlockInput struct {
+	// UserID 是发起请求的管理用户标识。
+	UserID int64
+	// CookieID 是触发风控的账号标识。
+	CookieID string
+	// ItemID 是关联的目标商品标识。
+	ItemID string
+	// SellerID 是可选的目标卖家平台标识；详情阶段未取得时允许为空。
+	SellerID string
+	// RequestKey 是调用方提供的幂等键，避免重复插入冲突。
+	RequestKey string
+	// ErrorKind 是非敏感的风控分类错误码。
+	ErrorKind string
+	// NowUnix 是当前时间戳（Unix 秒），由应用层时钟注入。
+	NowUnix int64
+}
+
 // ProactiveChatReserveResult 是原子预留的结果。
 type ProactiveChatReserveResult struct {
 	// Record 是命中幂等或新创建的持久化记录。
@@ -175,6 +199,171 @@ func (r *ProactiveChatOutreach) GetByRequestKey(ctx context.Context, userID int6
 	return record, err
 }
 
+// normalizeProactiveGoofishID 大小写不敏感地去除平台标识首尾空白及 @goofish 后缀，避免会话与防重键拆分。
+func normalizeProactiveGoofishID(raw string) string {
+	// trimmed 是去除首尾空白后的原始平台标识。
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasSuffix(strings.ToLower(trimmed), "@goofish") {
+		return strings.TrimSpace(trimmed[:len(trimmed)-len("@goofish")])
+	}
+	return trimmed
+}
+
+// proactiveQuotaQueryRow 抽象 *sql.DB 与 *sql.Tx 的单行查询能力，供预检与原子预留共用同一套规则。
+type proactiveQuotaQueryRow interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// checkProactiveAccountLimits 校验账号级 24 小时风控熔断、冷却间隔、滚动 1 小时和滚动 24 小时上限。
+func checkProactiveAccountLimits(ctx context.Context, q proactiveQuotaQueryRow, cookieID string, nowUnix int64, policy ProactiveChatPolicy) error {
+	// riskSinceUnix 是熔断检查窗口起点（Unix 秒）。
+	riskSinceUnix := nowUnix - policy.RiskCooldownSeconds
+	// riskCount 保存窗口内触发风控或会话失效熔断的记录数。
+	var riskCount int
+	// scanErr 保存风控熔断计数查询的扫描错误。
+	if scanErr := q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM proactive_chat_outreach WHERE cookie_id=? AND status=? AND updated_at_unix>=?`,
+		cookieID, ProactiveChatStatusBlockedRisk, riskSinceUnix).Scan(&riskCount); scanErr != nil {
+		return fmt.Errorf("检查主动开聊风控熔断失败: %w", scanErr)
+	}
+	if riskCount > 0 {
+		return ErrProactiveChatRiskBlocked
+	}
+	// latestCreated 保存同账号最近一次占用配额（含已被平台拒绝）的主动开聊时间（Unix 秒）。
+	var latestCreated sql.NullInt64
+	// scanErr 保存最近一次主动开聊时间查询的扫描错误。
+	if scanErr := q.QueryRowContext(ctx,
+		`SELECT MAX(created_at_unix) FROM proactive_chat_outreach
+		 WHERE cookie_id=? AND `+proactiveQuotaCountPredicate,
+		cookieID,
+		ProactiveChatStatusReserved, ProactiveChatStatusSent, ProactiveChatStatusReused, ProactiveChatStatusUncertain,
+		ProactiveChatStatusFailed, ProactiveChatErrorPlatformRejected).Scan(&latestCreated); scanErr != nil {
+		return fmt.Errorf("检查主动开聊冷却间隔失败: %w", scanErr)
+	}
+	if latestCreated.Valid && nowUnix-latestCreated.Int64 < policy.CooldownSeconds {
+		return ErrProactiveChatCooldown
+	}
+	// hourCount 保存滚动 1 小时内占用配额的主动开聊次数。
+	var hourCount int
+	// scanErr 保存滚动 1 小时配额计数查询的扫描错误。
+	if scanErr := q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM proactive_chat_outreach
+		 WHERE cookie_id=? AND created_at_unix>=? AND `+proactiveQuotaCountPredicate,
+		cookieID, nowUnix-3600,
+		ProactiveChatStatusReserved, ProactiveChatStatusSent, ProactiveChatStatusReused, ProactiveChatStatusUncertain,
+		ProactiveChatStatusFailed, ProactiveChatErrorPlatformRejected).Scan(&hourCount); scanErr != nil {
+		return fmt.Errorf("检查主动开聊每小时上限失败: %w", scanErr)
+	}
+	if hourCount >= policy.MaxPerHour {
+		return ErrProactiveChatHourlyLimit
+	}
+	// dayCount 保存滚动 24 小时内占用配额的主动开聊次数。
+	var dayCount int
+	// scanErr 保存滚动 24 小时配额计数查询的扫描错误。
+	if scanErr := q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM proactive_chat_outreach
+		 WHERE cookie_id=? AND created_at_unix>=? AND `+proactiveQuotaCountPredicate,
+		cookieID, nowUnix-86400,
+		ProactiveChatStatusReserved, ProactiveChatStatusSent, ProactiveChatStatusReused, ProactiveChatStatusUncertain,
+		ProactiveChatStatusFailed, ProactiveChatErrorPlatformRejected).Scan(&dayCount); scanErr != nil {
+		return fmt.Errorf("检查主动开聊每日上限失败: %w", scanErr)
+	}
+	if dayCount >= policy.MaxPerDay {
+		return ErrProactiveChatDailyLimit
+	}
+	return nil
+}
+
+// CheckQuota 在发起任何平台请求前只读检查账号是否处于熔断或频控限制内。
+func (r *ProactiveChatOutreach) CheckQuota(ctx context.Context, cookieID string, nowUnix int64, policy ProactiveChatPolicy) error {
+	if r == nil || r.DB == nil {
+		return errors.New("主动开聊仓储未初始化")
+	}
+	// accountID 是去除首尾空白后的账号标识。
+	accountID := strings.TrimSpace(cookieID)
+	if accountID == "" || nowUnix <= 0 {
+		return errors.New("主动开聊频控预检参数无效")
+	}
+	return checkProactiveAccountLimits(ctx, r.DB, accountID, nowUnix, policy.normalized())
+}
+
+// RecordRiskBlock 在详情查询等前置阶段命中风控或会话失效时立即持久化 blocked_risk 熔断记录。
+// 若同 user_id 与 request_key 已存在记录，则仅将其推进为 blocked_risk 并刷新时间戳，避免唯一键冲突。
+func (r *ProactiveChatOutreach) RecordRiskBlock(ctx context.Context, input ProactiveChatRiskBlockInput) (ProactiveChatRecord, error) {
+	if r == nil || r.DB == nil {
+		return ProactiveChatRecord{}, errors.New("主动开聊仓储未初始化")
+	}
+	// cookieID 是去除首尾空白后的账号标识。
+	cookieID := strings.TrimSpace(input.CookieID)
+	// itemID 是去除首尾空白后的商品标识。
+	itemID := strings.TrimSpace(input.ItemID)
+	// sellerID 是归一化后的可选卖家标识。
+	sellerID := normalizeProactiveGoofishID(input.SellerID)
+	// requestKey 是去除首尾空白后的幂等键。
+	requestKey := strings.TrimSpace(input.RequestKey)
+	// errorKind 是归一化后的风控错误分类码。
+	errorKind := strings.TrimSpace(input.ErrorKind)
+	if errorKind == "" {
+		errorKind = "risk_blocked"
+	}
+	if input.UserID <= 0 || cookieID == "" || itemID == "" || requestKey == "" || input.NowUnix <= 0 {
+		return ProactiveChatRecord{}, errors.New("主动开聊风控熔断参数无效")
+	}
+	r.reserveMu.Lock()
+	defer r.reserveMu.Unlock()
+	// tx、beginErr 保存本次熔断写入事务与开启错误。
+	tx, beginErr := r.DB.BeginTx(ctx, nil)
+	if beginErr != nil {
+		return ProactiveChatRecord{}, fmt.Errorf("开启主动开聊熔断事务失败: %w", beginErr)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// existing、existingErr 检查是否已存在同幂等键记录。
+	existing, existingErr := scanProactiveChatRecord(tx.QueryRowContext(ctx,
+		`SELECT `+proactiveChatColumns+` FROM proactive_chat_outreach WHERE user_id=? AND request_key=?`,
+		input.UserID, requestKey))
+	if existingErr == nil {
+		// updateErr 将已有记录更新为 blocked_risk 并刷新熔断窗口起点。
+		if _, updateErr := tx.ExecContext(ctx,
+			`UPDATE proactive_chat_outreach SET status=?, seller_id=CASE WHEN ?<>'' THEN ? ELSE seller_id END, error_kind=?, updated_at_unix=? WHERE id=?`,
+			ProactiveChatStatusBlockedRisk, sellerID, sellerID, errorKind, input.NowUnix, existing.ID); updateErr != nil {
+			return ProactiveChatRecord{}, fmt.Errorf("更新主动开聊风控熔断记录失败: %w", updateErr)
+		}
+		// commitErr 保存熔断更新事务提交结果。
+		if commitErr := tx.Commit(); commitErr != nil {
+			return ProactiveChatRecord{}, fmt.Errorf("提交主动开聊熔断更新事务失败: %w", commitErr)
+		}
+		existing.Status = ProactiveChatStatusBlockedRisk
+		if sellerID != "" {
+			existing.SellerID = sellerID
+		}
+		existing.ErrorKind = errorKind
+		existing.UpdatedAtUnix = input.NowUnix
+		return existing, nil
+	}
+	if !errors.Is(existingErr, sql.ErrNoRows) {
+		return ProactiveChatRecord{}, fmt.Errorf("查询主动开聊风控熔断幂等记录失败: %w", existingErr)
+	}
+	// id、insertErr 保存新增 blocked_risk 熔断记录的自增主键及写入错误。
+	id, insertErr := insertReturningID(ctx, tx, r.Dialect,
+		`INSERT INTO proactive_chat_outreach
+		 (user_id,cookie_id,item_id,seller_id,chat_id,request_key,status,message_key,error_kind,created_at_unix,updated_at_unix)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		input.UserID, cookieID, itemID, sellerID, "", requestKey,
+		ProactiveChatStatusBlockedRisk, "", errorKind, input.NowUnix, input.NowUnix)
+	if insertErr != nil {
+		return ProactiveChatRecord{}, fmt.Errorf("写入主动开聊风控熔断记录失败: %w", insertErr)
+	}
+	// commitErr 保存新增熔断记录事务提交结果。
+	if commitErr := tx.Commit(); commitErr != nil {
+		return ProactiveChatRecord{}, fmt.Errorf("提交主动开聊熔断事务失败: %w", commitErr)
+	}
+	return ProactiveChatRecord{
+		ID: id, UserID: input.UserID, CookieID: cookieID, ItemID: itemID, SellerID: sellerID,
+		RequestKey: requestKey, Status: ProactiveChatStatusBlockedRisk, ErrorKind: errorKind,
+		CreatedAtUnix: input.NowUnix, UpdatedAtUnix: input.NowUnix,
+	}, nil
+}
+
 // Reserve 在单个事务内校验幂等键、风控熔断、同目标防重、冷却间隔与小时/日上限，并写入 reserved 占位。
 func (r *ProactiveChatOutreach) Reserve(ctx context.Context, input ProactiveChatReserveInput) (ProactiveChatReserveResult, error) {
 	if r == nil || r.DB == nil {
@@ -184,8 +373,8 @@ func (r *ProactiveChatOutreach) Reserve(ctx context.Context, input ProactiveChat
 	cookieID := strings.TrimSpace(input.CookieID)
 	// itemID 是去除首尾空白后的商品标识。
 	itemID := strings.TrimSpace(input.ItemID)
-	// sellerID 是去除首尾空白后的卖家标识。
-	sellerID := strings.TrimSpace(input.SellerID)
+	// sellerID 是去除空白与 @goofish 后缀后的卖家标识。
+	sellerID := normalizeProactiveGoofishID(input.SellerID)
 	// requestKey 是去除首尾空白后的幂等键。
 	requestKey := strings.TrimSpace(input.RequestKey)
 	if input.UserID <= 0 || cookieID == "" || itemID == "" || sellerID == "" || requestKey == "" || input.NowUnix <= 0 {
@@ -211,70 +400,31 @@ func (r *ProactiveChatOutreach) Reserve(ctx context.Context, input ProactiveChat
 	if !errors.Is(existingErr, sql.ErrNoRows) {
 		return ProactiveChatReserveResult{}, fmt.Errorf("查询主动开聊幂等记录失败: %w", existingErr)
 	}
-	// riskSinceUnix 是熔断检查窗口起点（Unix 秒）。
-	riskSinceUnix := input.NowUnix - policy.RiskCooldownSeconds
-	// riskCount 保存窗口内触发风控或会话失效熔断的记录数。
-	var riskCount int
-	// scanErr 保存风控熔断计数查询的扫描错误。
-	if scanErr := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM proactive_chat_outreach WHERE cookie_id=? AND status=? AND updated_at_unix>=?`,
-		cookieID, ProactiveChatStatusBlockedRisk, riskSinceUnix).Scan(&riskCount); scanErr != nil {
-		return ProactiveChatReserveResult{}, fmt.Errorf("检查主动开聊风控熔断失败: %w", scanErr)
+	// riskErr 保存熔断检查结果；命中熔断时优先返回风控阻断错误。
+	if riskErr := checkProactiveAccountLimits(ctx, tx, cookieID, input.NowUnix, policy); errors.Is(riskErr, ErrProactiveChatRiskBlocked) {
+		return ProactiveChatReserveResult{}, riskErr
+	} else if riskErr != nil && !errors.Is(riskErr, ErrProactiveChatCooldown) &&
+		!errors.Is(riskErr, ErrProactiveChatHourlyLimit) && !errors.Is(riskErr, ErrProactiveChatDailyLimit) {
+		return ProactiveChatReserveResult{}, riskErr
 	}
-	if riskCount > 0 {
-		return ProactiveChatReserveResult{}, ErrProactiveChatRiskBlocked
-	}
-	// duplicateCount 保存同账号同商品同卖家的活跃或已发出记录数。
+	// duplicateCount 保存同账号同商品同卖家的活跃或已发出记录数（兼容历史带 @goofish 后缀的数据）。
 	var duplicateCount int
+	// sellerWithSuffix 是携带 @goofish 协议后缀的卖家标识变体。
+	sellerWithSuffix := sellerID + "@goofish"
 	// scanErr 保存同目标防重计数查询的扫描错误。
 	if scanErr := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM proactive_chat_outreach
-		 WHERE cookie_id=? AND item_id=? AND seller_id=? AND status IN (?,?,?,?)`,
-		cookieID, itemID, sellerID,
+		 WHERE cookie_id=? AND item_id=? AND seller_id IN (?,?) AND status IN (?,?,?,?)`,
+		cookieID, itemID, sellerID, sellerWithSuffix,
 		ProactiveChatStatusReserved, ProactiveChatStatusSent, ProactiveChatStatusReused, ProactiveChatStatusUncertain).Scan(&duplicateCount); scanErr != nil {
 		return ProactiveChatReserveResult{}, fmt.Errorf("检查主动开聊目标防重失败: %w", scanErr)
 	}
 	if duplicateCount > 0 {
 		return ProactiveChatReserveResult{}, ErrProactiveChatDuplicate
 	}
-	// latestCreated 保存同账号最近一次占用配额的主动开聊时间（Unix 秒）。
-	var latestCreated sql.NullInt64
-	// scanErr 保存最近一次主动开聊时间查询的扫描错误。
-	if scanErr := tx.QueryRowContext(ctx,
-		`SELECT MAX(created_at_unix) FROM proactive_chat_outreach
-		 WHERE cookie_id=? AND status IN (?,?,?,?)`,
-		cookieID,
-		ProactiveChatStatusReserved, ProactiveChatStatusSent, ProactiveChatStatusReused, ProactiveChatStatusUncertain).Scan(&latestCreated); scanErr != nil {
-		return ProactiveChatReserveResult{}, fmt.Errorf("检查主动开聊冷却间隔失败: %w", scanErr)
-	}
-	if latestCreated.Valid && input.NowUnix-latestCreated.Int64 < policy.CooldownSeconds {
-		return ProactiveChatReserveResult{}, ErrProactiveChatCooldown
-	}
-	// hourCount 保存滚动 1 小时内占用配额的主动开聊次数。
-	var hourCount int
-	// scanErr 保存滚动 1 小时配额计数查询的扫描错误。
-	if scanErr := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM proactive_chat_outreach
-		 WHERE cookie_id=? AND created_at_unix>=? AND status IN (?,?,?,?)`,
-		cookieID, input.NowUnix-3600,
-		ProactiveChatStatusReserved, ProactiveChatStatusSent, ProactiveChatStatusReused, ProactiveChatStatusUncertain).Scan(&hourCount); scanErr != nil {
-		return ProactiveChatReserveResult{}, fmt.Errorf("检查主动开聊每小时上限失败: %w", scanErr)
-	}
-	if hourCount >= policy.MaxPerHour {
-		return ProactiveChatReserveResult{}, ErrProactiveChatHourlyLimit
-	}
-	// dayCount 保存滚动 24 小时内占用配额的主动开聊次数。
-	var dayCount int
-	// scanErr 保存滚动 24 小时配额计数查询的扫描错误。
-	if scanErr := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM proactive_chat_outreach
-		 WHERE cookie_id=? AND created_at_unix>=? AND status IN (?,?,?,?)`,
-		cookieID, input.NowUnix-86400,
-		ProactiveChatStatusReserved, ProactiveChatStatusSent, ProactiveChatStatusReused, ProactiveChatStatusUncertain).Scan(&dayCount); scanErr != nil {
-		return ProactiveChatReserveResult{}, fmt.Errorf("检查主动开聊每日上限失败: %w", scanErr)
-	}
-	if dayCount >= policy.MaxPerDay {
-		return ProactiveChatReserveResult{}, ErrProactiveChatDailyLimit
+	// limitErr 在防重校验通过后再返回冷却或小时/日上限错误，保持与既有错误优先级一致。
+	if limitErr := checkProactiveAccountLimits(ctx, tx, cookieID, input.NowUnix, policy); limitErr != nil {
+		return ProactiveChatReserveResult{}, limitErr
 	}
 	// id、insertErr 保存新建 reserved 占位记录的自增主键及写入错误。
 	id, insertErr := insertReturningID(ctx, tx, r.Dialect,
@@ -308,6 +458,8 @@ func (r *ProactiveChatOutreach) UpdateStatus(ctx context.Context, id int64, stat
 	if id <= 0 || strings.TrimSpace(status) == "" {
 		return errors.New("主动开聊状态更新参数无效")
 	}
+	// normalizedChatID 是去除首尾空白和 @goofish 后缀后的会话标识。
+	normalizedChatID := normalizeProactiveGoofishID(chatID)
 	// err 保存状态收口 SQL 的执行结果。
 	_, err := r.DB.ExecContext(ctx,
 		`UPDATE proactive_chat_outreach
@@ -315,7 +467,7 @@ func (r *ProactiveChatOutreach) UpdateStatus(ctx context.Context, id int64, stat
 		     message_key=CASE WHEN ?<>'' THEN ? ELSE message_key END,
 		     error_kind=?, updated_at_unix=?
 		 WHERE id=?`,
-		strings.TrimSpace(status), strings.TrimSpace(chatID), strings.TrimSpace(chatID),
+		strings.TrimSpace(status), normalizedChatID, normalizedChatID,
 		strings.TrimSpace(messageKey), strings.TrimSpace(messageKey),
 		strings.TrimSpace(errorKind), nowUnix, id)
 	if err != nil {
@@ -343,15 +495,18 @@ func (s *ChatStore) FindExistingSessionByPeerAndItem(ctx context.Context, userID
 	peerWithSuffix := normalizedPeer + "@goofish"
 	// session 保存从数据库扫描出的非敏感会话摘要。
 	var session ChatSession
-	// err 保存按归属、对端和商品条件查询最近会话的错误。
+	// err 保存按归属、对端卖家和商品条件查询最近会话的错误；严禁命中我方作为卖家的买家会话。
 	err := s.DB.QueryRowContext(ctx, `SELECT cs.cookie_id,cs.chat_id,cs.buyer_id,cs.buyer_name,cs.buyer_avatar_url,
 		cs.item_id,cs.item_title,cs.item_image_url,cs.last_message,cs.last_message_at,cs.unread_count,
 		cs.account_role,cs.buyer_user_id,cs.seller_user_id,cs.role_item_id,cs.role_source,cs.auto_reply_mode
 		FROM chat_sessions cs JOIN cookies c ON c.id=cs.cookie_id
 		WHERE c.user_id=? AND cs.cookie_id=? AND cs.item_id=? AND TRIM(cs.chat_id)<>''
-			AND (cs.buyer_id IN (?,?) OR cs.seller_user_id IN (?,?))
+			AND (
+				(cs.account_role='buyer' AND (cs.seller_user_id IN (?,?) OR (TRIM(cs.seller_user_id)='' AND cs.buyer_id IN (?,?))))
+				OR (cs.account_role='unknown' AND cs.buyer_id IN (?,?))
+			)
 		ORDER BY cs.last_message_at DESC,cs.updated_at DESC LIMIT 1`,
-		userID, accountID, productID, normalizedPeer, peerWithSuffix, normalizedPeer, peerWithSuffix).
+		userID, accountID, productID, normalizedPeer, peerWithSuffix, normalizedPeer, peerWithSuffix, normalizedPeer, peerWithSuffix).
 		Scan(&session.CookieID, &session.ChatID, &session.BuyerID, &session.BuyerName, &session.BuyerAvatar,
 			&session.ItemID, &session.ItemTitle, &session.ItemImageURL, &session.LastMessage, &session.LastMessageAt, &session.UnreadCount,
 			&session.AccountRole, &session.BuyerUserID, &session.SellerUserID, &session.RoleItemID, &session.RoleSource, &session.AutoReplyMode)

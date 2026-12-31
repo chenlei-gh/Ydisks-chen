@@ -8,6 +8,7 @@ import (
 
 	chatapp "xianyu-go/internal/application/chat"
 	"xianyu-go/internal/auth"
+	"xianyu-go/internal/httpapi"
 )
 
 // startProactiveChatRequest 是主动开聊接口的具名 HTTP 请求体。
@@ -85,7 +86,7 @@ func (s *Server) startProactiveChat(w http.ResponseWriter, r *http.Request) {
 		Text:       request.Text,
 	})
 	if err != nil {
-		s.writeProactiveChatError(w, r, request.AccountID, err)
+		s.writeProactiveChatError(w, r, request.AccountID, result.Record.ChatID, err)
 		return
 	}
 	// response 是非敏感的主动开聊响应体。
@@ -115,36 +116,47 @@ func (s *Server) startProactiveChat(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeProactiveChatError 将应用层主动开聊错误映射为统一 HTTP 错误包与状态码。
-func (s *Server) writeProactiveChatError(w http.ResponseWriter, r *http.Request, accountID string, err error) {
+// 若会话已创建或已复用但后续步骤失败，在统一错误包的 details.chat_id 中返回会话标识以便续聊核对。
+func (s *Server) writeProactiveChatError(w http.ResponseWriter, r *http.Request, accountID, chatID string, err error) {
+	// writeError 根据是否存在已创建会话标识，决定使用带 details.chat_id 的统一错误包还是常规错误包。
+	writeError := func(status int, code, message string) {
+		// normalizedChatID 是去除首尾空白后的会话标识。
+		normalizedChatID := strings.TrimSpace(chatID)
+		if normalizedChatID != "" {
+			httpapi.WriteErrorDetails(w, status, code, message, "", map[string]any{"chat_id": normalizedChatID})
+			return
+		}
+		writeErrCode(w, status, code, message, "")
+	}
 	switch {
 	case errors.Is(err, chatapp.ErrProactiveInvalid), errors.Is(err, chatapp.ErrSendInvalidInput):
-		writeErrCode(w, http.StatusBadRequest, "chat_proactive_invalid", "主动开聊参数无效", "")
+		writeError(http.StatusBadRequest, "chat_proactive_invalid", "主动开聊参数无效")
 	case errors.Is(err, chatapp.ErrProactiveForbidden):
-		writeErrCode(w, http.StatusForbidden, "chat_session_forbidden", "无权操作该执行账号", "")
+		writeError(http.StatusForbidden, "chat_session_forbidden", "无权操作该执行账号")
 	case errors.Is(err, chatapp.ErrProactiveDuplicate):
-		writeErrCode(w, http.StatusConflict, "chat_proactive_duplicate", "同一商品与卖家已发起过主动开聊", "")
+		writeError(http.StatusConflict, "chat_proactive_duplicate", "同一商品与卖家已发起过主动开聊")
 	case errors.Is(err, chatapp.ErrOffline):
-		writeErrCode(w, http.StatusConflict, "chat_account_offline", "账号当前离线，无法发送消息", "")
+		writeError(http.StatusConflict, "chat_account_offline", "账号当前离线，无法发送消息")
 	case errors.Is(err, chatapp.ErrProactiveRateLimited):
-		writeErrCode(w, http.StatusTooManyRequests, "chat_proactive_rate_limited", "主动开聊触发冷却或配额上限，请稍后再试", "")
+		writeError(http.StatusTooManyRequests, "chat_proactive_rate_limited", "主动开聊触发冷却或配额上限，请稍后再试")
 	case errors.Is(err, chatapp.ErrProactiveRiskBlocked):
 		_ = s.recoverExpiredSession(r.Context(), strings.TrimSpace(accountID), err)
-		writeErrCode(w, http.StatusTooManyRequests, "chat_proactive_risk_blocked", "触发平台风控或会话失效，已暂停该账号主动开聊", "")
+		writeError(http.StatusTooManyRequests, "chat_proactive_risk_blocked", "触发平台风控或会话失效，已暂停该账号主动开聊")
 	case errors.Is(err, chatapp.ErrSessionCreatorUnavailable):
-		writeErrCode(w, http.StatusServiceUnavailable, "chat_session_creator_unavailable", "新建闲鱼会话能力尚未接入，且未找到可复用的已有会话", "")
+		writeError(http.StatusServiceUnavailable, "chat_session_creator_unavailable", "新建闲鱼会话能力尚未接入，且未找到可复用的已有会话")
 	case errors.Is(err, chatapp.ErrProactiveUnavailable), errors.Is(err, chatapp.ErrUnavailable):
-		writeErrCode(w, http.StatusServiceUnavailable, "chat_proactive_unavailable", "主动开聊服务未启用", "")
+		writeError(http.StatusServiceUnavailable, "chat_proactive_unavailable", "主动开聊服务未启用")
 	case errors.Is(err, chatapp.ErrProactiveSellerNotFound):
-		writeErrCode(w, http.StatusBadGateway, "chat_proactive_seller_not_found", "未能从商品详情获取卖家标识", "")
+		writeError(http.StatusBadGateway, "chat_proactive_seller_not_found", "未能从商品详情获取卖家标识")
 	case errors.Is(err, chatapp.ErrProactiveSellerLookup):
-		writeErrCode(w, http.StatusBadGateway, "chat_proactive_seller_lookup_failed", "读取商品详情卖家信息失败", "")
+		writeError(http.StatusBadGateway, "chat_proactive_seller_lookup_failed", "读取商品详情卖家信息失败")
 	case errors.Is(err, chatapp.ErrSendUncertain):
-		writeErrCode(w, http.StatusBadGateway, "chat_proactive_send_uncertain", "首条消息发送结果待确认，请先到闲鱼核对，避免重复发送", "")
+		writeError(http.StatusBadGateway, "chat_proactive_send_uncertain", "首条消息发送结果待确认，请先到闲鱼核对，避免重复发送")
 	case errors.Is(err, chatapp.ErrStatusSave):
-		writeErrCode(w, http.StatusInternalServerError, "chat_proactive_status_save_failed", "消息已发送但本地状态保存失败", "")
+		writeError(http.StatusInternalServerError, "chat_proactive_status_save_failed", "消息已发送但本地状态保存失败")
 	case errors.Is(err, chatapp.ErrProactiveSessionCreate):
-		writeErrCode(w, http.StatusBadGateway, "chat_proactive_session_create_failed", "创建闲鱼聊天会话失败", "")
+		writeError(http.StatusBadGateway, "chat_proactive_session_create_failed", "创建闲鱼聊天会话失败")
 	default:
-		writeErrCode(w, http.StatusBadGateway, "chat_proactive_send_failed", "发送主动开聊消息失败", "")
+		writeError(http.StatusBadGateway, "chat_proactive_send_failed", "发送主动开聊消息失败")
 	}
 }

@@ -13,7 +13,7 @@
   "mcp_file_list_tool": "file_list",
   "mcp_file_search_tool": "file_keyword_search",
   "mcp_directory_arg": "dir",
-  "mcp_keyword_arg": "keyword",
+  "mcp_keyword_arg": "key",
   "mcp_period_arg": "period",
   "mcp_pwd_arg": "pwd",
   "mcp_extra_args": {},

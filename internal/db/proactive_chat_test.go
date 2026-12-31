@@ -110,7 +110,88 @@ func TestProactiveChatReserveAndRateLimits(t *testing.T) {
 	}
 }
 
-// TestFindExistingSessionByPeerAndItem 验证用户归属隔离与 @goofish 后缀兼容查询。
+// TestProactiveChatQuotaCheckRiskBlockAndNormalization 验证前置预检、风控落库熔断、平台拒绝计入配额及 @goofish 归一化。
+func TestProactiveChatQuotaCheckRiskBlockAndNormalization(t *testing.T) {
+	// ctx 是本次测试的数据库操作上下文。
+	ctx := context.Background()
+	// database、dialect、err 是打开并迁移后的临时 SQLite 数据库连接与方言。
+	database, dialect, err := Open(ctx, filepath.Join(t.TempDir(), "proactive_quota.db"))
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
+	}
+	defer database.Close()
+	// store 是绑定临时 SQLite 数据库的仓储入口。
+	store := NewStore(database, dialect)
+	// baseUnix 是固定的基准测试时间（Unix 秒）。
+	baseUnix := int64(1700100000)
+
+	// checkErr 确认空库时 CheckQuota 放行。
+	if checkErr := store.ProactiveChat.CheckQuota(ctx, "acc-q", baseUnix, ProactiveChatPolicy{}); checkErr != nil {
+		t.Fatalf("空库前置预检应放行，实际: %v", checkErr)
+	}
+
+	// localFail、localErr 创建一条本地离线失败记录，验证其不占用冷却/小时/日配额。
+	localFail, localErr := store.ProactiveChat.Reserve(ctx, ProactiveChatReserveInput{
+		UserID: 1, CookieID: "acc-q", ItemID: "item-local", SellerID: "seller-local@goofish",
+		RequestKey: "req-local", NowUnix: baseUnix,
+	})
+	if localErr != nil || localFail.Record.SellerID != "seller-local" {
+		t.Fatalf("预留应归一化 @goofish 并成功: res=%+v err=%v", localFail, localErr)
+	}
+	// markLocalErr 将该记录更新为本地离线失败。
+	if markLocalErr := store.ProactiveChat.UpdateStatus(ctx, localFail.Record.ID, ProactiveChatStatusFailed, "", "", "account_offline", baseUnix+1); markLocalErr != nil {
+		t.Fatalf("标记本地离线失败异常: %v", markLocalErr)
+	}
+	// afterLocalErr 验证本地离线失败不会触发冷却拦截。
+	if afterLocalErr := store.ProactiveChat.CheckQuota(ctx, "acc-q", baseUnix+2, ProactiveChatPolicy{}); afterLocalErr != nil {
+		t.Fatalf("本地离线失败不应计入配额，实际: %v", afterLocalErr)
+	}
+
+	// rejected、rejErr 创建一条被平台明确拒绝的记录，验证其计入冷却配额。
+	rejected, rejErr := store.ProactiveChat.Reserve(ctx, ProactiveChatReserveInput{
+		UserID: 1, CookieID: "acc-q", ItemID: "item-rej", SellerID: "seller-rej@GOOFISH",
+		RequestKey: "req-rej", NowUnix: baseUnix + 5,
+	})
+	if rejErr != nil || rejected.Record.SellerID != "seller-rej" {
+		t.Fatalf("预留应大小写不敏感归一化 @GOOFISH: res=%+v err=%v", rejected, rejErr)
+	}
+	// markRejErr 将该记录标记为平台明确拒绝。
+	if markRejErr := store.ProactiveChat.UpdateStatus(ctx, rejected.Record.ID, ProactiveChatStatusFailed, "cid-rej@goofish", "", ProactiveChatErrorPlatformRejected, baseUnix+6); markRejErr != nil {
+		t.Fatalf("标记平台拒绝状态异常: %v", markRejErr)
+	}
+	// loadedRej、loadRejErr 验证会话 ID 中的 @goofish 也被归一化。
+	loadedRej, loadRejErr := store.ProactiveChat.GetByRequestKey(ctx, 1, "req-rej")
+	if loadRejErr != nil || loadedRej.ChatID != "cid-rej" {
+		t.Fatalf("期望 ChatID 已归一化为 cid-rej: rec=%+v err=%v", loadedRej, loadRejErr)
+	}
+	// cooldownErr 验证 platform_rejected 会触发账号冷却拦截。
+	if cooldownErr := store.ProactiveChat.CheckQuota(ctx, "acc-q", baseUnix+10, ProactiveChatPolicy{}); !errors.Is(cooldownErr, ErrProactiveChatCooldown) {
+		t.Fatalf("platform_rejected 应计入冷却配额，实际: %v", cooldownErr)
+	}
+
+	// riskRec、riskErr 验证前置风控通过 RecordRiskBlock 立即落库熔断。
+	riskRec, riskErr := store.ProactiveChat.RecordRiskBlock(ctx, ProactiveChatRiskBlockInput{
+		UserID: 1, CookieID: "acc-q", ItemID: "item-risk", SellerID: "seller-risk@goofish",
+		RequestKey: "req-risk", ErrorKind: "risk_verification", NowUnix: baseUnix + 20,
+	})
+	if riskErr != nil || riskRec.Status != ProactiveChatStatusBlockedRisk || riskRec.SellerID != "seller-risk" {
+		t.Fatalf("RecordRiskBlock 落库异常: rec=%+v err=%v", riskRec, riskErr)
+	}
+	// blockedErr 验证熔断记录写入后 CheckQuota 立即返回风控熔断。
+	if blockedErr := store.ProactiveChat.CheckQuota(ctx, "acc-q", baseUnix+25, ProactiveChatPolicy{}); !errors.Is(blockedErr, ErrProactiveChatRiskBlocked) {
+		t.Fatalf("期望 CheckQuota 返回风控熔断，实际: %v", blockedErr)
+	}
+	// updatedRisk、updateRiskErr 验证相同 user_id + request_key 会更新既有熔断记录而非冲突失败。
+	updatedRisk, updateRiskErr := store.ProactiveChat.RecordRiskBlock(ctx, ProactiveChatRiskBlockInput{
+		UserID: 1, CookieID: "acc-q", ItemID: "item-risk", SellerID: "seller-risk",
+		RequestKey: "req-risk", ErrorKind: "session_expired", NowUnix: baseUnix + 30,
+	})
+	if updateRiskErr != nil || updatedRisk.ID != riskRec.ID || updatedRisk.ErrorKind != "session_expired" {
+		t.Fatalf("同 request_key 更新熔断记录异常: rec=%+v err=%v", updatedRisk, updateRiskErr)
+	}
+}
+
+// TestFindExistingSessionByPeerAndItem 验证用户归属隔离、排除卖家角色与 @goofish 后缀兼容查询。
 func TestFindExistingSessionByPeerAndItem(t *testing.T) {
 	// ctx 是本次测试的数据库操作上下文。
 	ctx := context.Background()
@@ -130,7 +211,7 @@ func TestFindExistingSessionByPeerAndItem(t *testing.T) {
 	if _, execErr := store.DB.ExecContext(ctx, `INSERT INTO cookies (id, user_id, value) VALUES (?, ?, ?)`, "acc-1", int64(7), "dummy"); execErr != nil {
 		t.Fatalf("插入测试账号失败: %v", execErr)
 	}
-	// upsertErr 插入带 @goofish 后缀对端 ID 的会话。
+	// upsertErr 插入带 @goofish 后缀对端 ID 的历史会话（account_role 默认为 unknown）。
 	if upsertErr := store.Chats.UpsertSession(ctx, ChatSession{
 		CookieID: "acc-1", ChatID: "cid-100", BuyerID: "seller-99@goofish", ItemID: "item-88",
 		ItemTitle: "测试商品", LastMessage: "你好", LastMessageAt: 1700000000000,
@@ -142,8 +223,116 @@ func TestFindExistingSessionByPeerAndItem(t *testing.T) {
 	if findErr != nil || found == nil || found.ChatID != "cid-100" {
 		t.Fatalf("期望命中既有会话: found=%+v err=%v", found, findErr)
 	}
+	// sellerRoleErr 插入己方作为卖家的同商品会话（经 SaveMessage 持久化角色字段），验证不会误命中主动开聊。
+	if _, _, sellerRoleErr := store.Chats.SaveMessage(ctx, ChatSession{
+		CookieID: "acc-1", ChatID: "cid-seller", BuyerID: "buyer-55", ItemID: "item-own",
+		AccountRole: "seller", BuyerUserID: "buyer-55", SellerUserID: "self-1", RoleItemID: "item-own",
+		LastMessage: "在吗", LastMessageAt: 1700000000100,
+	}, ChatMessage{
+		CookieID: "acc-1", ChatID: "cid-seller", MessageKey: "mk-seller-1",
+		Direction: "incoming", SenderID: "buyer-55", MessageType: "text", Content: "在吗",
+		Status: "sent", SentAt: 1700000000100,
+	}, false); sellerRoleErr != nil {
+		t.Fatalf("插入卖家角色会话失败: %v", sellerRoleErr)
+	}
+	// ownErr 校验己方作为卖家的同商品会话不会被查询为可复用目标。
+	if _, ownErr := store.Chats.FindExistingSessionByPeerAndItem(ctx, 7, "acc-1", "self-1", "item-own"); !errors.Is(ownErr, ErrNotFound) {
+		t.Fatalf("己方作为卖家的会话不应被复用，实际: %v", ownErr)
+	}
+	// buyerRoleErr 插入明确标记为 buyer 的主动开聊会话，验证按 seller_user_id 精确命中。
+	if _, _, buyerRoleErr := store.Chats.SaveMessage(ctx, ChatSession{
+		CookieID: "acc-1", ChatID: "cid-buyer", BuyerID: "target-77", ItemID: "item-buy",
+		AccountRole: "buyer", BuyerUserID: "self-1", SellerUserID: "target-77@goofish", RoleItemID: "item-buy",
+		RoleSource: "proactive_outreach", AutoReplyMode: "manual",
+		LastMessage: "还在吗", LastMessageAt: 1700000000200,
+	}, ChatMessage{
+		CookieID: "acc-1", ChatID: "cid-buyer", MessageKey: "mk-buyer-1",
+		Direction: "outgoing", SenderID: "self-1", MessageType: "text", Content: "还在吗",
+		Status: "sent", SentAt: 1700000000200,
+	}, false); buyerRoleErr != nil {
+		t.Fatalf("插入买家角色会话失败: %v", buyerRoleErr)
+	}
+	// foundBuyer、findBuyerErr 校验按目标卖家精确命中。
+	foundBuyer, findBuyerErr := store.Chats.FindExistingSessionByPeerAndItem(ctx, 7, "acc-1", "target-77", "item-buy")
+	if findBuyerErr != nil || foundBuyer == nil || foundBuyer.ChatID != "cid-buyer" {
+		t.Fatalf("期望命中 buyer 角色会话: found=%+v err=%v", foundBuyer, findBuyerErr)
+	}
 	// otherErr 验证不同用户不可越权读取他人会话。
 	if _, otherErr := store.Chats.FindExistingSessionByPeerAndItem(ctx, 8, "acc-1", "seller-99", "item-88"); !errors.Is(otherErr, ErrNotFound) {
 		t.Fatalf("跨用户查询应返回 ErrNotFound，实际: %v", otherErr)
+	}
+}
+
+// TestSaveMessagePersistsProactiveBuyerRoleAndManualMode 验证 SaveMessage 新建会话持久化 buyer 角色与 manual 模式且不被后续更新清空。
+func TestSaveMessagePersistsProactiveBuyerRoleAndManualMode(t *testing.T) {
+	// ctx 是本次测试的数据库操作上下文。
+	ctx := context.Background()
+	// database、dialect、err 是打开并迁移后的临时 SQLite 数据库连接与方言。
+	database, dialect, err := Open(ctx, filepath.Join(t.TempDir(), "save_msg_role.db"))
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
+	}
+	defer database.Close()
+	// store 是绑定临时 SQLite 数据库的仓储入口。
+	store := NewStore(database, dialect)
+	// userErr 创建测试用户。
+	if _, userErr := store.DB.ExecContext(ctx, `INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, ?)`, int64(9), "role-owner", "role@example.invalid", "hash"); userErr != nil {
+		t.Fatalf("插入测试用户失败: %v", userErr)
+	}
+	// cookieErr 创建测试账号。
+	if _, cookieErr := store.DB.ExecContext(ctx, `INSERT INTO cookies (id, user_id, value) VALUES (?, ?, ?)`, "acc-role", int64(9), "dummy"); cookieErr != nil {
+		t.Fatalf("插入测试账号失败: %v", cookieErr)
+	}
+	// session 是主动开聊新建的买家会话元数据。
+	session := ChatSession{
+		CookieID: "acc-role", ChatID: "cid-proactive-1", BuyerID: "seller-42", ItemID: "item-42",
+		AccountRole: "buyer", BuyerUserID: "self-9", SellerUserID: "seller-42",
+		RoleItemID: "item-42", RoleSource: "proactive_outreach", AutoReplyMode: "manual",
+		LastMessage: "你好", LastMessageAt: 1700000001000,
+	}
+	// firstMsg 是首条主动开聊外发消息。
+	firstMsg := ChatMessage{
+		CookieID: "acc-role", ChatID: "cid-proactive-1", MessageKey: "mk-1",
+		Direction: "outgoing", SenderID: "self-9", MessageType: "text", Content: "你好",
+		Status: "sending", SentAt: 1700000001000,
+	}
+	// saveErr 执行首次落库。
+	if _, _, saveErr := store.Chats.SaveMessage(ctx, session, firstMsg, false); saveErr != nil {
+		t.Fatalf("首次 SaveMessage 失败: %v", saveErr)
+	}
+	// sessions、listErr 读取持久化后的会话列表并校验字段。
+	sessions, listErr := store.Chats.ListSessions(ctx, 9, "acc-role", 10)
+	if listErr != nil || len(sessions) != 1 {
+		t.Fatalf("读取新建会话失败: sessions=%+v err=%v", sessions, listErr)
+	}
+	// loaded 是新建会话的持久化快照。
+	loaded := sessions[0]
+	if loaded.AccountRole != "buyer" || loaded.AutoReplyMode != "manual" ||
+		loaded.BuyerUserID != "self-9" || loaded.SellerUserID != "seller-42" ||
+		loaded.RoleItemID != "item-42" || loaded.RoleSource != "proactive_outreach" {
+		t.Fatalf("新建会话角色或模式未按预期持久化: %+v", loaded)
+	}
+	// secondMsg 是同一商品下的卖家回复，验证不会重置 role_item_id/account_role/auto_reply_mode。
+	secondMsg := ChatMessage{
+		CookieID: "acc-role", ChatID: "cid-proactive-1", MessageKey: "mk-2",
+		Direction: "incoming", SenderID: "seller-42", MessageType: "text", Content: "在的",
+		Status: "sent", SentAt: 1700000002000,
+	}
+	// secondErr 保存同商品续聊消息落库时的数据库错误。
+	if _, _, secondErr := store.Chats.SaveMessage(ctx, ChatSession{
+		CookieID: "acc-role", ChatID: "cid-proactive-1", BuyerID: "seller-42", ItemID: "item-42",
+		LastMessage: "在的", LastMessageAt: 1700000002000,
+	}, secondMsg, true); secondErr != nil {
+		t.Fatalf("同商品续聊 SaveMessage 失败: %v", secondErr)
+	}
+	// afterSessions、afterErr 校验后续同商品消息后字段仍保持不变。
+	afterSessions, afterErr := store.Chats.ListSessions(ctx, 9, "acc-role", 10)
+	if afterErr != nil || len(afterSessions) != 1 {
+		t.Fatalf("复读会话失败: sessions=%+v err=%v", afterSessions, afterErr)
+	}
+	// after 是同商品续聊后的会话快照。
+	after := afterSessions[0]
+	if after.AccountRole != "buyer" || after.AutoReplyMode != "manual" || after.RoleSource != "proactive_outreach" {
+		t.Fatalf("同商品续聊不应清空主动开聊角色与模式: %+v", after)
 	}
 }

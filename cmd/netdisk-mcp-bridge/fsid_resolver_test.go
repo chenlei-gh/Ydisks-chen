@@ -169,7 +169,7 @@ func TestFSIDSearchFallbackAndExplicitOverride(t *testing.T) {
 		case "file_list":
 			return fakeToolResponse(t, fakeStructuredResult(map[string]any{"list": []any{}}))
 		case "file_keyword_search":
-			if request.Params.Arguments["keyword"] != "a.zip" {
+			if request.Params.Arguments["key"] != "a.zip" {
 				t.Errorf("搜索关键词不是目标文件名: %+v", request.Params.Arguments)
 			}
 			return fakeToolResponse(t, fakeStructuredResult(map[string]any{

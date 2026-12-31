@@ -47,16 +47,17 @@ func (d *messageDispatcher) canAutoReply(ctx context.Context, message ChatMessag
 		d.logger.Warn("读取聊天会话角色失败，跳过自动回复", "chat_id", message.ChatID)
 		return false
 	}
-	// localAllowed、localHandled 表示本地商品归属是否已经给出确定的自动回复结论；任何角色都必须先通过本地商品库门禁。
+	// 已持久化的买家角色或人工接管模式具有最高优先级，无需再查本地商品归属即直接禁止自动回复。
+	if session.AccountRole == "buyer" || session.AutoReplyMode == "manual" {
+		return false
+	}
+	// localAllowed、localHandled 表示本地商品归属是否已经给出确定的自动回复结论；未知或卖家角色仍须通过本地商品库门禁。
 	localAllowed, localHandled := d.resolveLocalItemOwnership(ctx, message, session, roleStore, selfID)
 	if !localHandled || !localAllowed {
 		return false
 	}
 	if session.AccountRole == "seller" {
 		return isSelfUserID(session.SellerUserID, selfID)
-	}
-	if session.AccountRole == "buyer" {
-		return false
 	}
 	// 未知角色经本地商品归属写入 seller 后，允许当前账号继续执行自动回复。
 	return isSelfUserID(selfID, protocol.TransCookies(d.currentCookie())["unb"])

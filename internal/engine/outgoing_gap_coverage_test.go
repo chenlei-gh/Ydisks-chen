@@ -530,3 +530,16 @@ func TestSendTextWithoutConnectionAndNilClassification(t *testing.T) {
 		t.Fatal("空错误分类结果应为空")
 	}
 }
+
+// TestClassifyPlatformSendErrorPreservesSendError 验证平台拒绝时同时保留 automation.ErrMessageNotSent 与底层 *ws.SendError。
+func TestClassifyPlatformSendErrorPreservesSendError(t *testing.T) {
+	// rejected 是模拟平台 403 拒绝的协议发送错误。
+	rejected := &ws.SendError{Code: 403, Kind: ws.SendRejected, Err: errors.New("forbidden")}
+	// classified 是经过协调器分类后的复合错误。
+	classified := classifyPlatformSendError(rejected)
+	// parsed 接收从错误链提取的底层 *ws.SendError。
+	var parsed *ws.SendError
+	if !errors.Is(classified, automation.ErrMessageNotSent) || !errors.As(classified, &parsed) || parsed.Code != 403 {
+		t.Fatalf("分类后的错误必须同时保留 ErrMessageNotSent 与 *ws.SendError: classified=%v parsed=%+v", classified, parsed)
+	}
+}

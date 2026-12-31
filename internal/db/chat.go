@@ -486,13 +486,18 @@ func (s *ChatStore) SaveMessage(ctx context.Context, session ChatSession, messag
 	// first. Insert an empty shell without touching an existing conversation.
 	// sessionPrefix 用于本次流程后续判断的会话Prefix
 	sessionPrefix := dialectInsertIgnorePrefix(s.Dialect)
-	// sessionInsert 用于本次流程后续判断的会话Insert
+	// accountRole 与 autoReplyMode 是规范化后的新建会话账号角色与自动回复模式，未指定时回退数据库默认值。
+	accountRole, autoReplyMode := normalizeNewSessionRoleAndMode(session.AccountRole, session.AutoReplyMode)
+	// sessionInsert 用于新建会话壳，同时落库调用方明确指定的主动开聊角色与接管模式，避免后续更新覆盖。
 	sessionInsert := sessionPrefix + ` INTO chat_sessions
-		(cookie_id,chat_id,buyer_id,buyer_name,buyer_avatar_url,item_id,item_title,item_image_url,last_message,last_message_at,unread_count,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)` + dialectInsertIgnore(s.Dialect, []string{"cookie_id", "chat_id"})
+		(cookie_id,chat_id,buyer_id,buyer_name,buyer_avatar_url,item_id,item_title,item_image_url,account_role,buyer_user_id,seller_user_id,role_item_id,role_source,auto_reply_mode,last_message,last_message_at,unread_count,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)` + dialectInsertIgnore(s.Dialect, []string{"cookie_id", "chat_id"})
 	if // err 用于本次流程后续判断的err
 	_, err := tx.ExecContext(ctx, sessionInsert, session.CookieID, session.ChatID, session.BuyerID,
-		session.BuyerName, session.BuyerAvatar, session.ItemID, session.ItemTitle, session.ItemImageURL, "", int64(0), 0, now, now); err != nil {
+		session.BuyerName, session.BuyerAvatar, session.ItemID, session.ItemTitle, session.ItemImageURL,
+		accountRole, strings.TrimSpace(session.BuyerUserID), strings.TrimSpace(session.SellerUserID),
+		strings.TrimSpace(session.RoleItemID), strings.TrimSpace(session.RoleSource), autoReplyMode,
+		"", int64(0), 0, now, now); err != nil {
 		return nil, false, fmt.Errorf("建立聊天会话: %w", err)
 	}
 	// userHiddenAt 和 messagesClearedAt 分别是本地观察截止线与平台历史永久水位。

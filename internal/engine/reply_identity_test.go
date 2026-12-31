@@ -219,12 +219,15 @@ func TestReplyIdentityKnownRolesSkipPlatform(t *testing.T) {
 		name string
 		// accountRole 是已持久化的会话角色。
 		accountRole string
+		// autoReplyMode 是已持久化的会话自动回复模式。
+		autoReplyMode string
 		// owned 表示本地商品库是否仍有该商品。
 		owned bool
 		// allow 是自动回复预期结果。
 		allow bool
 	}{
 		{name: "卖家且本地存在", accountRole: "seller", owned: true, allow: true},
+		{name: "卖家但人工接管", accountRole: "seller", autoReplyMode: "manual", owned: true, allow: false},
 		{name: "卖家但本地缺失", accountRole: "seller", owned: false, allow: false},
 		{name: "买家且本地存在", accountRole: "buyer", owned: true, allow: false},
 		{name: "买家且本地缺失", accountRole: "buyer", owned: false, allow: false},
@@ -232,8 +235,8 @@ func TestReplyIdentityKnownRolesSkipPlatform(t *testing.T) {
 	// testCase 表示一组已知角色与本地商品存在性的门禁输入。
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			// role 保存与当前商品绑定的完整参与方结论。
-			role := db.ChatSession{CookieID: "cid", ChatID: "chat", ItemID: "item", AccountRole: testCase.accountRole, BuyerUserID: "buyer", SellerUserID: "self", RoleItemID: "item", RoleSource: "local_item"}
+			// role 保存与当前商品绑定的完整参与方结论及自动回复模式。
+			role := db.ChatSession{CookieID: "cid", ChatID: "chat", ItemID: "item", AccountRole: testCase.accountRole, AutoReplyMode: testCase.autoReplyMode, BuyerUserID: "buyer", SellerUserID: "self", RoleItemID: "item", RoleSource: "local_item"}
 			// observer 返回已持久化角色，并提供本地商品存在性结论。
 			observer := &localOwnershipHandlerFixture{roleHandlerFixture: &roleHandlerFixture{recordingHandler: &recordingHandler{}, role: role}, owned: testCase.owned}
 			// dispatcher 不再装配商品详情接口，证明已知角色也不具备外部回退。

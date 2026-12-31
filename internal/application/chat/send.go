@@ -389,14 +389,14 @@ func (s *Service) sendText(ctx context.Context, input OutgoingInput, recordManua
 			// uncertain 保存本地未知结果状态写入结果。
 			uncertain, _ := s.outgoing.SetOutgoingStatus(statusCtx, session.AccountID, message.MessageKey, "uncertain")
 			statusCancel()
-			return messagePointer(uncertain, message), fmt.Errorf("%w: %v", ErrSendUncertain, sendErr)
+			return messagePointer(uncertain, message), fmt.Errorf("%w: %w", ErrSendUncertain, sendErr)
 		}
 		// failed 保存平台发送失败后的本地状态；状态保存失败不覆盖原始发送错误。
 		statusCtx, statusCancel := outgoingStatusContext(ctx)
 		// failed 保存平台发送失败后写入的最新消息状态，写入失败时仍保留原始发送错误。
 		failed, _ := s.outgoing.SetOutgoingStatus(statusCtx, session.AccountID, message.MessageKey, "failed")
 		statusCancel()
-		return messagePointer(failed, message), fmt.Errorf("%w: %v", ErrSend, sendErr)
+		return messagePointer(failed, message), fmt.Errorf("%w: %w", ErrSend, sendErr)
 	}
 	// 平台已明确返回成功后，人工文字回复才追加到 AI 历史；记录失败只告警，绝不把成功发送变成可重试错误。
 	if recordManualContext && session.ItemID != "" && session.PeerUserID != "" {

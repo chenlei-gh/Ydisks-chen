@@ -229,7 +229,8 @@ func classifyPlatformSendError(err error) error {
 	// kind 保存协议层已经判定的发送结果分类。
 	kind := ws.SendResultKind(err)
 	if kind == ws.SendNotSent || kind == ws.SendRejected {
-		return fmt.Errorf("%w: %v", automation.ErrMessageNotSent, err)
+		// 使用双 %w 同时保留自动化未发送语义与底层 *ws.SendError（含平台 4xx/风控状态码）。
+		return fmt.Errorf("%w: %w", automation.ErrMessageNotSent, err)
 	}
 	return err
 }

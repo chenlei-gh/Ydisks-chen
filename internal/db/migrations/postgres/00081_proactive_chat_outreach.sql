@@ -26,5 +26,5 @@ CREATE INDEX idx_proactive_chat_cookie_target ON proactive_chat_outreach(cookie_
 -- +goose Down
 DROP INDEX IF EXISTS idx_proactive_chat_cookie_target;
 DROP INDEX IF EXISTS idx_proactive_chat_cookie_created;
-DROP INDEX IF EXISTS IF EXISTS uk_proactive_chat_user_request_key;
+DROP INDEX IF EXISTS uk_proactive_chat_user_request_key;
 DROP TABLE proactive_chat_outreach;

@@ -152,13 +152,71 @@ func NewChatExistingSessionFinder(store *db.Store) chatapp.ExistingSessionFinder
 	return ChatExistingSessionFinder{store: store}
 }
 
+// ChatAccountSelfReader 从账号持久化凭证中仅提取非敏感平台用户 ID（unb），绝不返回或记录 Cookie/Token。
+type ChatAccountSelfReader struct {
+	// store 提供账号凭证锁与运行时凭证读取能力。
+	store *db.Store
+}
+
+// NewChatAccountSelfReader 创建主动开聊防自聊所需的自身平台用户 ID 读取适配器。
+func NewChatAccountSelfReader(store *db.Store) *ChatAccountSelfReader {
+	return &ChatAccountSelfReader{store: store}
+}
+
+// ReadSelfPlatformUserID 返回指定执行账号自身的非敏感平台用户标识（已去除 @goofish 后缀）。
+func (r *ChatAccountSelfReader) ReadSelfPlatformUserID(ctx context.Context, accountID string) (string, error) {
+	if r == nil || r.store == nil || r.store.Cookies == nil {
+		return "", errors.New("账号自身身份读取适配器未初始化")
+	}
+	// normalizedAccountID 是去除首尾空白后的账号定位标识。
+	normalizedAccountID := strings.TrimSpace(accountID)
+	if normalizedAccountID == "" {
+		return "", errors.New("账号标识不能为空")
+	}
+	// unlock 仅保护凭证快照读取，锁内不含外部 I/O。
+	unlock := r.store.LockAccountCredentials(normalizedAccountID)
+	// runtimeData、loadErr 保存仅用于提取 unb 的凭证视图，绝不外传明文凭证。
+	runtimeData, loadErr := r.store.Cookies.GetCookiePlatformRuntimeData(ctx, normalizedAccountID)
+	unlock()
+	if loadErr != nil {
+		return "", fmt.Errorf("读取账号自身身份失败: %w", loadErr)
+	}
+	if !hasStoredCredential(runtimeData) {
+		return "", errors.New("账号凭证不可用")
+	}
+	// selfUserID 是从 Cookie 中提取并归一化后的非敏感平台用户标识。
+	selfUserID := normalizeProactiveAdapterGoofishID(AccountIDFromCookie(runtimeData.Value))
+	if selfUserID == "" {
+		return "", errors.New("未从账号凭证中解析出平台用户标识")
+	}
+	return selfUserID, nil
+}
+
+// normalizeProactiveAdapterGoofishID 去除平台用户或会话标识末尾的 @goofish 后缀。
+func normalizeProactiveAdapterGoofishID(raw string) string {
+	// trimmed 是去除首尾空白后的原始标识。
+	trimmed := strings.TrimSpace(raw)
+	// lower 是用于大小写不敏感后缀判断的小写副本。
+	lower := strings.ToLower(trimmed)
+	if strings.HasSuffix(lower, "@goofish") {
+		return strings.TrimSpace(trimmed[:len(trimmed)-len("@goofish")])
+	}
+	return trimmed
+}
+
 // FindExistingSessionByPeerAndItem 查询同用户账号下匹配卖家和商品的已有会话。
+// 额外校验账号角色不为 seller 且对端用户 ID 精确等于目标卖家，防止复用自己商品下的买家会话。
 func (f ChatExistingSessionFinder) FindExistingSessionByPeerAndItem(ctx context.Context, userID int64, accountID, peerUserID, itemID string) (chatapp.Session, bool, error) {
 	if f.store == nil || f.store.Chats == nil {
 		return chatapp.Session{}, false, chatapp.ErrProactiveRecordNotFound
 	}
+	// expectedPeer 是归一化后的目标卖家标识。
+	expectedPeer := normalizeProactiveAdapterGoofishID(peerUserID)
+	if expectedPeer == "" {
+		return chatapp.Session{}, false, chatapp.ErrProactiveRecordNotFound
+	}
 	// found、err 是本地会话查询结果。
-	found, err := f.store.Chats.FindExistingSessionByPeerAndItem(ctx, userID, accountID, peerUserID, itemID)
+	found, err := f.store.Chats.FindExistingSessionByPeerAndItem(ctx, userID, accountID, expectedPeer, itemID)
 	if errors.Is(err, db.ErrNotFound) {
 		return chatapp.Session{}, false, chatapp.ErrProactiveRecordNotFound
 	}
@@ -168,8 +226,22 @@ func (f ChatExistingSessionFinder) FindExistingSessionByPeerAndItem(ctx context.
 	if found == nil || strings.TrimSpace(found.ChatID) == "" {
 		return chatapp.Session{}, false, chatapp.ErrProactiveRecordNotFound
 	}
+	// 严禁把己方作为卖家的会话误当作主动开聊的目标卖家会话。
+	if strings.EqualFold(strings.TrimSpace(found.AccountRole), "seller") {
+		return chatapp.Session{}, false, chatapp.ErrProactiveRecordNotFound
+	}
+	// peer 优先取明确记录的卖家用户 ID，缺失时再回退历史会话的 BuyerID 字段。
+	peer := normalizeProactiveAdapterGoofishID(found.SellerUserID)
+	if peer == "" {
+		peer = normalizeProactiveAdapterGoofishID(found.BuyerID)
+	}
+	if peer == "" || peer != expectedPeer {
+		return chatapp.Session{}, false, chatapp.ErrProactiveRecordNotFound
+	}
+	// chatID 是归一化后的会话标识，避免带 @goofish 后缀导致会话分裂。
+	chatID := normalizeProactiveAdapterGoofishID(found.ChatID)
 	return chatapp.Session{
-		AccountID: found.CookieID, ChatID: found.ChatID, PeerUserID: found.BuyerID,
+		AccountID: found.CookieID, ChatID: chatID, PeerUserID: peer,
 		PeerName: found.BuyerName, PeerAvatar: found.BuyerAvatar,
 		AccountRole: found.AccountRole, AutoReplyMode: found.AutoReplyMode,
 		BuyerUserID: found.BuyerUserID, SellerUserID: found.SellerUserID,
@@ -206,6 +278,29 @@ func (r ProactiveOutreachRepository) GetByRequestKey(ctx context.Context, userID
 	return toProactiveChatAppRecord(rec), nil
 }
 
+// CheckQuota 在调用任何平台接口前只读检查账号级风控熔断和冷却/小时/日限流。
+func (r ProactiveOutreachRepository) CheckQuota(ctx context.Context, accountID string, nowUnix int64) error {
+	// err 保存数据库只读预检结果。
+	err := r.store.ProactiveChat.CheckQuota(ctx, accountID, nowUnix, db.ProactiveChatPolicy{})
+	if err != nil {
+		return mapProactiveQuotaError(err)
+	}
+	return nil
+}
+
+// RecordRiskBlock 在详情等前置阶段触发风控时立刻写入 blocked_risk 熔断记录。
+func (r ProactiveOutreachRepository) RecordRiskBlock(ctx context.Context, input chatapp.ProactiveOutreachRiskBlockInput) (chatapp.ProactiveOutreachRecord, error) {
+	// rec、err 保存数据库落库熔断记录结果。
+	rec, err := r.store.ProactiveChat.RecordRiskBlock(ctx, db.ProactiveChatRiskBlockInput{
+		UserID: input.UserID, CookieID: input.AccountID, ItemID: input.ItemID,
+		SellerID: input.SellerID, RequestKey: input.RequestKey, ErrorKind: input.ErrorKind, NowUnix: input.NowUnix,
+	})
+	if err != nil {
+		return chatapp.ProactiveOutreachRecord{}, err
+	}
+	return toProactiveChatAppRecord(rec), nil
+}
+
 // Reserve 原子预留主动开聊配额，并把数据库频控/熔断错误映射为应用层哨兵错误。
 func (r ProactiveOutreachRepository) Reserve(ctx context.Context, input chatapp.ProactiveOutreachReserveInput) (chatapp.ProactiveOutreachRecord, bool, error) {
 	// res、err 保存单事务预留结果。
@@ -214,20 +309,25 @@ func (r ProactiveOutreachRepository) Reserve(ctx context.Context, input chatapp.
 		SellerID: input.SellerID, RequestKey: input.RequestKey, NowUnix: input.NowUnix,
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, db.ErrProactiveChatDuplicate):
-			return chatapp.ProactiveOutreachRecord{}, false, fmt.Errorf("%w: %v", chatapp.ErrProactiveDuplicate, err)
-		case errors.Is(err, db.ErrProactiveChatRiskBlocked):
-			return chatapp.ProactiveOutreachRecord{}, false, fmt.Errorf("%w: %v", chatapp.ErrProactiveRiskBlocked, err)
-		case errors.Is(err, db.ErrProactiveChatCooldown),
-			errors.Is(err, db.ErrProactiveChatHourlyLimit),
-			errors.Is(err, db.ErrProactiveChatDailyLimit):
-			return chatapp.ProactiveOutreachRecord{}, false, fmt.Errorf("%w: %v", chatapp.ErrProactiveRateLimited, err)
-		default:
-			return chatapp.ProactiveOutreachRecord{}, false, err
-		}
+		return chatapp.ProactiveOutreachRecord{}, false, mapProactiveQuotaError(err)
 	}
 	return toProactiveChatAppRecord(res.Record), res.Existing, nil
+}
+
+// mapProactiveQuotaError 将数据库层主动开聊防重、熔断和频控错误统一映射为应用层哨兵错误。
+func mapProactiveQuotaError(err error) error {
+	switch {
+	case errors.Is(err, db.ErrProactiveChatDuplicate):
+		return fmt.Errorf("%w: %v", chatapp.ErrProactiveDuplicate, err)
+	case errors.Is(err, db.ErrProactiveChatRiskBlocked):
+		return fmt.Errorf("%w: %v", chatapp.ErrProactiveRiskBlocked, err)
+	case errors.Is(err, db.ErrProactiveChatCooldown),
+		errors.Is(err, db.ErrProactiveChatHourlyLimit),
+		errors.Is(err, db.ErrProactiveChatDailyLimit):
+		return fmt.Errorf("%w: %v", chatapp.ErrProactiveRateLimited, err)
+	default:
+		return err
+	}
 }
 
 // UpdateStatus 回写主动开聊记录状态。
@@ -247,3 +347,5 @@ func toProactiveChatAppRecord(rec db.ProactiveChatRecord) chatapp.ProactiveOutre
 
 // 编译期验证适配器满足应用层端口。
 var _ chatapp.SellerItemDetailReader = (*ChatItemSellerReader)(nil)
+var _ chatapp.SelfPlatformUserReader = (*ChatAccountSelfReader)(nil)
+var _ chatapp.ProactiveOutreachStore = ProactiveOutreachRepository{}

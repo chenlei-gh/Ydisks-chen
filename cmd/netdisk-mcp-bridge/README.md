@@ -56,12 +56,12 @@ Streamable HTTP 模式继续支持 `application/json` 和一次性的 `text/even
   "mcp_file_list_tool": "file_list",
   "mcp_file_search_tool": "file_keyword_search",
   "mcp_directory_arg": "dir",
-  "mcp_keyword_arg": "keyword"
+  "mcp_keyword_arg": "key"
 }
 ```
 
 - `item_path_map` 仍填写网盘绝对路径，例如 `/原创资料/示例.zip`。客户端先以父目录调用 `file_list`（默认参数 `dir`），按完整路径优先、唯一文件名兜底匹配 `fsid`/`fs_id`/`fsId`。
-- 列表未命中时，以文件名调用一次 `file_keyword_search`（默认参数 `keyword`）再次匹配。多个不同 fsid 的同名结果会拒绝自动选择，不会随机发错文件；工具调用失败与“未命中”不同，不会无意义地继续扇出请求。
+- 列表未命中时，以文件名调用一次 `file_keyword_search`（默认参数 `key`）再次匹配。多个不同 fsid 的同名结果会拒绝自动选择，不会随机发错文件；工具调用失败与“未命中”不同，不会无意义地继续扇出请求。
 - 成功后发送的 `fsid_list` 是 **JSON 数组字符串**，例如 `["9007199254740993"]`，不是数字数组或裸数字。JSON 解码使用精确数字模式，避免大 fsid 被浮点数舍入。
 - 解析结果按规范化路径写入默认最多 128 条的 FIFO 内存缓存，`fsid_cache_size` 可调；进程重启后缓存自动重建。缓存命中不会重复调用列表或搜索。
 - 已知文件标识时，在 `item_share_overrides` 中设置 `fsid`，即可跳过 `file_list` 和 `file_keyword_search`，直接传递该数字字符串。条目键与 `item_path_map` 使用相同的 `"item_id"` 或 `"item_id:spec_value"` 粒度。

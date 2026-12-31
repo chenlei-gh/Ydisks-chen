@@ -23,6 +23,8 @@ var (
 	ErrProactiveRateLimited = errors.New("主动开聊超过频控限制")
 	// ErrProactiveRiskBlocked 表示平台返回风控、会话失效或 4xx，账号已触发主动开聊熔断。
 	ErrProactiveRiskBlocked = errors.New("账号主动开聊触发风控或会话失效熔断")
+	// ErrSendRejected 表示请求已发往平台并被明确拒绝（如 4xx），需要计入主动开聊频控配额。
+	ErrSendRejected = errors.New("平台明确拒绝发送消息")
 	// ErrProactiveSellerNotFound 表示商品详情接口未返回有效的卖家标识。
 	ErrProactiveSellerNotFound = errors.New("未获取到商品卖家标识")
 	// ErrProactiveSellerLookup 表示按需读取商品卖家标识失败。
@@ -46,6 +48,8 @@ const (
 	ProactiveStatusFailed = "failed"
 	// ProactiveStatusUncertain 表示请求可能已到达平台但结果不确定。
 	ProactiveStatusUncertain = "uncertain"
+	// ProactiveErrorPlatformRejected 标记请求已到达平台并被明确拒绝（如 4xx），计入频控配额。
+	ProactiveErrorPlatformRejected = "platform_rejected"
 )
 
 // SellerItemDetailReader 是主动开聊按需读取商品卖家 ID 的最小平台端口。
@@ -59,6 +63,12 @@ type SellerItemDetailReader interface {
 type ExistingSessionFinder interface {
 	// FindExistingSessionByPeerAndItem 查询当前用户账号下与目标卖家和商品匹配的已有会话；未命中返回 ErrProactiveRecordNotFound。
 	FindExistingSessionByPeerAndItem(ctx context.Context, userID int64, accountID, peerUserID, itemID string) (Session, bool, error)
+}
+
+// SelfPlatformUserReader 是获取当前执行账号自身平台用户 ID 的可选最小端口，仅用于防自聊和记录买家身份。
+type SelfPlatformUserReader interface {
+	// ReadSelfPlatformUserID 返回执行账号自身的非敏感平台用户标识（不含 Cookie/Token）。
+	ReadSelfPlatformUserID(ctx context.Context, accountID string) (string, error)
 }
 
 // SessionCreator 定义向闲鱼平台新建主动聊天会话的可选端口。
@@ -112,10 +122,32 @@ type ProactiveOutreachReserveInput struct {
 	NowUnix int64
 }
 
+// ProactiveOutreachRiskBlockInput 是前置阶段命中风控时立即持久化账号熔断的输入。
+type ProactiveOutreachRiskBlockInput struct {
+	// UserID 是管理用户标识。
+	UserID int64
+	// AccountID 是触发风控的账号标识。
+	AccountID string
+	// ItemID 是目标商品标识。
+	ItemID string
+	// SellerID 是可选的目标卖家标识。
+	SellerID string
+	// RequestKey 是调用方幂等键。
+	RequestKey string
+	// ErrorKind 是非敏感的风控错误分类码。
+	ErrorKind string
+	// NowUnix 是当前时间戳（Unix 秒）。
+	NowUnix int64
+}
+
 // ProactiveOutreachStore 定义主动开聊幂等预留、频控熔断与状态更新的最小持久化端口。
 type ProactiveOutreachStore interface {
 	// GetByRequestKey 按用户归属和幂等键读取既有记录；不存在时返回 ErrProactiveRecordNotFound。
 	GetByRequestKey(ctx context.Context, userID int64, requestKey string) (ProactiveOutreachRecord, error)
+	// CheckQuota 在调用任何平台接口前只读检查账号级风控熔断和冷却/小时/日限流。
+	CheckQuota(ctx context.Context, accountID string, nowUnix int64) error
+	// RecordRiskBlock 在详情等前置阶段触发风控时立刻写入 blocked_risk 熔断记录。
+	RecordRiskBlock(ctx context.Context, input ProactiveOutreachRiskBlockInput) (ProactiveOutreachRecord, error)
 	// Reserve 原子检查幂等、熔断、防重和频控后写入 reserved 占位；Existing=true 表示幂等命中。
 	Reserve(ctx context.Context, input ProactiveOutreachReserveInput) (record ProactiveOutreachRecord, existing bool, err error)
 	// UpdateStatus 更新主动开聊记录的终态、会话标识、外发消息幂等键和错误分类。
@@ -128,6 +160,8 @@ type ProactiveChatConfig struct {
 	Store ProactiveOutreachStore
 	// SellerReader 是按需读取商品卖家 ID 的端口。
 	SellerReader SellerItemDetailReader
+	// SelfUserReader 是可选的当前账号平台用户 ID 读取端口，用于禁止联系自己和写入 buyer_user_id。
+	SelfUserReader SelfPlatformUserReader
 	// ExistingSessions 是本地已有会话查重端口。
 	ExistingSessions ExistingSessionFinder
 	// SessionCreator 是新建闲鱼会话的可选端口；未核实抓包前允许为 nil。
@@ -184,33 +218,203 @@ func (s *Service) ProactiveChatAvailable() bool {
 	return s != nil && s.proactive != nil && s.proactive.Store != nil && s.SendingAvailable()
 }
 
+// normalizedProactiveInput 保存规范化后的主动开聊请求参数。
+type normalizedProactiveInput struct {
+	// userID 是发起请求的管理用户标识。
+	userID int64
+	// accountID 是执行账号标识。
+	accountID string
+	// itemID 是目标商品标识。
+	itemID string
+	// sellerID 是可选的目标卖家标识（已去除 @goofish 后缀）。
+	sellerID string
+	// requestKey 是请求幂等键。
+	requestKey string
+	// text 是首条问候或询价文本。
+	text string
+}
+
+// validateProactiveChatInput 规范化并校验主动开聊请求参数。
+func validateProactiveChatInput(input StartProactiveChatInput) (normalizedProactiveInput, error) {
+	// normalized 是去除首尾空白和 @goofish 后缀后的输入副本。
+	normalized := normalizedProactiveInput{
+		userID:     input.UserID,
+		accountID:  strings.TrimSpace(input.AccountID),
+		itemID:     strings.TrimSpace(input.ItemID),
+		sellerID:   normalizeGoofishID(input.SellerID),
+		requestKey: strings.TrimSpace(input.RequestKey),
+		text:       strings.TrimSpace(input.Text),
+	}
+	if normalized.userID <= 0 || normalized.accountID == "" || normalized.itemID == "" || normalized.requestKey == "" || normalized.text == "" {
+		return normalizedProactiveInput{}, ErrProactiveInvalid
+	}
+	if len([]rune(normalized.accountID)) > 128 || len([]rune(normalized.itemID)) > 128 || len([]rune(normalized.sellerID)) > 128 ||
+		len([]rune(normalized.requestKey)) > 128 || len([]rune(normalized.text)) > 2000 ||
+		containsControl(normalized.accountID+normalized.itemID+normalized.sellerID+normalized.requestKey) {
+		return normalizedProactiveInput{}, ErrProactiveInvalid
+	}
+	return normalized, nil
+}
+
+// resolveProactiveSellerAndSelf 获取账号自身平台 ID 并按需单次读取商品卖家标识；禁止联系自己，详情风控立即落库熔断。
+func (s *Service) resolveProactiveSellerAndSelf(ctx context.Context, req normalizedProactiveInput) (sellerID, selfUserID string, blockedRecord *ProactiveOutreachRecord, err error) {
+	// cfg 是已挂载的主动开聊依赖配置。
+	cfg := s.proactive
+	sellerID = req.sellerID
+	if cfg.SelfUserReader != nil {
+		// rawSelfID、selfErr 读取当前账号自身平台用户 ID；读取失败时仅留空，避免阻断既有正常流程。
+		if rawSelfID, selfErr := cfg.SelfUserReader.ReadSelfPlatformUserID(ctx, req.accountID); selfErr == nil {
+			selfUserID = normalizeGoofishID(rawSelfID)
+		}
+	}
+	if selfUserID != "" && sellerID != "" && sellerID == selfUserID {
+		return "", selfUserID, nil, ErrProactiveInvalid
+	}
+	if sellerID != "" {
+		return sellerID, selfUserID, nil, nil
+	}
+	if cfg.SellerReader == nil {
+		return "", selfUserID, nil, ErrProactiveSellerLookup
+	}
+	// fetchedSellerID、fetchErr 是按需单次调用 ItemDetailReader 的结果。
+	fetchedSellerID, fetchErr := cfg.SellerReader.FetchSellerID(ctx, req.accountID, req.itemID)
+	if fetchErr != nil {
+		if errors.Is(fetchErr, ErrProactiveRiskBlocked) {
+			// 详情命中风控或会话失效时立刻落库 24 小时熔断记录，确保后续请求被拦在平台调用前。
+			blocked := s.recordProactiveRiskBlock(ctx, req.userID, req.accountID, req.itemID, sellerID, req.requestKey, "item_detail_risk_blocked")
+			return "", selfUserID, &blocked, fmt.Errorf("%w: %v", ErrProactiveRiskBlocked, fetchErr)
+		}
+		return "", selfUserID, nil, fmt.Errorf("%w: %v", ErrProactiveSellerLookup, fetchErr)
+	}
+	sellerID = normalizeGoofishID(fetchedSellerID)
+	if sellerID == "" {
+		return "", selfUserID, nil, ErrProactiveSellerNotFound
+	}
+	if selfUserID != "" && sellerID == selfUserID {
+		return "", selfUserID, nil, ErrProactiveInvalid
+	}
+	return sellerID, selfUserID, nil, nil
+}
+
+// findReusableProactiveSession 查询并校验可复用的本地已有会话，排除我方作为卖家或对端不匹配的会话。
+func (s *Service) findReusableProactiveSession(ctx context.Context, req normalizedProactiveInput, sellerID string) (Session, bool, error) {
+	// cfg 是已挂载的主动开聊依赖配置。
+	cfg := s.proactive
+	if cfg.ExistingSessions == nil {
+		return Session{}, false, nil
+	}
+	// existingSession、foundExisting、findErr 保存本地会话查询结果。
+	existingSession, foundExisting, findErr := cfg.ExistingSessions.FindExistingSessionByPeerAndItem(ctx, req.userID, req.accountID, sellerID, req.itemID)
+	if findErr != nil && !errors.Is(findErr, ErrProactiveRecordNotFound) {
+		return Session{}, false, findErr
+	}
+	if !foundExisting || !isReusableProactiveSession(existingSession, sellerID) {
+		return Session{}, false, nil
+	}
+	return existingSession, true, nil
+}
+
+// sendProactiveFirstMessage 复用或创建目标会话，调用 sendText 发送首条消息并回写主动开聊终态。
+func (s *Service) sendProactiveFirstMessage(ctx context.Context, req normalizedProactiveInput, sellerID, selfUserID string, existingSession Session, foundExisting bool, reserved ProactiveOutreachRecord) (StartProactiveChatResult, error) {
+	// targetSession 是待发送首条消息的目标会话摘要。
+	var targetSession Session
+	if foundExisting {
+		targetSession = existingSession
+		targetSession.AccountID = req.accountID
+		targetSession.ChatID = normalizeGoofishID(targetSession.ChatID)
+		targetSession.PeerUserID = sellerID
+		if strings.TrimSpace(targetSession.ItemID) == "" {
+			targetSession.ItemID = req.itemID
+		}
+	} else {
+		// chatID、createErr 调用可选 SessionCreator 创建新会话。
+		chatID, createErr := s.proactive.SessionCreator.CreateSession(ctx, req.accountID, req.itemID, sellerID)
+		if createErr != nil {
+			// failureStatus 与 errorKind 按是否风控/平台拒绝分类落库。
+			failureStatus, errorKind := classifyProactiveFailure(createErr, "session_create_failed")
+			s.updateProactiveStatus(ctx, reserved.ID, failureStatus, "", "", errorKind)
+			if failureStatus == ProactiveStatusBlockedRisk {
+				return StartProactiveChatResult{Record: withProactiveStatus(reserved, failureStatus, "", "", errorKind)},
+					fmt.Errorf("%w: %v", ErrProactiveRiskBlocked, createErr)
+			}
+			return StartProactiveChatResult{Record: withProactiveStatus(reserved, failureStatus, "", "", errorKind)},
+				fmt.Errorf("%w: %v", ErrProactiveSessionCreate, createErr)
+		}
+		chatID = normalizeGoofishID(chatID)
+		if chatID == "" {
+			s.updateProactiveStatus(ctx, reserved.ID, ProactiveStatusFailed, "", "", "session_create_empty")
+			return StartProactiveChatResult{Record: withProactiveStatus(reserved, ProactiveStatusFailed, "", "", "session_create_empty")},
+				ErrProactiveSessionCreate
+		}
+		// 显式写入买家角色和人工接管模式，确保首条消息与卖家回复落入同一会话且不会误触发卖家 AI 客服。
+		targetSession = Session{
+			AccountID: req.accountID, ChatID: chatID, PeerUserID: sellerID, ItemID: req.itemID,
+			AccountRole: "buyer", BuyerUserID: selfUserID, SellerUserID: sellerID,
+			RoleItemID: req.itemID, RoleSource: "proactive_outreach", AutoReplyMode: "manual",
+		}
+	}
+	// successStatus 区分复用已有会话与新建会话成功。
+	successStatus := ProactiveStatusSent
+	if foundExisting {
+		successStatus = ProactiveStatusReused
+	}
+	// sentMsg、sendErr 复用现有 sendText 链路（不写入买家自动回复 AI 上下文）。
+	sentMsg, sendErr := s.sendText(ctx, OutgoingInput{Session: targetSession, Text: req.text}, false)
+	// msgKey 提取已创建的本地外发消息幂等键。
+	msgKey := ""
+	if sentMsg != nil {
+		msgKey = sentMsg.MessageKey
+	}
+	if sendErr != nil {
+		return s.handleProactiveSendFailure(ctx, reserved, targetSession.ChatID, msgKey, successStatus, foundExisting, sentMsg, sendErr)
+	}
+	s.updateProactiveStatus(ctx, reserved.ID, successStatus, targetSession.ChatID, msgKey, "")
+	return StartProactiveChatResult{
+		Record:  withProactiveStatus(reserved, successStatus, targetSession.ChatID, msgKey, ""),
+		Message: sentMsg, Reused: foundExisting,
+	}, nil
+}
+
+// handleProactiveSendFailure 根据发送错误分类收口记录终态，并保留已创建会话标识以便续聊核对。
+func (s *Service) handleProactiveSendFailure(ctx context.Context, reserved ProactiveOutreachRecord, chatID, msgKey, successStatus string, foundExisting bool, sentMsg *Message, sendErr error) (StartProactiveChatResult, error) {
+	if errors.Is(sendErr, ErrStatusSave) {
+		// 远端平台已确认投递成功，本地状态收口失败仍记为 sent/reused 防止重复发信。
+		s.updateProactiveStatus(ctx, reserved.ID, successStatus, chatID, msgKey, "status_save_failed")
+		return StartProactiveChatResult{
+			Record:  withProactiveStatus(reserved, successStatus, chatID, msgKey, "status_save_failed"),
+			Message: sentMsg, Reused: foundExisting,
+		}, sendErr
+	}
+	if errors.Is(sendErr, ErrSendUncertain) {
+		s.updateProactiveStatus(ctx, reserved.ID, ProactiveStatusUncertain, chatID, msgKey, "send_uncertain")
+		return StartProactiveChatResult{
+			Record:  withProactiveStatus(reserved, ProactiveStatusUncertain, chatID, msgKey, "send_uncertain"),
+			Message: sentMsg, Reused: foundExisting,
+		}, sendErr
+	}
+	// failureStatus 与 errorKind 决定是否触发账号级熔断或计入频控配额。
+	failureStatus, errorKind := classifyProactiveFailure(sendErr, "send_failed")
+	s.updateProactiveStatus(ctx, reserved.ID, failureStatus, chatID, msgKey, errorKind)
+	return StartProactiveChatResult{
+		Record:  withProactiveStatus(reserved, failureStatus, chatID, msgKey, errorKind),
+		Message: sentMsg, Reused: foundExisting,
+	}, sendErr
+}
+
 // StartProactiveChat 执行一次受频控、幂等与熔断保护的主动开聊。
-// 流程：校验参数与归属 → 幂等键查重 → 缺 sellerID 时单次读详情 → 查本地已有会话 →
+// 流程：校验参数与归属 → 幂等键查重 → 前置熔断与频控检查 → 解析卖家并防自聊 → 查本地已有会话 →
 // 若未命中且无 SessionCreator 则直接返回 503 且不占配额 → 原子预留配额 → 复用或建会 → 复用 sendText 发信 → 回写终态。
 func (s *Service) StartProactiveChat(ctx context.Context, input StartProactiveChatInput) (StartProactiveChatResult, error) {
-	// accountID 是去除首尾空白后的执行账号标识。
-	accountID := strings.TrimSpace(input.AccountID)
-	// itemID 是去除首尾空白后的目标商品标识。
-	itemID := strings.TrimSpace(input.ItemID)
-	// sellerID 是去除首尾空白后的可选卖家标识。
-	sellerID := strings.TrimSpace(input.SellerID)
-	// requestKey 是去除首尾空白后的请求幂等键。
-	requestKey := strings.TrimSpace(input.RequestKey)
-	// text 是去除首尾空白后的首条问候或询价文本。
-	text := strings.TrimSpace(input.Text)
-	if input.UserID <= 0 || accountID == "" || itemID == "" || requestKey == "" || text == "" {
-		return StartProactiveChatResult{}, ErrProactiveInvalid
-	}
-	if len([]rune(accountID)) > 128 || len([]rune(itemID)) > 128 || len([]rune(sellerID)) > 128 ||
-		len([]rune(requestKey)) > 128 || len([]rune(text)) > 2000 ||
-		containsControl(accountID+itemID+sellerID+requestKey) {
-		return StartProactiveChatResult{}, ErrProactiveInvalid
+	// req、validErr 规范化并校验请求参数。
+	req, validErr := validateProactiveChatInput(input)
+	if validErr != nil {
+		return StartProactiveChatResult{}, validErr
 	}
 	if !s.ProactiveChatAvailable() {
 		return StartProactiveChatResult{}, ErrProactiveUnavailable
 	}
 	// owned、ownershipErr 验证当前用户是否拥有指定执行账号。
-	owned, ownershipErr := s.OwnsAccount(ctx, input.UserID, accountID)
+	owned, ownershipErr := s.OwnsAccount(ctx, req.userID, req.accountID)
 	if ownershipErr != nil {
 		return StartProactiveChatResult{}, ownershipErr
 	}
@@ -220,7 +424,7 @@ func (s *Service) StartProactiveChat(ctx context.Context, input StartProactiveCh
 	// cfg 是已挂载的主动开聊依赖配置。
 	cfg := s.proactive
 	// existingRecord、getErr 先行检查 request_key 幂等，避免重复读取平台商品详情。
-	existingRecord, getErr := cfg.Store.GetByRequestKey(ctx, input.UserID, requestKey)
+	existingRecord, getErr := cfg.Store.GetByRequestKey(ctx, req.userID, req.requestKey)
 	if getErr == nil {
 		return StartProactiveChatResult{
 			Record:           existingRecord,
@@ -231,45 +435,33 @@ func (s *Service) StartProactiveChat(ctx context.Context, input StartProactiveCh
 	if !errors.Is(getErr, ErrProactiveRecordNotFound) {
 		return StartProactiveChatResult{}, getErr
 	}
-	if sellerID == "" {
-		if cfg.SellerReader == nil {
-			return StartProactiveChatResult{}, ErrProactiveSellerLookup
-		}
-		// fetchedSellerID、fetchErr 是按需单次调用 ItemDetailReader 的结果。
-		fetchedSellerID, fetchErr := cfg.SellerReader.FetchSellerID(ctx, accountID, itemID)
-		if fetchErr != nil {
-			if errors.Is(fetchErr, ErrProactiveRiskBlocked) {
-				return StartProactiveChatResult{}, fmt.Errorf("%w: %v", ErrProactiveRiskBlocked, fetchErr)
-			}
-			return StartProactiveChatResult{}, fmt.Errorf("%w: %v", ErrProactiveSellerLookup, fetchErr)
-		}
-		sellerID = strings.TrimSpace(fetchedSellerID)
-		if sellerID == "" {
-			return StartProactiveChatResult{}, ErrProactiveSellerNotFound
-		}
+	// nowUnix 是本次前置检查与预留共用的 Unix 秒时间戳。
+	nowUnix := cfg.Now().UTC().Unix()
+	// 在调用任何平台接口之前先查账号级熔断与频控，避免限流或熔断期内继续打闲鱼详情接口。
+	if quotaErr := cfg.Store.CheckQuota(ctx, req.accountID, nowUnix); quotaErr != nil {
+		return StartProactiveChatResult{}, quotaErr
 	}
-	// existingSession 保存本地命中的已有会话摘要。
-	var existingSession Session
-	// foundExisting 表示本地是否命中可复用的已有会话。
-	var foundExisting bool
-	if cfg.ExistingSessions != nil {
-		// findErr 是查询本地已有会话的错误。
-		var findErr error
-		existingSession, foundExisting, findErr = cfg.ExistingSessions.FindExistingSessionByPeerAndItem(ctx, input.UserID, accountID, sellerID, itemID)
-		if findErr != nil && !errors.Is(findErr, ErrProactiveRecordNotFound) {
-			return StartProactiveChatResult{}, findErr
+	// sellerID、selfUserID、blockedRecord、resolveErr 解析卖家 ID、防自聊并在详情风控时落库熔断。
+	sellerID, selfUserID, blockedRecord, resolveErr := s.resolveProactiveSellerAndSelf(ctx, req)
+	if resolveErr != nil {
+		if blockedRecord != nil {
+			return StartProactiveChatResult{Record: *blockedRecord}, resolveErr
 		}
+		return StartProactiveChatResult{}, resolveErr
+	}
+	// existingSession、foundExisting、findErr 查找可复用的本地已有会话。
+	existingSession, foundExisting, findErr := s.findReusableProactiveSession(ctx, req, sellerID)
+	if findErr != nil {
+		return StartProactiveChatResult{}, findErr
 	}
 	// 未命中已有会话且没有真实 SessionCreator 时立即返回不可用，绝不占用频控配额。
 	if !foundExisting && cfg.SessionCreator == nil {
 		return StartProactiveChatResult{}, ErrSessionCreatorUnavailable
 	}
-	// nowUnix 是本次预留与状态写入共用的 Unix 秒时间戳。
-	nowUnix := cfg.Now().UTC().Unix()
 	// reserved、replay、reserveErr 在单个事务内校验熔断、防重、冷却及小时/日上限并写入 reserved 占位。
 	reserved, replay, reserveErr := cfg.Store.Reserve(ctx, ProactiveOutreachReserveInput{
-		UserID: input.UserID, AccountID: accountID, ItemID: itemID, SellerID: sellerID,
-		RequestKey: requestKey, NowUnix: nowUnix,
+		UserID: req.userID, AccountID: req.accountID, ItemID: req.itemID, SellerID: sellerID,
+		RequestKey: req.requestKey, NowUnix: nowUnix,
 	})
 	if reserveErr != nil {
 		return StartProactiveChatResult{}, reserveErr
@@ -281,82 +473,63 @@ func (s *Service) StartProactiveChat(ctx context.Context, input StartProactiveCh
 			IdempotentReplay: true,
 		}, nil
 	}
-	// targetSession 是待发送首条消息的目标会话摘要。
-	var targetSession Session
-	if foundExisting {
-		targetSession = existingSession
-		targetSession.AccountID = accountID
-		if strings.TrimSpace(targetSession.PeerUserID) == "" {
-			targetSession.PeerUserID = sellerID
-		}
-		if strings.TrimSpace(targetSession.ItemID) == "" {
-			targetSession.ItemID = itemID
-		}
-	} else {
-		// chatID、createErr 调用可选 SessionCreator 创建新会话。
-		chatID, createErr := cfg.SessionCreator.CreateSession(ctx, accountID, itemID, sellerID)
-		if createErr != nil {
-			// failureStatus 与 errorKind 按是否风控/会话失效分类落库。
-			failureStatus, errorKind := classifyProactiveFailure(createErr, "session_create_failed")
-			s.updateProactiveStatus(ctx, reserved.ID, failureStatus, "", "", errorKind)
-			if failureStatus == ProactiveStatusBlockedRisk {
-				return StartProactiveChatResult{Record: withProactiveStatus(reserved, failureStatus, "", "", errorKind)},
-					fmt.Errorf("%w: %v", ErrProactiveRiskBlocked, createErr)
-			}
-			return StartProactiveChatResult{Record: withProactiveStatus(reserved, failureStatus, "", "", errorKind)},
-				fmt.Errorf("%w: %v", ErrProactiveSessionCreate, createErr)
-		}
-		chatID = strings.TrimSpace(chatID)
-		if chatID == "" {
-			s.updateProactiveStatus(ctx, reserved.ID, ProactiveStatusFailed, "", "", "session_create_empty")
-			return StartProactiveChatResult{Record: withProactiveStatus(reserved, ProactiveStatusFailed, "", "", "session_create_empty")},
-				ErrProactiveSessionCreate
-		}
-		targetSession = Session{
-			AccountID: accountID, ChatID: chatID, PeerUserID: sellerID, ItemID: itemID,
+	return s.sendProactiveFirstMessage(ctx, req, sellerID, selfUserID, existingSession, foundExisting, reserved)
+}
+
+// normalizeGoofishID 大小写不敏感地去除平台标识首尾空白及 @goofish 后缀，防止会话与去重键拆分。
+func normalizeGoofishID(raw string) string {
+	// trimmed 是去除首尾空白后的原始标识。
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasSuffix(strings.ToLower(trimmed), "@goofish") {
+		return strings.TrimSpace(trimmed[:len(trimmed)-len("@goofish")])
+	}
+	return trimmed
+}
+
+// isReusableProactiveSession 校验本地候选会话未误标为我方卖家会话，且对端卖家标识严格等于目标卖家。
+func isReusableProactiveSession(session Session, targetSellerID string) bool {
+	if normalizeGoofishID(session.ChatID) == "" {
+		return false
+	}
+	if strings.TrimSpace(session.AccountRole) == "seller" {
+		return false
+	}
+	// normTarget 是归一化后的目标卖家标识。
+	normTarget := normalizeGoofishID(targetSellerID)
+	if normTarget == "" {
+		return false
+	}
+	// candidateSeller 是候选会话中明确记录的卖家标识，缺失时才回退至历史对端列。
+	candidateSeller := normalizeGoofishID(session.SellerUserID)
+	if candidateSeller == "" {
+		candidateSeller = normalizeGoofishID(session.PeerUserID)
+	}
+	return candidateSeller == normTarget
+}
+
+// recordProactiveRiskBlock 在独立有界上下文内写入前置阶段的风控熔断记录，并返回落库后的摘要。
+func (s *Service) recordProactiveRiskBlock(ctx context.Context, userID int64, accountID, itemID, sellerID, requestKey, errorKind string) ProactiveOutreachRecord {
+	if s == nil || s.proactive == nil || s.proactive.Store == nil {
+		return ProactiveOutreachRecord{}
+	}
+	// statusCtx、cancel 为熔断落库提供独立五秒窗口。
+	statusCtx, cancel := outgoingStatusContext(ctx)
+	defer cancel()
+	// nowUnix 是熔断记录写入时间戳（Unix 秒）。
+	nowUnix := s.proactive.Now().UTC().Unix()
+	// rec、err 保存持久化熔断记录的结果。
+	rec, err := s.proactive.Store.RecordRiskBlock(statusCtx, ProactiveOutreachRiskBlockInput{
+		UserID: userID, AccountID: accountID, ItemID: itemID, SellerID: sellerID,
+		RequestKey: requestKey, ErrorKind: errorKind, NowUnix: nowUnix,
+	})
+	if err != nil {
+		return ProactiveOutreachRecord{
+			UserID: userID, AccountID: accountID, ItemID: itemID, SellerID: sellerID,
+			RequestKey: requestKey, Status: ProactiveStatusBlockedRisk, ErrorKind: errorKind,
+			CreatedAtUnix: nowUnix, UpdatedAtUnix: nowUnix,
 		}
 	}
-	// successStatus 区分复用已有会话与新建会话成功。
-	successStatus := ProactiveStatusSent
-	if foundExisting {
-		successStatus = ProactiveStatusReused
-	}
-	// sentMsg、sendErr 复用现有 sendText 链路（不写入买家自动回复 AI 上下文）。
-	sentMsg, sendErr := s.sendText(ctx, OutgoingInput{Session: targetSession, Text: text}, false)
-	// msgKey 提取已创建的本地外发消息幂等键。
-	msgKey := ""
-	if sentMsg != nil {
-		msgKey = sentMsg.MessageKey
-	}
-	if sendErr != nil {
-		if errors.Is(sendErr, ErrStatusSave) {
-			// 远端平台已确认投递成功，本地状态收口失败仍记为 sent/reused 防止重复发信。
-			s.updateProactiveStatus(ctx, reserved.ID, successStatus, targetSession.ChatID, msgKey, "status_save_failed")
-			return StartProactiveChatResult{
-				Record:  withProactiveStatus(reserved, successStatus, targetSession.ChatID, msgKey, "status_save_failed"),
-				Message: sentMsg, Reused: foundExisting,
-			}, sendErr
-		}
-		if errors.Is(sendErr, ErrSendUncertain) {
-			s.updateProactiveStatus(ctx, reserved.ID, ProactiveStatusUncertain, targetSession.ChatID, msgKey, "send_uncertain")
-			return StartProactiveChatResult{
-				Record:  withProactiveStatus(reserved, ProactiveStatusUncertain, targetSession.ChatID, msgKey, "send_uncertain"),
-				Message: sentMsg, Reused: foundExisting,
-			}, sendErr
-		}
-		// failureStatus 与 errorKind 决定是否触发账号级熔断。
-		failureStatus, errorKind := classifyProactiveFailure(sendErr, "send_failed")
-		s.updateProactiveStatus(ctx, reserved.ID, failureStatus, targetSession.ChatID, msgKey, errorKind)
-		return StartProactiveChatResult{
-			Record:  withProactiveStatus(reserved, failureStatus, targetSession.ChatID, msgKey, errorKind),
-			Message: sentMsg, Reused: foundExisting,
-		}, sendErr
-	}
-	s.updateProactiveStatus(ctx, reserved.ID, successStatus, targetSession.ChatID, msgKey, "")
-	return StartProactiveChatResult{
-		Record:  withProactiveStatus(reserved, successStatus, targetSession.ChatID, msgKey, ""),
-		Message: sentMsg, Reused: foundExisting,
-	}, nil
+	return rec
 }
 
 // updateProactiveStatus 在有界上下文内回写主动开聊记录状态，避免请求取消后卡死在 reserved。
@@ -367,13 +540,16 @@ func (s *Service) updateProactiveStatus(ctx context.Context, id int64, status, c
 	// statusCtx、cancel 为状态落库提供独立五秒窗口。
 	statusCtx, cancel := outgoingStatusContext(ctx)
 	defer cancel()
-	_ = s.proactive.Store.UpdateStatus(statusCtx, id, status, chatID, messageKey, errorKind, s.proactive.Now().UTC().Unix())
+	_ = s.proactive.Store.UpdateStatus(statusCtx, id, status, normalizeGoofishID(chatID), messageKey, errorKind, s.proactive.Now().UTC().Unix())
 }
 
-// classifyProactiveFailure 将风控/会话失效错误归类为 blocked_risk，其余归类为普通 failed。
+// classifyProactiveFailure 将风控/会话失效归类为 blocked_risk，将平台明确拒绝归类为计入频控的 platform_rejected。
 func classifyProactiveFailure(err error, defaultKind string) (string, string) {
 	if errors.Is(err, ErrProactiveRiskBlocked) {
 		return ProactiveStatusBlockedRisk, "risk_blocked"
+	}
+	if errors.Is(err, ErrSendRejected) {
+		return ProactiveStatusFailed, ProactiveErrorPlatformRejected
 	}
 	if errors.Is(err, ErrOffline) {
 		return ProactiveStatusFailed, "account_offline"

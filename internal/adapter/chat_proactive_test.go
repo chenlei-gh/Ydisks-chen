@@ -3,13 +3,17 @@ package adapter
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	chatapp "xianyu-go/internal/application/chat"
+	"xianyu-go/internal/automation"
 	"xianyu-go/internal/db"
 	"xianyu-go/internal/xianyu/mtop"
+	"xianyu-go/internal/xianyu/ws"
 )
 
 // fakeMTOPNoDetail 实现 mtop.Client 但刻意不实现 ItemDetailReader。
@@ -85,5 +89,143 @@ func TestChatItemSellerReaderSuccessAndRiskMapping(t *testing.T) {
 	// riskErr 保存风控验证拦截经适配器映射后的错误。
 	if _, riskErr := riskReader.FetchSellerID(ctx, "acc-1", "item-2"); !errors.Is(riskErr, chatapp.ErrProactiveRiskBlocked) || strings.Contains(riskErr.Error(), "old_cookie") {
 		t.Fatalf("期望风控映射且无凭证泄露: err=%v", riskErr)
+	}
+}
+
+// TestChatAccountSelfReaderRepoAndSessionFinder 验证自身身份提取无泄露、仓储预检/熔断映射与复用会话角色校验。
+func TestChatAccountSelfReaderRepoAndSessionFinder(t *testing.T) {
+	// ctx 是本次测试上下文。
+	ctx := context.Background()
+	// database、dialect、openErr 是打开并迁移后的临时 SQLite 连接与方言。
+	database, dialect, openErr := db.Open(ctx, filepath.Join(t.TempDir(), "adapter_proactive_extra.db"))
+	if openErr != nil {
+		t.Fatalf("打开测试数据库失败: %v", openErr)
+	}
+	defer database.Close()
+	// store 是绑定临时 SQLite 数据库的仓储入口。
+	store := db.NewStore(database, dialect)
+	// userErr 创建测试用户。
+	if _, userErr := store.DB.ExecContext(ctx, `INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, ?)`, int64(3), "adapter-extra", "adapter-extra@example.invalid", "hash"); userErr != nil {
+		t.Fatalf("插入测试用户失败: %v", userErr)
+	}
+	// cookieErr 插入包含 unb 的测试凭证（仅合成占位符，严禁使用真实凭证）。
+	if _, cookieErr := store.DB.ExecContext(ctx, `INSERT INTO cookies (id, user_id, value) VALUES (?, ?, ?)`, "acc-self", int64(3), "unb=987654@goofish; cookie2=synthetic_secret_placeholder"); cookieErr != nil {
+		t.Fatalf("插入测试账号失败: %v", cookieErr)
+	}
+	// selfReader 是待测自身平台用户 ID 读取器。
+	selfReader := NewChatAccountSelfReader(store)
+	// selfID、selfErr 读取并归一化 unb。
+	selfID, selfErr := selfReader.ReadSelfPlatformUserID(ctx, "acc-self")
+	if selfErr != nil || selfID != "987654" {
+		t.Fatalf("期望提取并归一化 unb=987654: selfID=%q err=%v", selfID, selfErr)
+	}
+	// missingCookieErr 插入无 unb 的凭证，验证错误不包含明文占位符。
+	if _, missingCookieErr := store.DB.ExecContext(ctx, `INSERT INTO cookies (id, user_id, value) VALUES (?, ?, ?)`, "acc-no-unb", int64(3), "cookie2=secret_no_unb"); missingCookieErr != nil {
+		t.Fatalf("插入无 unb 测试账号失败: %v", missingCookieErr)
+	}
+	// missingUnbErr 保存缺失 unb 凭证时读取自身平台用户 ID 的预期错误。
+	if _, missingUnbErr := selfReader.ReadSelfPlatformUserID(ctx, "acc-no-unb"); missingUnbErr == nil || strings.Contains(missingUnbErr.Error(), "secret_no_unb") {
+		t.Fatalf("缺失 unb 应报错且不泄露凭证: err=%v", missingUnbErr)
+	}
+
+	// repo 是待测主动开聊仓储适配器。
+	repo := NewProactiveOutreachRepository(store)
+	// baseUnix 是固定测试时间（Unix 秒）。
+	baseUnix := int64(1700200000)
+	// blockRec、blockErr 通过适配器记录风控熔断。
+	blockRec, blockErr := repo.RecordRiskBlock(ctx, chatapp.ProactiveOutreachRiskBlockInput{
+		UserID: 3, AccountID: "acc-self", ItemID: "item-r", SellerID: "seller-r@goofish",
+		RequestKey: "rk-1", ErrorKind: "risk_verification", NowUnix: baseUnix,
+	})
+	if blockErr != nil || blockRec.Status != chatapp.ProactiveStatusBlockedRisk || blockRec.SellerID != "seller-r" {
+		t.Fatalf("RecordRiskBlock 适配器异常: rec=%+v err=%v", blockRec, blockErr)
+	}
+	// quotaErr 验证 db.ErrProactiveChatRiskBlocked 映射为 chatapp.ErrProactiveRiskBlocked。
+	if quotaErr := repo.CheckQuota(ctx, "acc-self", baseUnix+10); !errors.Is(quotaErr, chatapp.ErrProactiveRiskBlocked) {
+		t.Fatalf("期望映射为 chatapp.ErrProactiveRiskBlocked，实际: %v", quotaErr)
+	}
+
+	// finder 是待测复用会话查重适配器。
+	finder := NewChatExistingSessionFinder(store)
+	// upsertSellerErr 通过 SaveMessage 插入 account_role=seller 的会话，验证不会被复用。
+	if _, _, upsertSellerErr := store.Chats.SaveMessage(ctx, db.ChatSession{
+		CookieID: "acc-self", ChatID: "cid-own@goofish", BuyerID: "buyer-1", ItemID: "item-own",
+		AccountRole: "seller", BuyerUserID: "buyer-1", SellerUserID: "987654", RoleItemID: "item-own",
+		LastMessage: "hi", LastMessageAt: 1700200000000,
+	}, db.ChatMessage{
+		CookieID: "acc-self", ChatID: "cid-own@goofish", MessageKey: "mk-own-1",
+		Direction: "incoming", SenderID: "buyer-1", MessageType: "text", Content: "hi",
+		Status: "sent", SentAt: 1700200000000,
+	}, false); upsertSellerErr != nil {
+		t.Fatalf("插入卖家会话失败: %v", upsertSellerErr)
+	}
+	// ownFound、ownErr 校验己方作为卖家的会话不会被主动开聊复用。
+	if _, ownFound, ownErr := finder.FindExistingSessionByPeerAndItem(ctx, 3, "acc-self", "987654", "item-own"); ownFound || !errors.Is(ownErr, chatapp.ErrProactiveRecordNotFound) {
+		t.Fatalf("不应复用己方作为卖家的会话: found=%v err=%v", ownFound, ownErr)
+	}
+	// upsertBuyerErr 通过 SaveMessage 插入 account_role=buyer 的会话，验证返回归一化 ChatID 与 PeerUserID。
+	if _, _, upsertBuyerErr := store.Chats.SaveMessage(ctx, db.ChatSession{
+		CookieID: "acc-self", ChatID: "cid-buy@goofish", BuyerID: "peer-1", ItemID: "item-buy",
+		AccountRole: "buyer", BuyerUserID: "987654", SellerUserID: "peer-1@goofish", RoleItemID: "item-buy",
+		LastMessage: "hi", LastMessageAt: 1700200000100,
+	}, db.ChatMessage{
+		CookieID: "acc-self", ChatID: "cid-buy@goofish", MessageKey: "mk-buy-1",
+		Direction: "outgoing", SenderID: "987654", MessageType: "text", Content: "hi",
+		Status: "sent", SentAt: 1700200000100,
+	}, false); upsertBuyerErr != nil {
+		t.Fatalf("插入买家会话失败: %v", upsertBuyerErr)
+	}
+	// foundSession、ok、findErr 校验命中后字段已归一化。
+	foundSession, ok, findErr := finder.FindExistingSessionByPeerAndItem(ctx, 3, "acc-self", "peer-1@goofish", "item-buy")
+	if findErr != nil || !ok || foundSession.ChatID != "cid-buy" || foundSession.PeerUserID != "peer-1" {
+		t.Fatalf("期望命中并归一化 buyer 会话: session=%+v ok=%v err=%v", foundSession, ok, findErr)
+	}
+}
+
+// TestClassifyChatPlatformErrorPreservesChainAndRiskCodes 验证发送错误分类保留原错误链并准确识别风控状态码。
+func TestClassifyChatPlatformErrorPreservesChainAndRiskCodes(t *testing.T) {
+	// riskCodes 列出必须触发主动开聊风控熔断的平台 HTTP 状态码。
+	riskCodes := []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests}
+	// code 是当前验证的 HTTP 状态码。
+	for _, code := range riskCodes {
+		// rawErr 模拟协调器包装后的平台明确拒绝错误。
+		rawErr := fmt.Errorf("%w: %w", automation.ErrMessageNotSent, &ws.SendError{
+			Code: code, Kind: ws.SendRejected, Err: errors.New("blocked"),
+		})
+		// classified 是适配器分类后的错误链。
+		classified := classifyChatPlatformError(rawErr)
+		// parsedErr 接收从错误链提取的平台发送错误。
+		var parsedErr *ws.SendError
+		if !errors.Is(classified, automation.ErrMessageNotSent) ||
+			!errors.As(classified, &parsedErr) ||
+			!errors.Is(classified, chatapp.ErrSendRejected) ||
+			!errors.Is(classified, chatapp.ErrProactiveRiskBlocked) {
+			t.Fatalf("状态码 %d 应保留原错误链并同时标记 ErrSendRejected 与 ErrProactiveRiskBlocked: %v", code, classified)
+		}
+	}
+
+	// badReqErr 模拟普通 400 拒绝：计入频控，但不触发 24 小时风控熔断。
+	badReqErr := fmt.Errorf("%w: %w", automation.ErrMessageNotSent, &ws.SendError{
+		Code: http.StatusBadRequest, Kind: ws.SendRejected, Err: errors.New("bad_request"),
+	})
+	// badReqClassified 是 400 错误分类结果。
+	badReqClassified := classifyChatPlatformError(badReqErr)
+	// parsedBadReq 接收提取的 *ws.SendError。
+	var parsedBadReq *ws.SendError
+	if !errors.Is(badReqClassified, automation.ErrMessageNotSent) ||
+		!errors.As(badReqClassified, &parsedBadReq) ||
+		!errors.Is(badReqClassified, chatapp.ErrSendRejected) ||
+		errors.Is(badReqClassified, chatapp.ErrProactiveRiskBlocked) {
+		t.Fatalf("400 错误应仅标记 ErrSendRejected 而不触发熔断: %v", badReqClassified)
+	}
+
+	// uncertainRaw 模拟平台结果不确定错误。
+	uncertainRaw := &ws.SendError{Code: 500, Kind: ws.SendUncertain, Err: errors.New("timeout")}
+	// uncertainClassified 是不确定错误分类结果。
+	uncertainClassified := classifyChatPlatformError(uncertainRaw)
+	// parsedUncertain 接收提取的 *ws.SendError。
+	var parsedUncertain *ws.SendError
+	if !errors.Is(uncertainClassified, chatapp.ErrSendUncertain) || !errors.As(uncertainClassified, &parsedUncertain) {
+		t.Fatalf("SendUncertain 应同时保留 ErrSendUncertain 与 *ws.SendError: %v", uncertainClassified)
 	}
 }

@@ -42,7 +42,7 @@ const (
 	// defaultDirectoryArg 是 file_list 接收父目录网盘路径的参数名。
 	defaultDirectoryArg = "dir"
 	// defaultKeywordArg 是 file_keyword_search 接收文件名的参数名。
-	defaultKeywordArg = "keyword"
+	defaultKeywordArg = "key"
 )
 
 // tokenExpiryValue 保留 token_expires_at 的原始文本形式，使配置同时接受 JSON 字符串与 Unix 秒数数字。
@@ -116,7 +116,7 @@ type Config struct {
 	MCPFileSearchTool string `json:"mcp_file_search_tool"`
 	// MCPDirectoryArg 是父目录列表工具的目录参数名，fsid 模式默认为 dir。
 	MCPDirectoryArg string `json:"mcp_directory_arg"`
-	// MCPKeywordArg 是文件搜索工具的关键词参数名，fsid 模式默认为 keyword。
+	// MCPKeywordArg 是文件搜索工具的关键词参数名，fsid 模式默认为 key。
 	MCPKeywordArg string `json:"mcp_keyword_arg"`
 	// MCPPeriodArg 是传给 MCP 工具的有效期天数参数名；旧模式留空时不发送，fsid 模式默认为 period。
 	MCPPeriodArg string `json:"mcp_period_arg"`

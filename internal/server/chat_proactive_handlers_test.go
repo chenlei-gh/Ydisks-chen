@@ -50,6 +50,7 @@ func TestProactiveChatHandlerResponsesAndErrors(t *testing.T) {
 		port       *proactiveChatHandlerPort
 		wantStatus int
 		wantCode   string
+		wantChatID string
 	}{
 		{
 			name: "created reused",
@@ -85,6 +86,17 @@ func TestProactiveChatHandlerResponsesAndErrors(t *testing.T) {
 		{name: "rate limited", body: validBody, port: &proactiveChatHandlerPort{err: chatapp.ErrProactiveRateLimited}, wantStatus: http.StatusTooManyRequests, wantCode: "chat_proactive_rate_limited"},
 		{name: "risk blocked", body: validBody, port: &proactiveChatHandlerPort{err: chatapp.ErrProactiveRiskBlocked}, wantStatus: http.StatusTooManyRequests, wantCode: "chat_proactive_risk_blocked"},
 		{name: "send uncertain", body: validBody, port: &proactiveChatHandlerPort{err: chatapp.ErrSendUncertain}, wantStatus: http.StatusBadGateway, wantCode: "chat_proactive_send_uncertain"},
+		{
+			name: "send failed keeps chat_id in details",
+			body: validBody,
+			port: &proactiveChatHandlerPort{
+				result: chatapp.StartProactiveChatResult{Record: chatapp.ProactiveOutreachRecord{ChatID: "cid-created-9"}},
+				err:    chatapp.ErrSendRejected,
+			},
+			wantStatus: http.StatusBadGateway,
+			wantCode:   "chat_proactive_send_failed",
+			wantChatID: "cid-created-9",
+		},
 	}
 
 	for _ /* tc 是当前验证的测试用例。 */, tc := range cases {
@@ -103,7 +115,8 @@ func TestProactiveChatHandlerResponsesAndErrors(t *testing.T) {
 			if tc.wantCode != "" {
 				// payload 保存统一错误响应体。
 				var payload struct {
-					Code string `json:"code"`
+					Code    string         `json:"code"`
+					Details map[string]any `json:"details"`
 				}
 				// err 保存反序列化统一错误包时的错误。
 				if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
@@ -111,6 +124,13 @@ func TestProactiveChatHandlerResponsesAndErrors(t *testing.T) {
 				}
 				if payload.Code != tc.wantCode {
 					t.Fatalf("错误码不符: got=%q want=%q", payload.Code, tc.wantCode)
+				}
+				if tc.wantChatID != "" {
+					// gotChatID 是从统一错误包 details 中提取的已创建会话标识。
+					gotChatID, _ := payload.Details["chat_id"].(string)
+					if gotChatID != tc.wantChatID {
+						t.Fatalf("错误详情 chat_id 不符: got=%q want=%q details=%+v", gotChatID, tc.wantChatID, payload.Details)
+					}
 				}
 			}
 		})
