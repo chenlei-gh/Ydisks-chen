@@ -128,7 +128,7 @@ type AIUsageDaily struct {
 	Provider string
 	// Model 是实际请求的模型名称。
 	Model string
-	// TaskType 是 text 或 vision。
+	// TaskType 是 text、vision 或 intent（需与 internal/db/ai_usage.go 白名单保持一致）。
 	TaskType string
 	// Calls 是该分组下的模型请求总数。
 	Calls int64

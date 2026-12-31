@@ -87,7 +87,7 @@ export interface AIUsageItem {
   provider: string;
   /** 实际调用的模型名称。 */
   model: string;
-  /** 任务类型：text 或 vision。 */
+  /** 任务类型：text、vision 或 intent。 */
   task_type: string;
   /** 模型调用总次数。 */
   calls: number;

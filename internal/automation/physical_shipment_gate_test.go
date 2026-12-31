@@ -157,29 +157,33 @@ func TestPhysicalShipmentGateBlocksListedOrderWithoutTrackingNo(t *testing.T) {
 	}
 }
 
-// TestPhysicalShipmentGateAllowsListedOrderWithTrackingNo 验证已登记快递单号的转卖实物订单正常自动确认发货。
-func TestPhysicalShipmentGateAllowsListedOrderWithTrackingNo(t *testing.T) {
+// TestPhysicalShipmentGateBlocksListedOrderWithTrackingNo 验证尚未接入实物物流发货接口前，即使已登记快递单号也必须拦下，避免误调虚拟发货 consign.dummy。
+func TestPhysicalShipmentGateBlocksListedOrderWithTrackingNo(t *testing.T) {
 	// fixture、center、cleanup 保存门禁夹具、自动化中心及清理函数。
 	fixture, center, cleanup := newPhysicalGateFixture(t)
 	defer cleanup()
 	// ctx 是确认发货共用的上下文。
 	ctx := context.Background()
 	seedPhysicalListedPurchase(t, fixture, "cid", "physical-item")
-	seedPhysicalGateOrder(t, fixture, "gate-allowed", "cid", "physical-item", "SF1234567890")
-	// confirmErr 保存门禁放行后的确认发货结果。
-	if confirmErr := center.confirmShipment(ctx, Task{AccountID: "cid", OrderID: "gate-allowed", ItemID: "physical-item"}); confirmErr != nil {
-		t.Fatalf("已登记单号的实物订单应正常确认发货: %v", confirmErr)
+	seedPhysicalGateOrder(t, fixture, "gate-blocked-with-tracking", "cid", "physical-item", "SF1234567890")
+	// gateErr 保存门禁拦下结果；必须包装 errActionNotPerformed 表示未调用虚拟发货接口。
+	gateErr := center.confirmShipment(ctx, Task{AccountID: "cid", OrderID: "gate-blocked-with-tracking", ItemID: "physical-item"})
+	if !errors.Is(gateErr, errActionNotPerformed) {
+		t.Fatalf("未接入实物物流接口前，已登记单号的实物订单也应被拦下: %v", gateErr)
 	}
-	if fixture.mtop.consignCalls != 1 {
-		t.Fatalf("放行后应调用一次平台确认发货: calls=%d", fixture.mtop.consignCalls)
+	if !strings.Contains(gateErr.Error(), "暂未接入实物物流发货接口") {
+		t.Fatalf("拦下原因应说明尚未接入实物物流发货接口: %v", gateErr)
 	}
-	if fixture.probe.calls != 0 {
-		t.Fatalf("放行不得发送人工处理通知: calls=%d", fixture.probe.calls)
+	if fixture.mtop.consignCalls != 0 {
+		t.Fatalf("拦下后不得调用虚拟确认发货接口: calls=%d", fixture.mtop.consignCalls)
 	}
-	// order、orderErr 保存放行后的订单发货事实。
-	order, orderErr := fixture.store.Orders.Get(ctx, "gate-allowed")
-	if orderErr != nil || !order.SystemShipped || order.OrderStatus != "shipped" {
-		t.Fatalf("放行后应写入发货事实: order=%+v err=%v", order, orderErr)
+	if fixture.probe.calls != 1 {
+		t.Fatalf("拦下应发送一次人工处理通知: calls=%d", fixture.probe.calls)
+	}
+	// order、orderErr 保存拦下后的订单事实；状态必须保持 pending_ship 不变。
+	order, orderErr := fixture.store.Orders.Get(ctx, "gate-blocked-with-tracking")
+	if orderErr != nil || order.SystemShipped || order.OrderStatus != "pending_ship" {
+		t.Fatalf("拦下不得写入发货事实: order=%+v err=%v", order, orderErr)
 	}
 }
 

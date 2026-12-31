@@ -40,3 +40,41 @@
 - MySQL/PostgreSQL：本地 Docker 不可用，需 CI `multidb` 或外部实例。
 
 在以上前置条件满足并获得明确授权前，不执行真实交易操作。
+
+## 5. P0 真号最小闭环实测顺序与抓包核对清单（2026-12-31 补齐）
+
+> 本节服务于 `docs/architecture/resale-roadmap.md` §10.4 的 **P0** 门禁。执行前必须已具备：专用测试闲鱼账号、明确书面授权窗口、本机已就绪的 Chromium/Playwright runtime（第 4 节）。**全程严格串行、每步仅 1 次请求，遵守账号级节流（≥2s + 抖动；后台 ≥5s）；任一步触发 `RGV587`、会话过期或非预期结果立即中止并记录脱敏证据。**
+
+### 5.1 本地启动与账号接入（写操作前）
+
+1. 按仓库默认方式启动（**禁止**加 `-no-browser`）：
+   ```bash
+   go run ./cmd/server -db data/xianyu_data.db -addr 127.0.0.1:59188
+   ```
+2. 首次启动在浏览器完成管理员密码初始化，通过 `http://127.0.0.1:59188/health` 确认服务健康。
+3. 使用**专用测试闲鱼账号**完成扫码登录；检查日志无 Cookie/Token/密码明文，并记录是否触发滑块及冻结实现结果。
+
+### 5.2 八项协议能力最小实测顺序（由读到写、逐项单次）
+
+| 顺序 | 能力 | 代码与真实接口（已核实） | 最小验证动作（限 1 次） | 通过标准与回滚 |
+| --- | --- | --- | --- | --- |
+| 1 | 行情搜索（读） | `internal/xianyu/mtop/market_search.go`（`mtop.taobao.idlemtopsearch.pc.search`） | 搜 1 个低敏关键词、取第 1 页 | 返回 `SUCCESS` 且样本结构正常解析；无副作用 |
+| 2 | 已售订单同步（读） | `internal/xianyu/mtop/sold_orders_standard.go`（`mtop.taobao.idle.trade.sold.get`）+ `order_detail.go`（`mtop.idle.web.trade.order.detail`） | 拉取测试账号当前已售列表 1 次；若有测试单再查详情 1 次 | 空列表或正常列表均不报错；**同时记录 `logisticsDO` 的脱敏字段形态（供 §5.4 核对）** |
+| 3 | 图片上传（写-媒体） | `internal/xianyu/mtop/chat_media.go` 复用 `publish.go`（`https://stream-upload.goofish.com/api/upload.api`） | 上传 1 张测试占位图 | 返回有效图片 URL 与宽高 |
+| 4 | 商品发布（写） | `internal/xianyu/mtop/publish.go`（`mtop.taobao.idle.kgraph.property.recommend` + `mtop.idle.pc.idleitem.publish`） | 发布 1 条明显标注「测试勿拍」的测试商品（合法类目、低风险图文） | 账本完成 `prepared -> started -> remote_confirmed -> local_confirmed`，后台可见商品 ID |
+| 5 | 商品改价/编辑（写） | `internal/xianyu/mtop/item_edit.go`（`mtop.idle.pc.idleitem.editDetail` + `mtop.idle.pc.idleitem.edit`） | 对步骤 4 测试商品做 1 次小幅改价 | 平台端回读确认价格已变更（留意路线图偏离 20 回读盲区，须人工在闲鱼端核眼） |
+| 6 | 商品下架（写-清理） | `internal/xianyu/mtop/downshelf.go`（`mtop.taobao.idle.item.downshelf`） | 立即下架步骤 4 测试商品 | 闲鱼端确认商品已下架，不对外暴露 |
+| 7 | AI 全场景客服与发消息/图片（写-会话） | `internal/engine/reply.go` + `account.go`（`MessageAggregateWindow = 2500ms`）+ `chat_media.go`（`mtop.taobao.idlemessage.pc.user.query`） | 用另一测试号发 2 条连续文本（2.5s 内），**无匹配关键词规则**；再测 1 次发图 | 窗口聚合后 AI 自动直发 1 次、不泄漏底价/越权承诺；发图对方可见 |
+| 8 | 未付款改价与虚拟发货（写-交易，可选） | `internal/xianyu/mtop/adjust_price.go`（`mtop.taobao.idle.trade.user.adjust.price`）+ `consign.go`（`mtop.taobao.idle.logistic.consign.dummy`） | 仅在测试号拍下可控测试订单时执行：未付款改价 1 次；付款后仅对**虚拟/无需物流测试单**确认发货 1 次 | 订单金额按目标变更；发货后闲鱼端状态流转正确；**实物订单严禁调用 `consign.dummy`** |
+
+### 5.3 一次真实测试订单附带的 P4（厂家直发）抓包核对项
+
+若步骤 8 使用了一笔真实测试订单，**仅在同一次抓包中顺带核对以下字段（不额外发 MTOP 请求，日志与文档只记录结构与脱敏结论，严禁落盘真实姓名/手机号/地址）**：
+
+1. `mtop.taobao.idle.trade.sold.get` 返回的 `logisticsDO`：`fullName`、`mobilePhone`、`prov`/`city`/`area`/`address` 是否为明文、星号脱敏，还是**隐私虚拟号（含分机号）**。
+2. `mtop.idle.web.trade.order.detail` 是否包含收货地址或虚拟号字段（当前源码 `order_detail.go` 未解析）。
+3. 闲鱼网页/App 端手工填写真实「快递公司 + 运单号」发货时，抓包记录真实的实物物流发货 MTOP `api` 名称、版本与请求载荷结构（仅留字段名与枚举示例，用于后续 P4 门禁通过后的切片 1 设计）。
+
+### 5.4 验证结果回填口径
+
+实测完成后，仅向第 2 节表格及路线图 `§10.4` 回填以下脱敏信息：测试日期、每项结果（通过 / 失败 / 跳过）、失败的脱敏错误码（如 `RGV587` 或 `ret` 码）、发现的字段差异及测试商品是否已下架清理。

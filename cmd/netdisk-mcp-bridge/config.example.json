@@ -1,0 +1,25 @@
+{
+  "listen_addr": "127.0.0.1:59189",
+  "bridge_api_key_env": "NETDISK_BRIDGE_API_KEY",
+  "state_file": "./netdisk-bridge-state.json",
+  "mcp_url": "https://<填写官方MCP网关地址>/mcp",
+  "mcp_tool": "<填写官方MCP创建分享链接的工具名>",
+  "mcp_auth_env": "NETDISK_MCP_TOKEN",
+  "mcp_auth_header": "Authorization",
+  "mcp_auth_prefix": "Bearer ",
+  "mcp_path_arg": "<填写文件路径参数名，如 path>",
+  "mcp_period_arg": "<填写有效天数参数名，不需要则留空>",
+  "mcp_extra_args": {},
+  "share_period_days": 7,
+  "link_field": "",
+  "code_field": "",
+  "min_interval_ms": 3000,
+  "request_timeout_ms": 15000,
+  "failure_threshold": 3,
+  "cooldown_ms": 60000,
+  "item_path_map": {
+    "replace-with-item-id": "/原创资料/示例套装.zip",
+    "replace-with-item-id:完整版": "/原创资料/示例套装-完整版.zip"
+  },
+  "allow_plaintext_fallback": false
+}

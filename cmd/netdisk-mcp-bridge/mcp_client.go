@@ -1,0 +1,339 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+)
+
+// maxMCPResponseBytes 限制单次上游 MCP 响应体读取上限，防止异常响应耗尽内存。
+const maxMCPResponseBytes int64 = 1024 * 1024
+
+// shareResult 保存一次成功调用 MCP 创建分享链后的结构化结果。
+type shareResult struct {
+	// Content 是直接发送给买家的完整发货文本。
+	Content string `json:"content"`
+	// ShareURL 是提取到的分享链接地址；纯文本透传时可能为空。
+	ShareURL string `json:"share_url,omitempty"`
+	// ExtractCode 是提取到的提取码；无提取码或纯文本透传时可能为空。
+	ExtractCode string `json:"extract_code,omitempty"`
+}
+
+// mcpClient 封装通过 HTTP JSON-RPC 2.0 调用上游 MCP tools/call 的客户端。
+type mcpClient struct {
+	// cfg 保存上游地址、工具名、参数映射与字段提取规则。
+	cfg Config
+	// authToken 保存启动时从环境变量读取的上游认证令牌，不写入日志或响应。
+	authToken string
+	// httpClient 是带显式超时的出站 HTTP 客户端。
+	httpClient *http.Client
+	// nextID 为每次 JSON-RPC 调用生成递增请求序号。
+	nextID atomic.Int64
+}
+
+// newMCPClient 创建面向单个 MCP 服务端的客户端实例。
+func newMCPClient(cfg Config, authToken string, httpClient *http.Client) *mcpClient {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: cfg.requestTimeout()}
+	}
+	return &mcpClient{cfg: cfg, authToken: authToken, httpClient: httpClient}
+}
+
+// jsonRPCRequest 是标准 MCP JSON-RPC 2.0 请求信封。
+type jsonRPCRequest struct {
+	// JSONRPC 固定为 "2.0"。
+	JSONRPC string `json:"jsonrpc"`
+	// ID 是用于匹配请求与响应的唯一序号。
+	ID int64 `json:"id"`
+	// Method 是目标 MCP 方法名，这里固定为 tools/call。
+	Method string `json:"method"`
+	// Params 是 tools/call 的工具名与参数对象。
+	Params mcpCallParams `json:"params"`
+}
+
+// mcpCallParams 是 MCP tools/call 方法的参数体。
+type mcpCallParams struct {
+	// Name 是目标 MCP 工具名称。
+	Name string `json:"name"`
+	// Arguments 是传递给工具的参数键值映射。
+	Arguments map[string]any `json:"arguments"`
+}
+
+// jsonRPCResponse 是 MCP 服务端返回的 JSON-RPC 2.0 响应信封。
+type jsonRPCResponse struct {
+	// Result 保存工具调用成功时的返回负载。
+	Result json.RawMessage `json:"result"`
+	// Error 保存 JSON-RPC 协议层错误对象。
+	Error *jsonRPCError `json:"error"`
+}
+
+// jsonRPCError 描述 MCP JSON-RPC 协议层错误详情。
+type jsonRPCError struct {
+	// Code 是协议错误码。
+	Code int `json:"code"`
+	// Message 是脱敏后的错误说明。
+	Message string `json:"message"`
+}
+
+// mcpToolResult 描述 MCP tools/call 返回的结果结构。
+type mcpToolResult struct {
+	// Content 是 MCP 工具返回的文本或内容片段列表。
+	Content []mcpContentPart `json:"content"`
+	// StructuredContent 是可选的结构化返回对象（部分 Streamable HTTP 服务会直接提供）。
+	StructuredContent map[string]any `json:"structuredContent"`
+	// IsError 表示工具执行失败。
+	IsError bool `json:"isError"`
+}
+
+// mcpContentPart 描述 MCP 工具返回内容数组中的单个片段。
+type mcpContentPart struct {
+	// Type 是片段类型（例如 text）。
+	Type string `json:"type"`
+	// Text 是文本片段内容。
+	Text string `json:"text"`
+}
+
+// CreateShareLink 调用上游 MCP 工具为指定白名单网盘路径创建分享链接。
+func (c *mcpClient) CreateShareLink(ctx context.Context, remotePath string) (shareResult, error) {
+	// args 保存本次 tools/call 传入的参数字典，先拷贝额外参数再覆写目标路径与有效期。
+	args := make(map[string]any, len(c.cfg.MCPExtraArgs)+2)
+	// key、value 分别代表配置中固定补充参数的键和值。
+	for key, value := range c.cfg.MCPExtraArgs {
+		args[key] = value
+	}
+	args[c.cfg.MCPPathArg] = remotePath
+	if c.cfg.MCPPeriodArg != "" && c.cfg.SharePeriodDays > 0 {
+		args[c.cfg.MCPPeriodArg] = c.cfg.SharePeriodDays
+	}
+	// reqPayload 是待发送的 JSON-RPC 2.0 请求结构体。
+	reqPayload := jsonRPCRequest{
+		JSONRPC: "2.0",
+		ID:      c.nextID.Add(1),
+		Method:  "tools/call",
+		Params:  mcpCallParams{Name: c.cfg.MCPTool, Arguments: args},
+	}
+	// bodyBytes 是序列化后的 JSON 请求字节。
+	bodyBytes, marshalErr := json.Marshal(reqPayload)
+	if marshalErr != nil {
+		return shareResult{}, fmt.Errorf("编码 MCP 请求失败: %w", marshalErr)
+	}
+	// httpReq 是发往上游 MCP 端点的 HTTP POST 请求。
+	httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.MCPURL, bytes.NewReader(bodyBytes))
+	if reqErr != nil {
+		return shareResult{}, fmt.Errorf("构造 MCP HTTP 请求失败: %w", reqErr)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json, text/event-stream")
+	if c.authToken != "" {
+		// prefix 是配置的认证前缀文本，允许为空串以传递裸令牌。
+		prefix := ""
+		if c.cfg.MCPAuthPrefix != nil {
+			prefix = *c.cfg.MCPAuthPrefix
+		}
+		httpReq.Header.Set(c.cfg.MCPAuthHeader, prefix+c.authToken)
+	}
+	// resp 是上游 MCP 服务返回的 HTTP 响应。
+	resp, doErr := c.httpClient.Do(httpReq)
+	if doErr != nil {
+		return shareResult{}, fmt.Errorf("请求上游 MCP 服务失败: %w", doErr)
+	}
+	defer resp.Body.Close()
+	// rawBody 是按上限读取后的上游响应体字节。
+	rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMCPResponseBytes+1))
+	if readErr != nil {
+		return shareResult{}, fmt.Errorf("读取上游 MCP 响应失败: %w", readErr)
+	}
+	if int64(len(rawBody)) > maxMCPResponseBytes {
+		return shareResult{}, errors.New("上游 MCP 响应超过大小上限")
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return shareResult{}, fmt.Errorf("上游 MCP 返回异常状态码: %d", resp.StatusCode)
+	}
+	// rpcBytes 保存从纯 JSON 或 SSE 流中提取出的 JSON-RPC 负载。
+	rpcBytes, extractErr := extractJSONRPCPayload(resp.Header.Get("Content-Type"), rawBody)
+	if extractErr != nil {
+		return shareResult{}, extractErr
+	}
+	// rpcResp 保存解析后的 JSON-RPC 响应信封。
+	var rpcResp jsonRPCResponse
+	// unmarshalErr 保存 JSON-RPC 响应信封反序列化错误。
+	if unmarshalErr := json.Unmarshal(rpcBytes, &rpcResp); unmarshalErr != nil {
+		return shareResult{}, fmt.Errorf("解析 MCP JSON-RPC 响应失败: %w", unmarshalErr)
+	}
+	if rpcResp.Error != nil {
+		return shareResult{}, fmt.Errorf("MCP 协议错误(%d): %s", rpcResp.Error.Code, strings.TrimSpace(rpcResp.Error.Message))
+	}
+	if len(rpcResp.Result) == 0 {
+		return shareResult{}, errors.New("MCP 响应缺少 result 字段")
+	}
+	// toolResp 保存 MCP tools/call 结果对象。
+	var toolResp mcpToolResult
+	// unmarshalErr 保存 tools/call 结果对象反序列化错误。
+	if unmarshalErr := json.Unmarshal(rpcResp.Result, &toolResp); unmarshalErr != nil {
+		return shareResult{}, fmt.Errorf("解析 MCP result 字段失败: %w", unmarshalErr)
+	}
+	if toolResp.IsError {
+		// errText 保存工具返回的可读错误摘要。
+		errText := collectMCPText(toolResp.Content)
+		if errText == "" {
+			errText = "未知工具错误"
+		}
+		return shareResult{}, fmt.Errorf("MCP 工具执行失败: %s", errText)
+	}
+	return c.parseShareResult(toolResp)
+}
+
+// extractJSONRPCPayload 从 application/json 或 text/event-stream 响应中提取 JSON-RPC 数据行。
+func extractJSONRPCPayload(contentType string, raw []byte) ([]byte, error) {
+	if !strings.Contains(strings.ToLower(contentType), "text/event-stream") {
+		return raw, nil
+	}
+	// scanner 按行读取 SSE 事件流并拼接单个事件的 data 行。
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	scanner.Buffer(make([]byte, 0, 16*1024), int(maxMCPResponseBytes))
+	// dataLines 暂存当前 SSE 事件的 data 字段行。
+	var dataLines []string
+	// lastPayload 保存最后一个非空事件负载，兼容服务端先发心跳/日志再发最终响应。
+	var lastPayload []byte
+	for scanner.Scan() {
+		// line 是去掉行尾换行符后的原始 SSE 文本行。
+		line := strings.TrimRight(scanner.Text(), "\r")
+		if line == "" {
+			if len(dataLines) > 0 {
+				// joined 是当前事件合并后的 JSON 数据文本。
+				joined := strings.TrimSpace(strings.Join(dataLines, "\n"))
+				if joined != "" && joined != "[DONE]" {
+					lastPayload = []byte(joined)
+				}
+				dataLines = dataLines[:0]
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "data:") {
+			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		}
+	}
+	// scanErr 保存 SSE 事件流逐行扫描错误。
+	if scanErr := scanner.Err(); scanErr != nil {
+		return nil, fmt.Errorf("解析 MCP SSE 响应失败: %w", scanErr)
+	}
+	if len(dataLines) > 0 {
+		// tailJoined 处理流末尾没有空行分隔的最后一个事件。
+		tailJoined := strings.TrimSpace(strings.Join(dataLines, "\n"))
+		if tailJoined != "" && tailJoined != "[DONE]" {
+			lastPayload = []byte(tailJoined)
+		}
+	}
+	if len(lastPayload) == 0 {
+		return nil, errors.New("MCP SSE 响应未包含有效的 data 负载")
+	}
+	return lastPayload, nil
+}
+
+// collectMCPText 合并 MCP content 数组中的全部文本片段。
+func collectMCPText(parts []mcpContentPart) string {
+	// texts 暂存非空的文本内容片段。
+	var texts []string
+	// part 是当前遍历的内容片段。
+	for _, part := range parts {
+		if part.Type == "" || part.Type == "text" {
+			// trimmed 是去除空白后的片段文本。
+			trimmed := strings.TrimSpace(part.Text)
+			if trimmed != "" {
+				texts = append(texts, trimmed)
+			}
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// parseShareResult 将 MCP 返回的结构化对象或 JSON 文本归一化为分享链接与提取码结果。
+func (c *mcpClient) parseShareResult(toolResp mcpToolResult) (shareResult, error) {
+	// candidateMap 是优先解析出的结构化字段对象。
+	var candidateMap map[string]any
+	if len(toolResp.StructuredContent) > 0 {
+		candidateMap = toolResp.StructuredContent
+	}
+	// textBody 是合并后的工具文本响应。
+	textBody := collectMCPText(toolResp.Content)
+	if candidateMap == nil && textBody != "" {
+		// parsed 保存尝试把纯文本按 JSON 解码后的对象。
+		var parsed map[string]any
+		if json.Unmarshal([]byte(textBody), &parsed) == nil {
+			candidateMap = parsed
+		}
+	}
+	if candidateMap != nil {
+		// linkKeys 是分享链接字段的查找顺序列表。
+		linkKeys := candidateFieldKeys(c.cfg.LinkField, []string{"link", "share_url", "shareUrl", "url", "shorturl"})
+		// codeKeys 是提取码字段的查找顺序列表。
+		codeKeys := candidateFieldKeys(c.cfg.CodeField, []string{"pwd", "extract_code", "extractCode", "code", "password"})
+		// shareURL 保存递归查找到的分享链接地址。
+		shareURL := lookupStringField(candidateMap, linkKeys)
+		// extractCode 保存递归查找到的提取码文本。
+		extractCode := lookupStringField(candidateMap, codeKeys)
+		if shareURL != "" {
+			// content 是最终下发给买家的格式化发货文本。
+			content := "链接：" + shareURL
+			if extractCode != "" {
+				content += "\n提取码：" + extractCode
+			}
+			return shareResult{Content: content, ShareURL: shareURL, ExtractCode: extractCode}, nil
+		}
+	}
+	if c.cfg.AllowPlaintextFallback && textBody != "" {
+		return shareResult{Content: textBody}, nil
+	}
+	return shareResult{}, errors.New("MCP 响应中未找到分享链接字段")
+}
+
+// candidateFieldKeys 将显式配置的字段名置顶，并追加不重复的默认候选键。
+func candidateFieldKeys(preferred string, defaults []string) []string {
+	// keys 保存最终去重后的候选键顺序切片。
+	var keys []string
+	if preferred != "" {
+		keys = append(keys, preferred)
+	}
+	// item 是默认候选字段名。
+	for _, item := range defaults {
+		if item != preferred {
+			keys = append(keys, item)
+		}
+	}
+	return keys
+}
+
+// lookupStringField 在嵌套 map 中按候选键顺序查找首个非空字符串值。
+func lookupStringField(data map[string]any, keys []string) string {
+	// key 是当前尝试匹配的字段名。
+	for _, key := range keys {
+		// raw、exists 保存当前键的原始值及存在标记。
+		if raw, exists := data[key]; exists {
+			// value、ok 保存断言为字符串后的字段值及类型匹配结果。
+			if value, ok := raw.(string); ok {
+				// trimmed 保存去除首尾空白后的候选值。
+				if trimmed := strings.TrimSpace(value); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	// value 是当前遍历的子字段值，用于向下进入一层或两层 data/result 包裹对象。
+	for _, value := range data {
+		// nested、ok 保存断言为子对象后的嵌套 map 及类型匹配结果。
+		if nested, ok := value.(map[string]any); ok {
+			// found 保存从嵌套子对象递归查找到的首个非空字符串。
+			if found := lookupStringField(nested, keys); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
+}

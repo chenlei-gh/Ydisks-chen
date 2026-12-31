@@ -5580,8 +5580,8 @@ BOCPD 变点合并槽预测似然公式的分歧由**主代理读码 + 代数恒
 
 1. **实物物流发货协议硬缺口（已验证）**：
    - `internal/xianyu/mtop/consign.go` 目前仅实现虚拟/无需物流接口 `mtop.taobao.idle.logistic.consign.dummy`（载荷含 `newUnconsign: true`），**不存在回填「快递公司 + 运单号」的实物物流发货 MTOP 实现**。
-2. **实物单自动发货门禁（已验证）**：
-   - `internal/automation/physical_shipment_gate.go` 对未登记真实快递单号的转卖实物订单一律拦下并转人工处理；未补齐真实实物发货协议前，严禁放开该门禁或误用虚拟发货接口替实物单确认发货。
+2. **实物单自动发货门禁（已收紧，2026-12-31）**：
+   - `internal/automation/physical_shipment_gate.go` 原仅拦截 `TrackingNo` 为空的转卖实物订单；在未补齐真实实物物流发货 MTOP 接口前，已收紧为**命中转卖采购单的实物订单无论是否登记快递单号一律拦下转人工**（杜绝误调虚拟发货 `consign.dummy`）；仅在接入切片 1 并通过验证后才放开。
 3. **买家收货地址与隐私号现状（已验证 + 待真号核实）**：
    - `internal/xianyu/mtop/sold_orders_standard.go:306-356` 已从 `logisticsDO` 解析 `fullName`、`mobilePhone`、`prov`/`city`/`area`/`address`；`internal/xianyu/mtop/order_detail.go` 未解析收货地址。
    - **待真号核实**：真实闲鱼已售订单接口返回的 `mobilePhone` 与地址是否被平台脱敏或替换为**隐私虚拟号（含分机号）**，以及上游厂家/快递面单系统是否兼容该虚拟号，尚未经过真号抓包实测。
