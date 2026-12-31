@@ -1,0 +1,522 @@
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mxschmitt/playwright-go"
+
+	"xianyu-go/internal/xianyu/cookierefresh"
+)
+
+const (
+	// defaultProactiveSessionTimeout 是内置浏览器打开商品页并等待会话建立的默认总超时（18 秒）。
+	defaultProactiveSessionTimeout = 18 * time.Second
+	// proactivePollInterval 是点击「聊一聊」后轮询检查页面跳转、接口响应与风控弹窗的间隔。
+	proactivePollInterval = 300 * time.Millisecond
+	// proactiveClickTimeout 是查找并点击「聊一聊 / 我想要」按钮的上限超时。
+	proactiveClickTimeout = 8 * time.Second
+	// maxProactivePayloadBytes 限制单条监听到的聊天接口响应体解析字节数，避免大响应拖慢事件回调。
+	maxProactivePayloadBytes = 256 * 1024
+	// maxProactiveJSONDepth 限制递归搜索 JSON 中 chat_id 字段的最大深度。
+	maxProactiveJSONDepth = 8
+	// goofishItemURLTemplate 是闲鱼网页版商品详情页 URL 模板。
+	goofishItemURLTemplate = "https://www.goofish.com/item?id=%s"
+)
+
+var (
+	// ErrProactiveAuthExpired 表示打开商品页或点击聊一聊时检测到登录失效、登录弹窗或扫码页。
+	ErrProactiveAuthExpired = errors.New("浏览器主动开聊检测到登录失效")
+	// ErrProactiveRiskBlocked 表示打开商品页或点击聊一聊时检测到安全验证、人脸核验或风控拦截页。
+	ErrProactiveRiskBlocked = errors.New("浏览器主动开聊检测到风控拦截")
+	// proactiveChatIDPathRe 从聊天页 URL 路径或 hash 路由中提取会话标识。
+	proactiveChatIDPathRe = regexp.MustCompile(`/(?:im|chat|session|conversation)/(?:detail/|chat/|index/)?([A-Za-z0-9_-]{6,})`)
+	// proactiveSafeItemIDRe 限制商品 ID 仅允许常见标识符字符，避免异常字符拼接进 URL。
+	proactiveSafeItemIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	// proactiveChatIDKeys 是 URL 查询参数或 JSON 响应中常见的会话 ID 字段名。
+	proactiveChatIDKeys = []string{"sessionId", "session_id", "chatId", "chat_id", "conversationId", "conversation_id", "cid"}
+)
+
+// ProactiveSessionRequest 承载单次内置浏览器主动开聊的输入与凭据快照。
+// 调用方与实现方均禁止将该结构中的 Cookie 字段写入日志或错误文本。
+type ProactiveSessionRequest struct {
+	// ItemID 是目标闲鱼商品标识。
+	ItemID string
+	// CookieHeader 是数据库中该账号当前有效的扁平 Cookie 字符串。
+	CookieHeader string
+	// CookieSnapshot 是加密 metadata 中可选的权威浏览器 Cookie 快照（保留 .goofish.com/.taobao.com 等域）。
+	CookieSnapshot []cookierefresh.BrowserCookie
+	// Timeout 是本次破冰操作的超时预算；非正数时默认 18 秒。
+	Timeout time.Duration
+}
+
+// CreateProactiveChatSession 使用临时隔离的 BrowserContext 注入账号 Cookie，打开商品页并点击「聊一聊」提取 chat_id。
+// 该方法纳入 Manager 生命周期管理，通过 proactiveMu 串行执行，并在退出时无条件释放页面、上下文和浏览器。
+func (m *Manager) CreateProactiveChatSession(ctx context.Context, req ProactiveSessionRequest) (string, error) {
+	if m == nil {
+		return "", errors.New("浏览器管理器未初始化")
+	}
+	// itemID 是校验后的目标商品标识。
+	itemID := strings.TrimSpace(req.ItemID)
+	if !proactiveSafeItemIDRe.MatchString(itemID) {
+		return "", errors.New("商品标识缺失或包含非法字符")
+	}
+	// cookies 是待注入临时上下文的非空浏览器 Cookie 切片。
+	cookies := BuildProactiveCookies(req.CookieHeader, req.CookieSnapshot)
+	if len(cookies) == 0 {
+		return "", fmt.Errorf("%w: 账号缺少有效 Cookie", ErrProactiveAuthExpired)
+	}
+	// timeout 为本次破冰操作限定 15–20 秒区间内的默认预算。
+	timeout := req.Timeout
+	if timeout <= 0 {
+		timeout = defaultProactiveSessionTimeout
+	}
+	// opCtx、cancel 将请求取消与操作超时统一收敛到单次生命周期。
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// beginErr 在 Manager 已关闭或 Context 已取消时拒绝启动新浏览器任务。
+	if beginErr := m.beginOperation(opCtx); beginErr != nil {
+		return "", beginErr
+	}
+	defer m.endOperation()
+	// 通过全局互斥锁串行化临时浏览器破冰操作，避免并发抢占本机 Chromium 资源。
+	m.proactiveMu.Lock()
+	defer m.proactiveMu.Unlock()
+	// ctxErr 复核排队等锁期间调用方是否已取消或超时。
+	if ctxErr := opCtx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	// initErr 复用主服务已初始化的 Playwright 实例；若尚未就绪则按需串行启动。
+	if initErr := m.initContext(opCtx); initErr != nil {
+		return "", initErr
+	}
+	return m.runIsolatedProactiveSession(opCtx, itemID, cookies)
+}
+
+// BuildProactiveCookies 将权威 Cookie 快照或扁平 Cookie 字符串转换为待注入临时 BrowserContext 的 Playwright Cookie 列表。
+// 存在非空快照时保留原始域（如 .goofish.com、.taobao.com）和属性；否则按扁平 Cookie 注入 .goofish.com。
+func BuildProactiveCookies(cookieHeader string, snapshot []cookierefresh.BrowserCookie) []playwright.OptionalCookie {
+	if len(snapshot) > 0 {
+		// preserved 是经过归一化去重后的完整快照 Cookie。
+		preserved := cookierefresh.NormalizeSnapshot(snapshot)
+		// filtered 剔除空名条目后保留各原始域（含 .goofish.com 与 .taobao.com）。
+		filtered := make([]playwright.OptionalCookie, 0, len(preserved))
+		// item 是当前转换后的 Playwright Cookie 条目。
+		for _, item := range snapshotToOptionalCookies(preserved) {
+			if strings.TrimSpace(item.Name) == "" {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		if len(filtered) > 0 {
+			return filtered
+		}
+	}
+	return parseCookieStrToPlaywright(cookieHeader)
+}
+
+// runIsolatedProactiveSession 在独立无头 Chromium 与隔离临时 BrowserContext 中完成商品页打开、风控检测与 chat_id 提取。
+func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string, cookies []playwright.OptionalCookie) (string, error) {
+	// b、launchErr 启动隔离的临时无头 Chromium 进程。
+	b, launchErr := m.pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{
+		Headless:       playwright.Bool(true),
+		Args:           chromiumLaunchArgs(),
+		ExecutablePath: chromiumExecutablePath(),
+	})
+	if launchErr != nil {
+		return "", fmt.Errorf("启动临时浏览器失败: %w", launchErr)
+	}
+	defer func() {
+		// 无论成功或失败均释放临时浏览器进程。
+		_ = b.Close()
+	}()
+	// contextOpts 沿用当前进程实测的浏览器指纹、语言和时区，避免暴露额外异常特征。
+	contextOpts := playwright.BrowserNewContextOptions{
+		Viewport:   &playwright.Size{Width: 1440, Height: 900},
+		Locale:     playwright.String(defaultLang),
+		TimezoneId: playwright.String(defaultTZ),
+	}
+	// ua 保存当前进程实测并已去掉 HeadlessChrome 标记的浏览器 UA。
+	if ua := m.headlessUserAgent(); ua != nil {
+		contextOpts.UserAgent = ua
+	}
+	// bctx、ctxErr 创建与任何持久化目录和账号池隔离的临时上下文。
+	bctx, ctxErr := b.NewContext(contextOpts)
+	if ctxErr != nil {
+		return "", fmt.Errorf("创建临时浏览器上下文失败: %w", ctxErr)
+	}
+	defer func() {
+		// 确保退出前清理临时上下文及注入的 Cookie。
+		_ = bctx.Close()
+	}()
+	// addErr 将数据库中的账号 Cookie 注入隔离上下文（不写任何日志）。
+	if addErr := bctx.AddCookies(cookies); addErr != nil {
+		return "", fmt.Errorf("注入账号 Cookie 失败: %w", addErr)
+	}
+	// state 保存事件回调与轮询主循环共享的新开页面和接口提取结果。
+	state := newProactiveObserverState()
+	bctx.OnPage(state.addPage)
+	bctx.OnResponse(state.observeResponse)
+	// page、pageErr 打开临时商品详情标签页。
+	page, pageErr := bctx.NewPage()
+	if pageErr != nil {
+		return "", fmt.Errorf("创建临时页面失败: %w", pageErr)
+	}
+	defer func() {
+		// 退出时先关闭临时标签页。
+		_ = page.Close()
+	}()
+	return driveProactiveItemPage(ctx, page, itemID, state)
+}
+
+// proactiveObserverState 使用互斥锁保护 Playwright 回调写入的标签页列表和聊天接口提取的 chat_id。
+type proactiveObserverState struct {
+	// mu 保护 pages 与 observedChatID。
+	mu sync.Mutex
+	// pages 保存点击「聊一聊」后新打开的聊天标签页。
+	pages []playwright.Page
+	// observedChatID 保存从聊天接口 JSON 响应中提取到的首个归一化 chat_id。
+	observedChatID string
+}
+
+// newProactiveObserverState 构造空的回调观察状态容器。
+func newProactiveObserverState() *proactiveObserverState {
+	return &proactiveObserverState{}
+}
+
+// addPage 安全记录上下文内新打开的标签页。
+func (s *proactiveObserverState) addPage(p playwright.Page) {
+	if s == nil || p == nil {
+		return
+	}
+	s.mu.Lock()
+	s.pages = append(s.pages, p)
+	s.mu.Unlock()
+}
+
+// snapshotPages 返回按新开优先排列的候选页面快照，包括主商品页。
+func (s *proactiveObserverState) snapshotPages(mainPage playwright.Page) []playwright.Page {
+	s.mu.Lock()
+	// out 按新标签页优先的顺序收集全部待检页面。
+	out := make([]playwright.Page, 0, len(s.pages)+1)
+	out = append(out, s.pages...)
+	s.mu.Unlock()
+	if mainPage != nil {
+		out = append(out, mainPage)
+	}
+	return out
+}
+
+// chatID 返回已从聊天接口响应中观察到的归一化 chat_id。
+func (s *proactiveObserverState) chatID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.observedChatID
+}
+
+// observeResponse 在不阻塞页面加载的前提下，从聊天接口 JSON 响应中提取真实 chat_id（绝不记录响应体）。
+func (s *proactiveObserverState) observeResponse(resp playwright.Response) {
+	if s == nil || resp == nil || s.chatID() != "" {
+		return
+	}
+	// respURL 是当前响应地址；仅关注可能返回会话标识的聊天/IM 接口。
+	if !isProactiveChatResponseURL(resp.URL()) {
+		return
+	}
+	// contentType 排除图片、脚本、样式等非 JSON 静态资源。
+	contentType := strings.ToLower(resp.Headers()["content-type"])
+	if contentType != "" && !strings.Contains(contentType, "json") && !strings.Contains(contentType, "text/plain") {
+		return
+	}
+	go func() {
+		// body、bodyErr 读取响应字节；忽略重定向或页面关闭导致的瞬时读取失败。
+		body, bodyErr := resp.Body()
+		if bodyErr != nil || len(body) == 0 || len(body) > maxProactivePayloadBytes {
+			return
+		}
+		// extracted 是从 JSON 响应中提取并去掉 @goofish 后缀后的会话 ID。
+		extracted := ExtractChatIDFromPayload(body)
+		if extracted == "" {
+			return
+		}
+		s.mu.Lock()
+		if s.observedChatID == "" {
+			s.observedChatID = extracted
+		}
+		s.mu.Unlock()
+	}()
+}
+
+// driveProactiveItemPage 打开商品页、拦截登录或风控状态、点击「聊一聊」并轮询等待真实 chat_id。
+func driveProactiveItemPage(ctx context.Context, page playwright.Page, itemID string, state *proactiveObserverState) (string, error) {
+	// targetURL 是待打开的闲鱼商品详情页地址。
+	targetURL := fmt.Sprintf(goofishItemURLTemplate, url.QueryEscape(itemID))
+	// gotoErr 保存导航到商品详情页的错误。
+	if _, gotoErr := page.Goto(targetURL, playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
+		Timeout:   playwright.Float(proactiveRemainingMS(ctx)),
+	}); gotoErr != nil {
+		return "", fmt.Errorf("打开商品详情页失败: %w", gotoErr)
+	}
+	// preErr 在点击前检查是否已重定向或弹出登录框、安全验证页。
+	if preErr := inspectProactivePage(page); preErr != nil {
+		return "", preErr
+	}
+	// chatButton 定位商品页「聊一聊」或「我想要」按钮。
+	chatButton := page.Locator(`button:has-text("聊一聊"), a:has-text("聊一聊"), button:has-text("我想要"), a:has-text("我想要")`).First()
+	// clickTimeoutMS 是按钮点击超时，不超过剩余预算与单步上限。
+	clickTimeoutMS := proactiveRemainingMS(ctx)
+	// maxClickMS 是单次按钮查找点击的最大毫秒数。
+	maxClickMS := float64(proactiveClickTimeout / time.Millisecond)
+	if clickTimeoutMS > maxClickMS {
+		clickTimeoutMS = maxClickMS
+	}
+	// clickErr 保存点击入口按钮时的失败原因；失败后复核是否被登录或风控弹窗遮挡。
+	if clickErr := chatButton.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(clickTimeoutMS)}); clickErr != nil {
+		// afterClickErr 优先返回登录失效或风控拦截语义，以便主服务触发账号熔断。
+		if afterClickErr := inspectProactivePage(page); afterClickErr != nil {
+			return "", afterClickErr
+		}
+		return "", fmt.Errorf("未找到或无法点击「聊一聊」入口: %w", clickErr)
+	}
+	return pollForProactiveChatID(ctx, page, state)
+}
+
+// pollForProactiveChatID 在总超时预算内轮询页面 URL、路由和聊天接口响应，直到提取到 chat_id 或检测到登录/风控。
+func pollForProactiveChatID(ctx context.Context, mainPage playwright.Page, state *proactiveObserverState) (string, error) {
+	// ticker 控制轮询频率，避免忙等待占用 CPU。
+	ticker := time.NewTicker(proactivePollInterval)
+	defer ticker.Stop()
+	for {
+		// pages 是本轮需要检查的候选页面（新标签页优先）。
+		pages := state.snapshotPages(mainPage)
+		// candidate 是当前检查的标签页。
+		for _, candidate := range pages {
+			// checkErr 一旦命中登录框、扫码、人脸验证或风控拦截立即中止，不自动重试。
+			if checkErr := inspectProactivePage(candidate); checkErr != nil {
+				return "", checkErr
+			}
+			// urlChatID 是从页面地址查询参数、路径或 hash 路由提取出的会话 ID。
+			if urlChatID := ExtractChatIDFromURL(candidate.URL()); urlChatID != "" {
+				return urlChatID, nil
+			}
+		}
+		// apiChatID 是从监听到的聊天接口 JSON 响应中提取出的会话 ID。
+		if apiChatID := state.chatID(); apiChatID != "" {
+			return apiChatID, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("等待闲鱼会话建立超时: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+// inspectProactivePage 检测页面 URL 和可见拦截元素，遇到登录失效或风控验证立即返回对应哨兵错误。
+func inspectProactivePage(page playwright.Page) error {
+	if page == nil {
+		return nil
+	}
+	// urlErr 快速按地址特征判定登录页或风控页。
+	if urlErr := ClassifyProactivePageURL(page.URL()); urlErr != nil {
+		return urlErr
+	}
+	// riskVisible 判断是否出现滑块、安全验证或人脸核验弹窗。
+	riskVisible, riskErr := page.Locator(`#nc_1_n1z, .baxia-dialog, iframe[src*="punish"], iframe[src*="captcha"], text=安全验证, text=人脸验证, text=滑动验证`).First().IsVisible()
+	if riskErr == nil && riskVisible {
+		return fmt.Errorf("%w: 页面出现安全验证或人脸核验弹窗", ErrProactiveRiskBlocked)
+	}
+	// authVisible 判断是否出现登录框、二维码登录容器或登录引导弹窗。
+	authVisible, authErr := page.Locator(`.login-dialog, iframe[src*="login.taobao"], iframe[src*="passport.goofish"], text=扫码登录, text=密码登录`).First().IsVisible()
+	if authErr == nil && authVisible {
+		return fmt.Errorf("%w: 页面出现登录框或扫码登录弹窗", ErrProactiveAuthExpired)
+	}
+	return nil
+}
+
+// ClassifyProactivePageURL 根据 URL 域名与路径特征识别登录失效或风控拦截页，不包含敏感参数。
+func ClassifyProactivePageURL(rawURL string) error {
+	// lower 是小写归一化后的待检测地址。
+	lower := strings.ToLower(strings.TrimSpace(rawURL))
+	if lower == "" {
+		return nil
+	}
+	if strings.Contains(lower, "punish") || strings.Contains(lower, "captcha") || strings.Contains(lower, "sec.taobao.com") || strings.Contains(lower, "/deny") || strings.Contains(lower, "baxia") || (strings.Contains(lower, "face") && strings.Contains(lower, "verify")) {
+		return fmt.Errorf("%w: 跳转风控拦截页", ErrProactiveRiskBlocked)
+	}
+	if strings.Contains(lower, "login.taobao.com") || strings.Contains(lower, "passport.goofish.com") || strings.Contains(lower, "/login") || strings.Contains(lower, "havana") {
+		return fmt.Errorf("%w: 跳转登录页面", ErrProactiveAuthExpired)
+	}
+	return nil
+}
+
+// isProactiveChatResponseURL 过滤可能携带会话 ID 的聊天/IM 相关接口 URL。
+func isProactiveChatResponseURL(rawURL string) bool {
+	// lower 是小写归一化后的接口响应地址。
+	lower := strings.ToLower(strings.TrimSpace(rawURL))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "goofish.com") &&
+		(strings.Contains(lower, "chat") || strings.Contains(lower, "session") || strings.Contains(lower, "conversation") || strings.Contains(lower, "messagesend") || strings.Contains(lower, "/im"))
+}
+
+// ExtractChatIDFromURL 从聊天页 URL 查询参数、路径或 hash 路由提取并归一化 chat_id（去除 @goofish）。
+func ExtractChatIDFromURL(rawURL string) string {
+	// parsed、err 保存 URL 解析结果。
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	// query 是普通查询参数映射。
+	query := parsed.Query()
+	// key 是待匹配的常见会话参数名。
+	for _, key := range proactiveChatIDKeys {
+		// val 是当前参数对应的候选会话标识。
+		if val := NormalizeGoofishID(query.Get(key)); isValidExtractedChatID(val) {
+			return val
+		}
+	}
+	// pathMatch 保存路径正则匹配结果。
+	if pathMatch := proactiveChatIDPathRe.FindStringSubmatch(parsed.Path); len(pathMatch) >= 2 {
+		// candidate 是从路径中提取并归一化后的会话 ID。
+		if candidate := NormalizeGoofishID(pathMatch[1]); isValidExtractedChatID(candidate) {
+			return candidate
+		}
+	}
+	if parsed.Fragment != "" {
+		// fragmentChatID 兼容 hash 路由（例如 #/chat?sessionId=xxx 或 #/im/chat/xxx）。
+		if fragmentChatID := extractChatIDFromFragment(parsed.Fragment); fragmentChatID != "" {
+			return fragmentChatID
+		}
+	}
+	return ""
+}
+
+// extractChatIDFromFragment 从 URL fragment/hash 路由中提取 chat_id。
+func extractChatIDFromFragment(fragment string) string {
+	// fragPath、fragQuery 保存 hash 路由拆分后的路径和查询参数部分。
+	fragPath, fragQuery, hasQuery := strings.Cut(fragment, "?")
+	if hasQuery {
+		// values、err 保存 hash 查询参数解析结果。
+		if values, err := url.ParseQuery(fragQuery); err == nil {
+			// key 是待匹配的常见会话参数名。
+			for _, key := range proactiveChatIDKeys {
+				// val 是从 hash 查询参数中提取并归一化后的会话 ID。
+				if val := NormalizeGoofishID(values.Get(key)); isValidExtractedChatID(val) {
+					return val
+				}
+			}
+		}
+	}
+	// match 保存 hash 路径正则匹配结果。
+	if match := proactiveChatIDPathRe.FindStringSubmatch(fragPath); len(match) >= 2 {
+		// candidate 是从 hash 路径提取并归一化后的会话 ID。
+		if candidate := NormalizeGoofishID(match[1]); isValidExtractedChatID(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// ExtractChatIDFromPayload 从聊天接口 JSON 响应中递归提取首个有效 chat_id，统一去掉 @goofish 后缀。
+func ExtractChatIDFromPayload(raw []byte) string {
+	if len(raw) == 0 || len(raw) > maxProactivePayloadBytes {
+		return ""
+	}
+	// root 保存泛型 JSON 解码后的对象或数组。
+	var root any
+	// err 保存 JSON 解码结果；非 JSON 响应直接忽略。
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return ""
+	}
+	return findChatIDInJSON(root, 0)
+}
+
+// findChatIDInJSON 在受限深度内递归查找常见会话 ID 字段。
+func findChatIDInJSON(node any, depth int) string {
+	if depth > maxProactiveJSONDepth || node == nil {
+		return ""
+	}
+	// typed 是当前 JSON 节点按对象或数组断言后的具体类型。
+	switch typed := node.(type) {
+	case map[string]any:
+		// key 是当前优先匹配的会话 ID 字段名。
+		for _, key := range proactiveChatIDKeys {
+			// rawVal、ok 检查当前对象是否直接包含目标字段。
+			if rawVal, ok := typed[key]; ok {
+				// str、isStr 仅接受字符串形式且符合会话标识形态的值。
+				if str, isStr := rawVal.(string); isStr {
+					// normalized 是去掉 @goofish 后缀后的会话 ID。
+					if normalized := NormalizeGoofishID(str); isValidExtractedChatID(normalized) {
+						return normalized
+					}
+				}
+			}
+		}
+		// child 是当前 JSON 对象的子值。
+		for _, child := range typed {
+			// found 是子树中命中的会话 ID。
+			if found := findChatIDInJSON(child, depth+1); found != "" {
+				return found
+			}
+		}
+	case []any:
+		// item 是当前 JSON 数组元素。
+		for _, item := range typed {
+			// found 是数组元素中命中的会话 ID。
+			if found := findChatIDInJSON(item, depth+1); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
+}
+
+// NormalizeGoofishID 去除平台会话或用户标识末尾的 @goofish 后缀（大小写不敏感）。
+func NormalizeGoofishID(raw string) string {
+	// trimmed 是去除首尾空白后的原始标识。
+	trimmed := strings.TrimSpace(raw)
+	// lower 是用于大小写不敏感后缀比较的小写副本。
+	lower := strings.ToLower(trimmed)
+	if strings.HasSuffix(lower, "@goofish") {
+		return strings.TrimSpace(trimmed[:len(trimmed)-len("@goofish")])
+	}
+	return trimmed
+}
+
+// isValidExtractedChatID 排除空值、过短占位字符串和明显非 ID 的路径片段。
+func isValidExtractedChatID(value string) bool {
+	if len(value) < 4 || len(value) > 128 {
+		return false
+	}
+	// lower 用于拦截常见静态路由关键词。
+	lower := strings.ToLower(value)
+	if lower == "index" || lower == "detail" || lower == "login" || lower == "null" || lower == "undefined" {
+		return false
+	}
+	return !strings.ContainsAny(value, " /?#")
+}
+
+// proactiveRemainingMS 计算距离上下文截止时间的剩余毫秒数。
+func proactiveRemainingMS(ctx context.Context) float64 {
+	// deadline、ok 保存当前操作的超时截止时间。
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return float64(defaultProactiveSessionTimeout / time.Millisecond)
+	}
+	// remaining 是剩余可用时长。
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return 100
+	}
+	return float64(remaining / time.Millisecond)
+}

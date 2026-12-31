@@ -196,8 +196,8 @@ func NewRuntimeBundle(store *db.Store, bm *browser.Manager, logger *slog.Logger,
 	}, func() engine.AIReversePricer {
 		return reversePricer
 	})
-	// chatApplication 是人工消息页面和自动回复共用的聊天应用服务。
-	chatApplication := NewChatSendingApplication(chatService, store, manager, func() mtop.Client { return mtop.NewClient() })
+	// chatApplication 是人工消息页面和自动回复共用的聊天应用服务；同时传入 bm 以默认启用内置 Playwright 主动开聊破冰。
+	chatApplication := NewChatSendingApplicationWithBrowser(chatService, store, manager, bm, func() mtop.Client { return mtop.NewClient() })
 	replyDelivery = NewChatReplyDelivery(chatApplication)
 	// notifier 是自动化与账号告警共用的通知出口，构造完成后不可替换。
 	notifier := notify.New("", store, logger)

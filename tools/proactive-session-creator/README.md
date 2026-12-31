@@ -1,4 +1,6 @@
-# 本机浏览器破冰小服务（`tools/proactive-session-creator`）
+# 本机浏览器破冰小服务（`tools/proactive-session-creator`，可选独立方案）
+
+> 说明：主服务现已默认内置 Playwright `BrowserSessionCreator`（直接复用主系统数据库中已登录的闲鱼 Cookie，开关 `PROACTIVE_BROWSER_CREATOR_ENABLED` 默认开启）。仅当你希望隔离运行独立浏览器用户数据目录并显式配置 `PROACTIVE_SESSION_CREATOR_URL` 时，才需要部署本小服务。
 
 用于配合主系统的主动开聊闭环：监听本机回环地址 `127.0.0.1:59191`，复用本机已登录闲鱼的持久化 Chromium 用户数据目录打开商品页并点击「聊一聊」，返回去除 `@goofish` 后缀的 `chat_id`。
 

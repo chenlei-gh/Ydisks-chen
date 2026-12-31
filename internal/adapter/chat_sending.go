@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"xianyu-go/internal/account"
 	chatapp "xianyu-go/internal/application/chat"
 	"xianyu-go/internal/automation"
+	"xianyu-go/internal/browser"
 	domainchat "xianyu-go/internal/chat"
 	"xianyu-go/internal/db"
 	"xianyu-go/internal/engine"
@@ -28,13 +30,17 @@ type chatOutgoingRepository struct {
 	store *db.Store
 }
 
-// NewChatSendingApplication 装配聊天历史、实时发送、图片上传和身份补全端口。
+// NewChatSendingApplication 装配聊天历史、实时发送、图片上传和身份补全端口（未注入浏览器管理器时内置破冰保持关闭）。
 func NewChatSendingApplication(domainService *domainchat.Service, store *db.Store, manager *account.Manager, clientProvider func() mtop.Client) *chatapp.Service {
+	return NewChatSendingApplicationWithBrowser(domainService, store, manager, nil, clientProvider)
+}
+
+// NewChatSendingApplicationWithBrowser 装配聊天应用服务，并按环境变量优先级挂载外部 HTTP 或主服务内置 Playwright SessionCreator。
+func NewChatSendingApplicationWithBrowser(domainService *domainchat.Service, store *db.Store, manager *account.Manager, bm *browser.Manager, clientProvider func() mtop.Client) *chatapp.Service {
 	// readReporter 保存从账号运行时适配出的平台已读上报能力，未运行账号保持可选语义。
 	readReporter := NewChatReadReporter(manager)
 	if domainService == nil {
-		// service 保留历史查询应用对象，但不伪造未装配的发送、订阅和刷新端口。
-		// service 是仅保留可用读取能力的聊天应用服务。
+		// service 是仅保留可用读取能力的聊天应用服务，不伪造未装配的发送、订阅和刷新端口。
 		service := chatapp.NewWithSendingSubscriptionAndRefresh(NewChatRepository(store), nil, nil, nil, nil, nil, NewChatIdentityResolver(store, clientProvider, manager))
 		return chatapp.WithPlatformReadReporter(chatapp.WithChatItemCatalog(service, NewChatItemCatalog(store, clientProvider, manager)), readReporter)
 	}
@@ -53,13 +59,9 @@ func NewChatSendingApplication(domainService *domainchat.Service, store *db.Stor
 	if libraryImages, libraryErr := NewLibraryImageSource(store); libraryErr == nil {
 		service = chatapp.WithLibraryImages(service, libraryImages.ReadLibraryImage)
 	}
-	// sessionCreator 按 PROACTIVE_SESSION_CREATOR_URL 环境变量可选挂载本机回环破冰服务；未配置或非法时保持 nil。
-	sessionCreator, sessionCreatorErr := NewHTTPSessionCreatorFromEnv()
-	if sessionCreatorErr != nil {
-		slog.Warn("主动开聊 SessionCreator 配置无效，保持未启用", "err", sessionCreatorErr)
-		sessionCreator = nil
-	}
-	// 挂载主动开聊底座；仅在显式配置合法回环地址时启用 SessionCreator，不影响未启用部署。
+	// sessionCreator 按外部 URL 优先、内置 Playwright 默认开启的策略选择主动开聊破冰实现。
+	sessionCreator := selectProactiveSessionCreator(store, bm)
+	// 挂载主动开聊底座，确保熔断、频控与会话创建统一收口。
 	service = chatapp.WithProactiveChat(service, chatapp.ProactiveChatConfig{
 		Store:            NewProactiveOutreachRepository(store),
 		SellerReader:     NewChatItemSellerReader(store, clientProvider),
@@ -68,6 +70,32 @@ func NewChatSendingApplication(domainService *domainchat.Service, store *db.Stor
 		SessionCreator:   sessionCreator,
 	})
 	return chatapp.WithPlatformReadReporter(chatapp.WithChatItemCatalog(service, NewChatItemCatalog(store, clientProvider, manager)), readReporter)
+}
+
+// selectProactiveSessionCreator 按配置优先级选择主动开聊会话创建器：
+// 显式配置 PROACTIVE_SESSION_CREATOR_URL 时仅使用外部 HTTP 实现（配置非法时保持 nil，不静默回退）；
+// 未配置外部 URL 时，在 PROACTIVE_BROWSER_CREATOR_ENABLED 默认开启且依赖就绪时挂载内置 BrowserSessionCreator。
+func selectProactiveSessionCreator(store *db.Store, bm *browser.Manager) chatapp.SessionCreator {
+	// externalURL 是显式配置的外部回环破冰服务地址；只要非空即严格按外部方案处理。
+	externalURL := strings.TrimSpace(os.Getenv(EnvProactiveSessionCreatorURL))
+	if externalURL != "" {
+		// creator、err 构造并校验外部 HTTP 回环 SessionCreator。
+		creator, err := NewHTTPSessionCreatorFromEnv()
+		if err != nil {
+			slog.Warn("主动开聊外部 SessionCreator 配置无效，保持未启用", "err", err)
+			return nil
+		}
+		return creator
+	}
+	if !proactiveBrowserCreatorEnabledFromEnv() {
+		return nil
+	}
+	// browserCreator 复用主服务数据库 Cookie 与内置 Playwright 浏览器管理器。
+	browserCreator := NewBrowserSessionCreator(store, bm)
+	if browserCreator == nil {
+		return nil
+	}
+	return browserCreator
 }
 
 // chatReadReporter 将账号运行时的可选已读上报能力适配为聊天应用端口。

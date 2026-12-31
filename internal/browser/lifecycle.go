@@ -209,6 +209,9 @@ type Manager struct {
 	renewLocks map[string]*sync.Mutex
 	renewSlots chan struct{}
 
+	// proactiveMu 串行化内置主动开聊的临时浏览器操作，避免并发抢占 Chromium 资源。
+	proactiveMu sync.Mutex
+
 	// 允许测试注入自定义 playwright / 安装函数。
 	// installFn 执行可观察的 runtime 安装阶段；实现必须在开始和返回前尊重 Context。
 	installFn func(context.Context) error
