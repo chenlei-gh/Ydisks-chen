@@ -63,8 +63,16 @@ const AIBudgetMaxGrantMS int64 = 30_000
 
 // Reserve 在单个短事务内为一次模型尝试预留调用次数和耗时；任一作用域不足时整体回滚。
 // 预留成功后 calls 加一且 reserved_ms 增加 GrantMS；失败或取消的请求也不会返还调用次数。
-// 该方法不执行任何网络 I/O，事务只在本地数据库内短暂持有。
+// MySQL 建行同样使用自赋值 ON DUPLICATE KEY UPDATE 消除 S→X 死锁，并共享 8 次上限的死锁/序列化冲突有界重试；
+// 额度耗尽与其它数据库错误语义不变（fail-closed）。该方法不执行任何网络 I/O，事务只在本地数据库内短暂持有。
 func (b *AIBudget) Reserve(ctx context.Context, cookieID string, chatScope, messageScope AIBudgetScope, limits AIBudgetLimits) (*AIBudgetReservation, error) {
+	return reserveBudgetWithRetry(ctx, func(callCtx context.Context) (*AIBudgetReservation, error) { // callCtx 是单次预留事务及其重试退避共享的上下文。
+		return b.reserveOnce(callCtx, cookieID, chatScope, messageScope, limits)
+	})
+}
+
+// reserveOnce 执行一次完整的账号级预算预留事务，不负责跨事务重试。
+func (b *AIBudget) reserveOnce(ctx context.Context, cookieID string, chatScope, messageScope AIBudgetScope, limits AIBudgetLimits) (*AIBudgetReservation, error) {
 	if b == nil || b.DB == nil {
 		return nil, errors.New("AI 预算存储未初始化")
 	}
@@ -256,7 +264,12 @@ func (b *AIBudget) PruneIdleCounters(ctx context.Context, before int64) (int64, 
 }
 
 // insertIgnoreSQL 返回三方言兼容的预算计数器"不存在则创建"语句。
+// MySQL 分支说明与 ResaleAIBudget.insertIgnoreSQL 一致：避免 INSERT IGNORE 的共享锁升级死锁。
 func (b *AIBudget) insertIgnoreSQL() string {
+	if b.Dialect == DialectMySQL {
+		return `INSERT INTO ai_budget_counters (cookie_id,scope_type,scope_id,calls,duration_ms,reserved_ms,updated_at_unix)
+			VALUES (?,?,?,0,0,0,?) ON DUPLICATE KEY UPDATE cookie_id=cookie_id`
+	}
 	return dialectInsertIgnorePrefix(b.Dialect) + ` INTO ai_budget_counters (cookie_id,scope_type,scope_id,calls,duration_ms,reserved_ms,updated_at_unix)
 		VALUES (?,?,?,0,0,0,?)` + dialectInsertIgnore(b.Dialect, []string{"cookie_id", "scope_type", "scope_id"})
 }

@@ -6,6 +6,9 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrResaleAIBudgetExceeded 表示该使用者的转卖 AI 调用次数或累计耗时预算已耗尽，本次模型请求不得发出。
@@ -76,8 +79,17 @@ const ResaleAIBudgetMaxGrantMS int64 = 30_000
 
 // Reserve 在单个短事务内为一次转卖模型尝试预留调用次数和耗时；任一作用域不足时整体回滚。
 // 预留成功后 calls 加一且 reserved_ms 增加 GrantMS；失败或取消的请求也不会返还调用次数。
+// MySQL 建行使用 ON DUPLICATE KEY UPDATE 直接获取排他锁，并对死锁/序列化冲突整事务回滚后最多重试 8 次；
+// 额度耗尽与非冲突类数据库错误不重试，后者保持原样 fail-closed 返回。
 // 该方法不执行任何网络 I/O，事务只在本地数据库内短暂持有；userID 必须为正数且两个作用域标识都必须非空。
 func (b *ResaleAIBudget) Reserve(ctx context.Context, userID int64, sessionScope, requestScope ResaleAIBudgetScope, limits ResaleAIBudgetLimits) (*ResaleAIBudgetReservation, error) {
+	return reserveBudgetWithRetry(ctx, func(callCtx context.Context) (*ResaleAIBudgetReservation, error) { // callCtx 是单次预留事务及其重试退避共享的上下文。
+		return b.reserveOnce(callCtx, userID, sessionScope, requestScope, limits)
+	})
+}
+
+// reserveOnce 执行一次完整的转卖预算预留事务，不负责跨事务重试。
+func (b *ResaleAIBudget) reserveOnce(ctx context.Context, userID int64, sessionScope, requestScope ResaleAIBudgetScope, limits ResaleAIBudgetLimits) (*ResaleAIBudgetReservation, error) {
 	if b == nil || b.DB == nil {
 		return nil, errors.New("转卖 AI 预算存储未初始化")
 	}
@@ -271,7 +283,73 @@ func (b *ResaleAIBudget) PruneIdleCounters(ctx context.Context, before int64) (i
 }
 
 // insertIgnoreSQL 返回三方言兼容的转卖预算计数器「不存在则创建」语句。
+// MySQL 用自赋值 ON DUPLICATE KEY UPDATE 而非 INSERT IGNORE：后者在唯一键冲突时对既有行加共享锁并持有至提交，
+// 并发事务随后 UPDATE 同一行升级排他锁会形成 S→X 死锁（Error 1213）；自赋值不改动计数列与主键，直接按固定顺序争用排他锁。
 func (b *ResaleAIBudget) insertIgnoreSQL() string {
+	if b.Dialect == DialectMySQL {
+		return `INSERT INTO resale_ai_budget_counters (user_id,scope_type,scope_id,calls,duration_ms,reserved_ms,updated_at_unix)
+			VALUES (?,?,?,0,0,0,?) ON DUPLICATE KEY UPDATE user_id=user_id`
+	}
 	return dialectInsertIgnorePrefix(b.Dialect) + ` INTO resale_ai_budget_counters (user_id,scope_type,scope_id,calls,duration_ms,reserved_ms,updated_at_unix)
 		VALUES (?,?,?,0,0,0,?)` + dialectInsertIgnore(b.Dialect, []string{"user_id", "scope_type", "scope_id"})
+}
+
+// 预算预留并发冲突重试参数：固定 8 次上限避免重试放大数据库负载，10ms 退避让持锁短事务先完成提交。
+const (
+	// budgetReserveMaxAttempts 是单次 Reserve 含首次尝试在内的最大事务执行次数。
+	budgetReserveMaxAttempts = 8
+	// budgetReserveRetryDelay 是相邻两次预留事务重试之间的固定退避时长。
+	budgetReserveRetryDelay = 10 * time.Millisecond
+)
+
+// reserveBudgetWithRetry 在单次预留事务遇到死锁或序列化冲突回滚后做有界重试；重试全程不持有数据库连接或锁。
+func reserveBudgetWithRetry[T any](ctx context.Context, run func(context.Context) (*T, error)) (*T, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// lastErr 保存上一次冲突尝试返回的错误，用于重试全部耗尽后返回原始数据库错误。
+	var lastErr error
+	// attempt 是当前事务尝试序号，上限 budgetReserveMaxAttempts 次。
+	for attempt := 0; attempt < budgetReserveMaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil { // err 是本轮回退尝试前已生效的调用方取消或超时原因。
+			return nil, err
+		}
+		// result、err 是本轮完整预留事务的结果与错误；非冲突错误直接返回不等待。
+		result, err := run(ctx)
+		if err == nil || !isBudgetReserveRetryable(err) {
+			return result, err
+		}
+		lastErr = err
+		if attempt+1 >= budgetReserveMaxAttempts {
+			break
+		}
+		// timer 是本次退避定时器；通过 select 监听 ctx.Done 保证取消即时生效且显式 Stop 释放资源。
+		timer := time.NewTimer(budgetReserveRetryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil, lastErr
+}
+
+// isBudgetReserveRetryable 判断错误是否属于可安全整事务重放的死锁或序列化冲突。
+// 额度耗尽哨兵与连接/权限/SQL 语法错误绝不返回 true，避免把预算拒绝或真实故障误判为可重试。
+func isBudgetReserveRetryable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	// mysqlErr 是 MySQL 驱动错误：1213 死锁、1205 锁等待超时均只影响当前事务，整事务回滚后可重试。
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		return mysqlErr.Number == 1213 || mysqlErr.Number == 1205
+	}
+	// pgErr 是 PostgreSQL 错误：40001 序列化失败、40P01 死锁检测同样可整事务重放。
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "40001" || pgErr.Code == "40P01"
+	}
+	return false
 }

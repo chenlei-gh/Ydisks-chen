@@ -16,6 +16,10 @@
 
 ## 当前状态
 
+### 独立缺陷修复：MySQL 预算预留 S→X 死锁与有界重试
+
+2026-12-31：v2.0 第十六批主提交 `73cfe20c4411aaee123d48370da1be4835f3f51a` 的远端 CI `Pull Request 质量门禁`（run `52923846514`）在真实 MySQL 8.4 上暴露 `TestMultiDB_ResaleAIBudgetConcurrentSingleCall/mysql` 死锁失败（Error 1213；SQLite 与 PostgreSQL 通过，其余 11 个新增 `TestMultiDB_` 在 MySQL 亦通过）。根因为 `ResaleAIBudget` 与 `AIBudget` 的 MySQL 建行使用 `INSERT IGNORE`：唯一键冲突时对既有计数行加共享锁 S，后续同事务条件 `UPDATE` 升级排他锁 X 时多事务互相等待形成 S→X 死锁，并因预算闸门 fail-closed 误拒模型调用。窄范围修复仅限 `internal/db/resale_ai_budget.go`、`internal/db/ai_budget.go` 与新增测试 `internal/db/budget_deadlock_retry_test.go`：MySQL 建行改为自赋值 `ON DUPLICATE KEY UPDATE user_id=user_id` / `cookie_id=cookie_id` 直接获取 X 锁（不改计数列、不改 SQLite/PG 的 `ON CONFLICT DO NOTHING`）；两个 `Reserve` 共享最多 8 次（含首次）、10ms 可取消退避的整事务冲突重试，仅对 MySQL `1213`/`1205` 与 PostgreSQL `40001`/`40P01` 重试，预算耗尽哨兵与上下文取消立即返回，重试耗尽返回原始数据库错误且不残留部分计数。不新增数据库迁移、不改变 HTTP/OpenAPI 契约、不修改冻结滑块文件或 MTOP 节流参数，六阶段全部保持已完成且所有既有门禁保持启用；测试断言未放宽。本地验证：`go test ./internal/db -count=1`（exit 0）、`make check`（exit 0）、两项针对性变异均被测试捕获并恢复转绿；MySQL 8.4 / PostgreSQL 17 最终并发实测由该修复提交触发的远端 CI multidb job 验证。
+
 ### 独立缺陷修复：单订单刷新凭证锁自死锁
 
 2026-10-28：日志系统可观测性优化（规范见 `docs/architecture/logging-standard.md`）。此前日志只有等级与 message，看不出写日志的文件和方法，也看不出请求了哪个接口。现在 `internal/logging` 自动为每条日志附带 `caller`（文件:行号）与 `func`，新增 `logging.With` / `AttrsFrom` 通过 context 传播 `request_id`、`account`、`run_id`、`order_id` 等关联字段，`LogAt` 供封装函数修正调用位置；新增同事件重复 Warn/Error 抑制（60 秒窗口，Warn 5 条、Error 20 条，窗口过期后惰性补记汇总，无新增 goroutine）以及 `info,mtop=debug` 形式的按模块等级配置（`LOG_LEVEL` 与系统设置 `log_level` 均支持，非法配置整体拒绝）。MTOP 传输层每个请求输出一行摘要（`api`、版本、状态、耗时、节流排队时长 `wait`、后台标记，账号等字段来自 ctx，不含 query），节流排队超过 10 秒告警；节流间隔、后台节流与请求数量均未改变。HTTP 请求完成日志增加 `route` 并按方法与状态分级（写成功为 Info，读成功、401/404、健康检查为 Debug，超过 3 秒为 Warn），`auth.Middleware` 为下游日志注入 `user_id`。自动化运行注入 `run_id` 等字段并为成功、失败、转人工核对输出终态摘要；账号连接与消息分发注入 `account` / `chat_id`；自动回复每条消息一行决策摘要；API 卡请求只记录目标主机、状态和耗时，不记录路径、查询和正文。待发货兜底扫描改为只在实际补触发时输出一行汇总（附 `job`、`tick_id`），“等待下次扫描”“冷却中”等逐项状态说明降为 Debug。运行日志接口新增 `caller`、`func`、`route`、`run_id` 四个可选字段（OpenAPI、生成类型、契约测试与前端日志页同步，嵌入资源已重建）。未改动 MTOP 节流、冻结的滑块文件、发货与免拼顺序、数据库 schema 或六阶段状态。尚未覆盖：自动化事件门禁跳过文案合并、连接状态迁移日志、调度器其余批处理汇总、WS/AI/通知/浏览器摘要字段补充，留待后续按同一规范逐模块推进。
