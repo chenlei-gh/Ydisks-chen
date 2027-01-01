@@ -63,6 +63,11 @@ func ExtractProactiveChatIDFromWSFrame(raw []byte, effectiveLWP, targetItemID, t
 	if !ok {
 		return ""
 	}
+	return extractProactiveChatIDFromFrameInfo(info, effectiveLWP, targetItemID, targetSellerID, isSent)
+}
+
+// extractProactiveChatIDFromFrameInfo 复用已解码的顶层帧结构 info 提取归一化 chat_id，避免重复解析 JSON。
+func extractProactiveChatIDFromFrameInfo(info proactiveWSFrameInfo, effectiveLWP, targetItemID, targetSellerID string, isSent bool) string {
 	// lwp 优先使用帧自身路径，其次回退到按 mid 关联出的请求路径（仅比较时转小写）。
 	lwp := info.lwp
 	if lwp == "" {

@@ -24,6 +24,10 @@ const (
 	proactivePollInterval = 300 * time.Millisecond
 	// proactiveClickTimeout 是查找并点击「聊一聊」按钮的上限超时。
 	proactiveClickTimeout = 8 * time.Second
+	// proactiveBrowserIdleTTL 是共享临时 Chromium 进程在无主动开聊请求后的闲置回收时间。
+	proactiveBrowserIdleTTL = 3 * time.Minute
+	// proactiveDOMCheckEveryRounds 控制确认轮询中跨进程 DOM 风控/登录弹窗检测的节流周期（轮数）。
+	proactiveDOMCheckEveryRounds = 3
 	// maxProactivePayloadBytes 限制单条监听到的聊天接口响应体解析字节数，避免大响应拖慢事件回调。
 	maxProactivePayloadBytes = 256 * 1024
 	// maxProactiveJSONDepth 限制递归搜索 JSON 中 chat_id 字段的最大深度。
@@ -133,21 +137,27 @@ func BuildProactiveCookies(cookieHeader string, snapshot []cookierefresh.Browser
 	return parseCookieStrToPlaywright(cookieHeader)
 }
 
-// runIsolatedProactiveSession 在独立无头 Chromium 与隔离临时 BrowserContext 中完成商品页打开、风控检测与 chat_id 提取。
+// runIsolatedProactiveSession 复用共享无头 Chromium 进程（闲置自动回收），但在隔离临时 BrowserContext 中完成商品页打开、风控检测与 chat_id 提取。
 func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID, sellerID string, cookies []playwright.OptionalCookie, trace *proactiveTrace) (string, error) {
 	trace.enter(ctx, "chromium_launch")
-	// b、launchErr 启动隔离的临时无头 Chromium 进程。
-	b, launchErr := m.pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{
-		Timeout:        playwright.Float(min(10000, proactiveRemainingMS(ctx))),
-		Headless:       playwright.Bool(true),
-		Args:           chromiumLaunchArgs(),
-		ExecutablePath: chromiumExecutablePath(),
-	})
+	// b、gen、reused、launchErr 获取已连接的共享临时 Chromium 或启动新实例。
+	b, gen, reused, launchErr := m.acquireProactiveBrowser(ctx)
 	if launchErr != nil {
 		return "", fmt.Errorf("启动临时浏览器失败: %w", launchErr)
 	}
-	// 进程最后关闭，即使上下文清理失败也必须执行。
-	defer trace.cleanup(ctx, "browser_close", func() error { return b.Close() })
+	if reused {
+		trace.event(ctx, "chromium_reused", "ok")
+	}
+	// shouldDiscard 标记本次会话是否因上下文创建失败需要立即销毁浏览器进程。
+	shouldDiscard := false
+	// 退出时：上下文创建失败则立即销毁进程，否则重新调度闲置回收定时器。
+	defer func() {
+		if shouldDiscard {
+			trace.cleanup(ctx, "browser_close", func() error { return m.discardProactiveBrowser(b, gen) })
+			return
+		}
+		m.scheduleProactiveBrowserIdleCloseAfter(b, gen, proactiveBrowserIdleTTL)
+	}()
 	trace.enter(ctx, "context_create")
 	// contextOpts 沿用当前进程实测的浏览器指纹、语言和时区，避免暴露额外异常特征。
 	contextOpts := playwright.BrowserNewContextOptions{
@@ -162,10 +172,15 @@ func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID, selle
 	// bctx、ctxErr 创建与任何持久化目录和账号池隔离的临时上下文。
 	bctx, ctxErr := b.NewContext(contextOpts)
 	if ctxErr != nil {
+		shouldDiscard = true
 		return "", fmt.Errorf("创建临时浏览器上下文失败: %w", ctxErr)
 	}
 	// 临时上下文拥有所有弹窗，关闭结果独立记录。
 	defer trace.cleanup(ctx, "context_close", func() error { return bctx.Close() })
+	// routeErr 在临时上下文上中止音视频与字体等非必要静态资源以加快商品页加载；失败不阻断主流程。
+	if routeErr := bctx.Route("**/*", abortProactiveNonEssentialResource); routeErr != nil {
+		trace.logger.DebugContext(ctx, "主动开聊注册静态资源拦截失败", "stage", "context_create", "result", "ignored")
+	}
 	trace.enter(ctx, "credential_apply")
 	// addErr 将数据库中的账号 Cookie 注入隔离上下文（不写任何日志）。
 	if addErr := bctx.AddCookies(cookies); addErr != nil {
@@ -187,6 +202,133 @@ func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID, selle
 	return driveProactiveItemPage(ctx, page, itemID, state, trace)
 }
 
+// acquireProactiveBrowser 在持有 proactiveMu 的前提下复用已连接的共享临时 Chromium 进程，断开时重建。
+func (m *Manager) acquireProactiveBrowser(ctx context.Context) (playwright.Browser, uint64, bool, error) {
+	m.proactiveBrowserMu.Lock()
+	if m.proactiveIdleTimer != nil {
+		m.proactiveIdleTimer.Stop()
+		m.proactiveIdleTimer = nil
+	}
+	// existing、gen 读取当前缓存实例与代数。
+	existing, gen := m.proactiveBrowser, m.proactiveBrowserGen
+	m.proactiveBrowserMu.Unlock()
+	if existing != nil && existing.IsConnected() {
+		return existing, gen, true, nil
+	}
+	if existing != nil {
+		// 旧实例已断开连接，在锁外静默释放残余句柄。
+		_ = existing.Close()
+	}
+	// launched、launchErr 启动新的共享无头 Chromium 进程。
+	launched, launchErr := m.pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{
+		Timeout:        playwright.Float(min(10000, proactiveRemainingMS(ctx))),
+		Headless:       playwright.Bool(true),
+		Args:           chromiumLaunchArgs(),
+		ExecutablePath: chromiumExecutablePath(),
+	})
+	if launchErr != nil {
+		m.proactiveBrowserMu.Lock()
+		if m.proactiveBrowser == existing && m.proactiveBrowserGen == gen {
+			m.proactiveBrowser = nil
+		}
+		m.proactiveBrowserMu.Unlock()
+		return nil, 0, false, launchErr
+	}
+	m.proactiveBrowserMu.Lock()
+	m.proactiveBrowserGen++
+	// newGen 是本次新发布浏览器实例的唯一代数。
+	newGen := m.proactiveBrowserGen
+	m.proactiveBrowser = launched
+	m.proactiveBrowserMu.Unlock()
+	return launched, newGen, false, nil
+}
+
+// discardProactiveBrowser 仅当目标实例仍为当前代数时清空引用并在锁外关闭。
+func (m *Manager) discardProactiveBrowser(target playwright.Browser, gen uint64) error {
+	if m == nil || target == nil {
+		return nil
+	}
+	m.proactiveBrowserMu.Lock()
+	// matched 确认当前缓存未被替换为更新的浏览器实例。
+	matched := m.proactiveBrowser == target && m.proactiveBrowserGen == gen
+	if matched {
+		if m.proactiveIdleTimer != nil {
+			m.proactiveIdleTimer.Stop()
+			m.proactiveIdleTimer = nil
+		}
+		m.proactiveBrowser = nil
+	}
+	m.proactiveBrowserMu.Unlock()
+	if !matched {
+		return nil
+	}
+	return target.Close()
+}
+
+// scheduleProactiveBrowserIdleCloseAfter 安排在 ttl 后尝试回收空闲的共享临时 Chromium 实例。
+// 回调若未能抢占 proactiveMu，说明存在进行中的主动开聊，本轮放弃回收由活跃请求退出时重新调度。
+func (m *Manager) scheduleProactiveBrowserIdleCloseAfter(target playwright.Browser, gen uint64, ttl time.Duration) {
+	if m == nil || target == nil || ttl <= 0 {
+		return
+	}
+	m.proactiveBrowserMu.Lock()
+	if m.proactiveBrowser != target || m.proactiveBrowserGen != gen {
+		m.proactiveBrowserMu.Unlock()
+		return
+	}
+	if m.proactiveIdleTimer != nil {
+		m.proactiveIdleTimer.Stop()
+	}
+	// timer 在空闲到期时安全回收同代数实例；不与 proactiveMu 形成锁环。
+	m.proactiveIdleTimer = time.AfterFunc(ttl, func() {
+		if !m.proactiveMu.TryLock() {
+			return
+		}
+		defer m.proactiveMu.Unlock()
+		_ = m.discardProactiveBrowser(target, gen)
+	})
+	m.proactiveBrowserMu.Unlock()
+}
+
+// closeProactiveBrowser 在 Manager 关闭阶段无条件停止闲置定时器并关闭共享临时 Chromium 进程。
+func (m *Manager) closeProactiveBrowser() {
+	if m == nil {
+		return
+	}
+	m.proactiveBrowserMu.Lock()
+	// timer、browser 取出待释放句柄后立即清空共享字段，确保锁外释放且操作幂等。
+	timer, browser := m.proactiveIdleTimer, m.proactiveBrowser
+	m.proactiveIdleTimer = nil
+	m.proactiveBrowser = nil
+	m.proactiveBrowserGen++
+	m.proactiveBrowserMu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+	if browser != nil {
+		_ = browser.Close()
+	}
+}
+
+// abortProactiveNonEssentialResource 在临时主动开聊上下文中中止音视频和字体等非必要静态资源。
+// 保留 document/script/stylesheet/image/xhr/fetch/websocket，确保页面布局、按钮可见性与风控检测不受影响。
+func abortProactiveNonEssentialResource(route playwright.Route) {
+	if route == nil {
+		return
+	}
+	// req 是当前被拦截的子资源请求。
+	req := route.Request()
+	if req != nil {
+		// resType 是 Playwright 分类的资源类型。
+		resType := req.ResourceType()
+		if resType == "media" || resType == "font" {
+			_ = route.Abort()
+			return
+		}
+	}
+	_ = route.Continue()
+}
+
 // proactiveObserverState 使用互斥锁保护 Playwright 回调写入的标签页列表和聊天接口提取的 chat_id。
 type proactiveObserverState struct {
 	// mu 保护 pages、observedChatID、observedSource、目标过滤条件及 LWP 诊断映射。
@@ -201,6 +343,8 @@ type proactiveObserverState struct {
 	observedChatID string
 	// observedSource 记录命中 chat_id 的脱敏来源分类（http / ws）。
 	observedSource string
+	// foundCh 在首次写入 observedChatID 时关闭，用于即时唤醒确认轮询，消除固定轮询尾延迟。
+	foundCh chan struct{}
 	// lwpPaths 按首次出现顺序保存脱敏后的唯一 LWP 路径，仅用于超时诊断。
 	lwpPaths []string
 	// lwpSet 用于对 lwpPaths 做 O(1) 去重。
@@ -213,7 +357,9 @@ type proactiveObserverState struct {
 
 // newProactiveObserverState 构造空的回调观察状态容器。
 func newProactiveObserverState() *proactiveObserverState {
-	return &proactiveObserverState{}
+	return &proactiveObserverState{
+		foundCh: make(chan struct{}),
+	}
 }
 
 // newProactiveObserverStateForTarget 构造绑定目标商品与卖家标识的观察状态容器。
@@ -221,6 +367,7 @@ func newProactiveObserverStateForTarget(itemID, sellerID string) *proactiveObser
 	return &proactiveObserverState{
 		targetItemID:   strings.TrimSpace(itemID),
 		targetSellerID: NormalizeGoofishID(sellerID),
+		foundCh:        make(chan struct{}),
 	}
 }
 
@@ -272,7 +419,7 @@ func (s *proactiveObserverState) chatIDWithSource() (string, string) {
 	return s.observedChatID, s.observedSource
 }
 
-// setChatID 仅在尚未命中有效会话时原子写入 chatID 与脱敏来源 source。
+// setChatID 仅在尚未命中有效会话时原子写入 chatID 与脱敏来源 source，并关闭 foundCh 即时唤醒轮询。
 func (s *proactiveObserverState) setChatID(chatID, source string) {
 	if s == nil || chatID == "" {
 		return
@@ -281,6 +428,9 @@ func (s *proactiveObserverState) setChatID(chatID, source string) {
 	if s.observedChatID == "" {
 		s.observedChatID = chatID
 		s.observedSource = source
+		if s.foundCh != nil {
+			close(s.foundCh)
+		}
 	}
 	s.mu.Unlock()
 }
@@ -300,6 +450,10 @@ func (s *proactiveObserverState) observeResponse(resp playwright.Response) {
 		return
 	}
 	go func() {
+		// 读取响应体前再次检查是否已通过 WS/URL 命中会话，避免无效 IO 与 JSON 解析。
+		if s.chatID() != "" {
+			return
+		}
 		// body、bodyErr 读取响应字节；忽略重定向或页面关闭导致的瞬时读取失败。
 		body, bodyErr := resp.Body()
 		if bodyErr != nil || len(body) == 0 || len(body) > maxProactivePayloadBytes {
@@ -376,31 +530,59 @@ func driveProactiveItemPage(ctx context.Context, page playwright.Page, itemID st
 }
 
 // pollForProactiveChatIDWithSource 在总超时预算内轮询页面地址、HTTP 与 WS 观察结果并返回脱敏命中来源。
+// 优先返回内存观察结果并通过 foundCh 即时唤醒；URL 分类每轮执行，跨进程 DOM 弹窗检测按周期与页面变化节流。
 func pollForProactiveChatIDWithSource(ctx context.Context, mainPage playwright.Page, state *proactiveObserverState) (string, string, error) {
-	// ticker 控制轮询频率，避免忙等待占用 CPU。
+	// ticker 控制兜底轮询频率，避免忙等待占用 CPU。
 	ticker := time.NewTicker(proactivePollInterval)
 	defer ticker.Stop()
+	// foundCh 为 nil 时永不触发，兼容零值观察状态容器。
+	var foundCh <-chan struct{}
+	if state != nil {
+		foundCh = state.foundCh
+	}
+	// round 记录当前轮询序号。
+	round := 0
+	// lastPageCount 记录上轮页面数，新标签页出现时立即触发一次 DOM 检查。
+	lastPageCount := -1
 	for {
-		// pages 是本轮需要检查的候选页面（新标签页优先）。
-		pages := state.snapshotPages(mainPage)
-		// candidate 是当前检查的标签页。
-		for _, candidate := range pages {
-			// checkErr 一旦命中登录框、扫码、人脸验证或风控拦截立即中止，不自动重试。
-			if checkErr := inspectProactivePage(candidate); checkErr != nil {
-				return "", "", checkErr
-			}
-			// urlChatID 是从页面地址查询参数、路径或 hash 路由提取出的会话 ID。
-			if urlChatID := ExtractChatIDFromURL(candidate.URL()); urlChatID != "" {
-				return urlChatID, "url", nil
-			}
-		}
-		// apiChatID、source 是从监听到的聊天接口 JSON 响应或 WS 帧中提取出的会话 ID 及来源。
+		// apiChatID、source 优先读取内存里的 HTTP/WS 命中结果，避免命中后仍做无效跨进程 IPC。
 		if apiChatID, source := state.chatIDWithSource(); apiChatID != "" {
 			return apiChatID, source, nil
 		}
+		// pages 是本轮需要检查的候选页面（新标签页优先）。
+		pages := state.snapshotPages(mainPage)
+		// checkDOM 仅在首轮、页面数变化或每隔数轮时做跨进程 IsVisible 查询。
+		checkDOM := round%proactiveDOMCheckEveryRounds == 0 || len(pages) != lastPageCount
+		lastPageCount = len(pages)
+		// candidate 是当前检查的标签页。
+		for _, candidate := range pages {
+			// pageURL 只读一次页面地址，避免在同一轮重复 IPC。
+			pageURL := candidate.URL()
+			// urlErr 快速按地址特征判定登录页或风控页（无 DOM IPC 开销）。
+			if urlErr := ClassifyProactivePageURL(pageURL); urlErr != nil {
+				return "", "", urlErr
+			}
+			// urlChatID 是从页面地址查询参数、路径或 hash 路由提取出的会话 ID。
+			if urlChatID := ExtractChatIDFromURL(pageURL); urlChatID != "" {
+				return urlChatID, "url", nil
+			}
+			if checkDOM {
+				// checkErr 一旦命中登录框、扫码、人脸验证或风控拦截立即中止，不自动重试。
+				if checkErr := inspectProactivePageDOM(candidate); checkErr != nil {
+					return "", "", checkErr
+				}
+			}
+		}
+		// 复核本轮页面检查期间异步到达的 HTTP/WS 命中结果。
+		if apiChatID, source := state.chatIDWithSource(); apiChatID != "" {
+			return apiChatID, source, nil
+		}
+		round++
 		select {
 		case <-ctx.Done():
 			return "", "", fmt.Errorf("等待闲鱼会话建立超时: %w", ctx.Err())
+		case <-foundCh:
+			// foundCh 关闭后立即回到循环顶部返回已提取的 chat_id 与来源。
 		case <-ticker.C:
 		}
 	}
@@ -414,6 +596,14 @@ func inspectProactivePage(page playwright.Page) error {
 	// urlErr 快速按地址特征判定登录页或风控页。
 	if urlErr := ClassifyProactivePageURL(page.URL()); urlErr != nil {
 		return urlErr
+	}
+	return inspectProactivePageDOM(page)
+}
+
+// inspectProactivePageDOM 仅检测页面中可见的安全验证、人脸核验或登录弹窗元素。
+func inspectProactivePageDOM(page playwright.Page) error {
+	if page == nil {
+		return nil
 	}
 	// riskVisible 判断是否出现滑块、安全验证或人脸核验弹窗。
 	riskVisible, riskErr := page.Locator(`#nc_1_n1z, .baxia-dialog, iframe[src*="punish"], iframe[src*="captcha"], text=安全验证, text=人脸验证, text=滑动验证`).First().IsVisible()

@@ -72,8 +72,8 @@ func (s *proactiveObserverState) observeWSFrame(payload []byte, isSent bool) {
 	if alreadyFound {
 		return
 	}
-	// extracted 是从当前 WS 帧提取并去除 @goofish 后缀后的会话 ID。
-	extracted := ExtractProactiveChatIDFromWSFrame(payload, effectiveLWP, itemTarget, sellerTarget, isSent)
+	// extracted 复用首次解析出的帧结构 info 提取并去除 @goofish 后缀后的会话 ID，避免双次 JSON 解码。
+	extracted := extractProactiveChatIDFromFrameInfo(info, effectiveLWP, itemTarget, sellerTarget, isSent)
 	if extracted == "" {
 		return
 	}

@@ -344,6 +344,7 @@ func (m *Manager) CloseContext(ctx context.Context) error {
 	for _, e := range entries {
 		closeEntry(e, m.logger)
 	}
+	m.closeProactiveBrowser()
 	// stopErr 保存 Playwright 进程同步停止时返回的错误。
 	var stopErr error
 	if m.pw != nil {

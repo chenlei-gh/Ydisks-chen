@@ -211,6 +211,15 @@ type Manager struct {
 
 	// proactiveMu 串行化内置主动开聊的临时浏览器操作，避免并发抢占 Chromium 资源。
 	proactiveMu sync.Mutex
+	// proactiveBrowserMu 仅保护以下三个共享临时浏览器内存字段；严禁在持锁期间执行启动或关闭 I/O。
+	// 锁顺序约束：如需同时获取，必须先持有 proactiveMu 再获取 proactiveBrowserMu。
+	proactiveBrowserMu sync.Mutex
+	// proactiveBrowser 保存跨主动开聊请求复用的无头 Chromium 进程；每次请求仍创建并销毁独立 BrowserContext。
+	proactiveBrowser playwright.Browser
+	// proactiveIdleTimer 在主动开聊空闲超过 TTL 后异步触发回收共享临时 Chromium 进程。
+	proactiveIdleTimer *time.Timer
+	// proactiveBrowserGen 递增标识共享临时 Chromium 实例代数，防止旧定时器误关新启动的实例。
+	proactiveBrowserGen uint64
 
 	// 允许测试注入自定义 playwright / 安装函数。
 	// installFn 执行可观察的 runtime 安装阶段；实现必须在开始和返回前尊重 Context。
