@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mxschmitt/playwright-go"
@@ -21,7 +23,7 @@ const (
 	defaultProactiveSessionTimeout = 40 * time.Second
 	// proactivePollInterval 是点击「聊一聊」后轮询检查页面跳转、接口响应与风控弹窗的间隔。
 	proactivePollInterval = 300 * time.Millisecond
-	// proactiveClickTimeout 是查找并点击「聊一聊 / 我想要」按钮的上限超时。
+	// proactiveClickTimeout 是查找并点击「聊一聊」按钮的上限超时。
 	proactiveClickTimeout = 8 * time.Second
 	// maxProactivePayloadBytes 限制单条监听到的聊天接口响应体解析字节数，避免大响应拖慢事件回调。
 	maxProactivePayloadBytes = 256 * 1024
@@ -178,6 +180,7 @@ func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string
 	if pageErr != nil {
 		return "", fmt.Errorf("创建临时页面失败: %w", pageErr)
 	}
+	state.addPage(page)
 	// 优先释放主页面，避免关闭期间继续操作。
 	defer trace.cleanup(ctx, "page_close", func() error { return page.Close() })
 	return driveProactiveItemPage(ctx, page, itemID, state, trace)
@@ -191,6 +194,8 @@ type proactiveObserverState struct {
 	pages []playwright.Page
 	// observedChatID 保存从聊天接口 JSON 响应中提取到的首个归一化 chat_id。
 	observedChatID string
+	// connections、received、sent 由本次上下文的事件回调原子累计，随上下文关闭停止，不保留帧。
+	connections, received, sent atomic.Uint64
 }
 
 // newProactiveObserverState 构造空的回调观察状态容器。
@@ -198,14 +203,20 @@ func newProactiveObserverState() *proactiveObserverState {
 	return &proactiveObserverState{}
 }
 
-// addPage 安全记录上下文内新打开的标签页。
+// addPage 对上下文和弹窗报告的同一页面 p 只订阅一次，注册回调时不持锁。
 func (s *proactiveObserverState) addPage(p playwright.Page) {
 	if s == nil || p == nil {
 		return
 	}
 	s.mu.Lock()
+	if slices.Contains(s.pages, p) {
+		s.mu.Unlock()
+		return
+	}
 	s.pages = append(s.pages, p)
 	s.mu.Unlock()
+	p.OnWebSocket(s.countSocket)
+	p.OnPopup(s.addPage)
 }
 
 // snapshotPages 返回按新开优先排列的候选页面快照，包括主商品页。
@@ -213,7 +224,12 @@ func (s *proactiveObserverState) snapshotPages(mainPage playwright.Page) []playw
 	s.mu.Lock()
 	// out 按新标签页优先的顺序收集全部待检页面。
 	out := make([]playwright.Page, 0, len(s.pages)+1)
-	out = append(out, s.pages...)
+	// p 是已登记页面，主页面统一在末尾追加。
+	for _, p := range s.pages {
+		if p != mainPage {
+			out = append(out, p)
+		}
+	}
 	s.mu.Unlock()
 	if mainPage != nil {
 		out = append(out, mainPage)
@@ -282,10 +298,9 @@ func driveProactiveItemPage(ctx context.Context, page playwright.Page, itemID st
 	if preErr := inspectProactivePage(page); preErr != nil {
 		return "", preErr
 	}
-	// chatButton 定位商品页「聊一聊」或「我想要」按钮。
 	trace.enter(ctx, "button_lookup")
-	// chatButton 是原有入口定位器，实际等待在点击阶段执行。
-	chatButton := page.Locator(`button:has-text("聊一聊"), a:has-text("聊一聊"), button:has-text("我想要"), a:has-text("我想要")`).First()
+	// chatButton 不回退到可能触发购买的入口。
+	chatButton := proactiveChatButton(page)
 	// clickTimeoutMS 是按钮点击超时，不超过剩余预算与单步上限。
 	clickTimeoutMS := proactiveRemainingMS(ctx)
 	// maxClickMS 是单次按钮查找点击的最大毫秒数。
@@ -310,7 +325,12 @@ func driveProactiveItemPage(ctx context.Context, page playwright.Page, itemID st
 	// waitCtx、cancel 将轮询限制在剩余预算与二十秒中较短者。
 	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return pollForProactiveChatID(waitCtx, page, state)
+	// chatID、waitErr 保持原有确认结果，超时才输出脱敏快照。
+	chatID, waitErr := pollForProactiveChatID(waitCtx, page, state)
+	if errors.Is(waitErr, context.DeadlineExceeded) {
+		state.logConfirmationTimeout(ctx, trace, page)
+	}
+	return chatID, waitErr
 }
 
 // pollForProactiveChatID 在总超时预算内轮询页面 URL、路由和聊天接口响应，直到提取到 chat_id 或检测到登录/风控。
