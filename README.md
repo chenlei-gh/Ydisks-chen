@@ -1,6 +1,6 @@
 # Ydisks Xianyu Helper
 
-An Xianyu multi-account management, messaging, and automated-delivery system built with Go and React.
+A self-hosted Xianyu multi-account management, messaging, AI sales/procurement, automated-delivery, and resale operations system built with Go and React.
 
 ![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
@@ -31,66 +31,92 @@ is available for the primary Chinese-speaking Xianyu community.
 
 ## Overview
 
-Ydisks Xianyu Helper is a self-hosted management system for Xianyu sellers. It combines account runtimes, instant
-messaging, orders, products, card inventory, automation rules, AI replies, and exception notifications in one web
-console. It is intended for individuals and small teams managing multiple Xianyu accounts or delivering virtual goods.
+Ydisks Xianyu Helper is a self-hosted operations console for Xianyu sellers and small resale teams. Built around a Go
+backend, a React 19 / Vite console, and Playwright/Chromium integration, it combines multi-account runtimes, instant
+messaging, proactive buyer-side outreach, AI sales and procurement assistants, orders, products, card inventory,
+delivery templates, automation rules, resale intelligence, recovery reconciliation, runtime logs, and exception
+notifications in a single deployment.
 
-The Go client implements Xianyu login, Cookie renewal, MTOP requests, and the WebSocket message path. QR login,
-face-verification flows, message connections, credential renewal, and most business logic are handled by the Go client.
-Chromium is used for features that require a browser environment.
+The Go client handles QR login, Cookie renewal, paced MTOP calls, and the WebSocket messaging path. Chromium is used
+for browser-dependent capabilities such as browser fingerprints, token CAPTCHA handling, and built-in proactive
+session creation.
 
 ### Use cases
 
-- Unified online status and message management for multiple Xianyu accounts
-- Automated delivery of digital goods, redemption codes, links, or images
+- Unified online status, messaging, and recovery reconciliation across multiple Xianyu accounts
+- Automated delivery of digital goods, redemption codes, links, images, and API-backed payloads (including the optional `cmd/netdisk-mcp-bridge` helper)
 - Paid delivery, staged bargain free shipping, review gifts, overdue review reminders, and unpaid-order price changes
-- Product and order synchronization, list-based single- or multi-variant detection and publishing, and CSV/XLSX/TSV
-  bulk listing with optional ZIP images
-- Controlled AI customer service through OpenAI-compatible endpoints, with an end-to-end connection test
+- Proactive outreach to Xianyu sellers with risk circuit breakers, per-account buyer-role isolation, and an independent buyer-side AI procurement assistant
+- Controlled AI customer service (`standard` and `smart_sales` strategies) with bargain-round inheritance, promise guards, and mobile-app manual-takeover detection
+- Product and order synchronization, list-based single- or multi-variant detection and publishing, CSV/XLSX/TSV bulk listing with optional ZIP images, and resale operations workflows
 
 ## Features
 
 | Module | Capabilities |
 | --- | --- |
-| Account management | Multi-account start/stop, QR login, profile refresh, online status, login audit, and notes. |
-| Credential renewal | Scheduled Cookie/token renewal, WebSocket credential updates, recovery, cooldowns, and failure disabling. |
-| Instant messaging | Account-isolated chat, history, Xianyu emoji, text/images, official system-message recognition, keyword replies (multiple expressions, contains or regular-expression matching, multi-product scope), default replies, and one-reply limits. |
-| Automation center | Unpaid-order price changes, paid delivery, staged bargain free shipping, review gifts, review reminders, failure recovery, manual-intervention notifications, and idempotency checkpoints. |
-| Account tasks | Event-driven automatic reviews based on locally recorded buyer-confirmed-receipt events, daily product refresh, manual execution, execution records, and idempotency protection. |
-| Card inventory | Text, batch cards, images, and API delivery, with batch import, quantity, and delay settings. |
+| Account management | Multi-account start/stop, QR login, profile refresh, online status, login audit, notes, and independent auto free-shipping switches. |
+| Credential renewal | Scheduled Cookie/token renewal, WebSocket credential updates, cooldowns, failure disabling, and risk-control circuit breakers. |
+| Instant messaging | Account-isolated chat, history, Xianyu emoji, text/images, official system-message recognition, keyword replies (multiple expressions, contains/regex, multi-product scope), default replies, and one-reply limits. |
+| Proactive outreach | Start chats with sellers using the built-in Playwright browser session creator (reusing logged-in account Cookies in isolated contexts) or an optional loopback HTTP creator (`tools/proactive-session-creator`). Includes exact "聊一聊" button matching, WebSocket frame `chat_id` extraction, `@goofish` ID normalization, self-item guards, `account_role=buyer` + manual-mode persistence, graded RGV587/24h `blocked_risk` circuit breakers, and admin breaker reset. |
+| Seller AI & `smart_sales` | OpenAI-compatible APIs, model discovery, end-to-end connection testing, Bargaining Only / Full Service / `smart_sales` strategies, follow-up price-change intent detection, `last_our_offer` inheritance across rounds, unified fixed-price and disabled-auto-price-adjust behavior, `promise_guard` checks, and mobile-app manual reply context/takeover. |
+| Buyer AI assistant | Independent buyer-side AI procurement assistant isolated from seller auto-reply rules, respecting `account_role=buyer` and mobile-app manual takeover. |
+| Automation center | Unpaid-order price changes, paid delivery, staged bargain free shipping, review gifts, review reminders, checkpoint recovery, manual-intervention notifications, and idempotency guards. |
+| Reconnect & wake recovery | WebSocket heartbeat wall-clock jump detection (preventing zombie connections after host sleep), asynchronous recovery coordinator, missed-message backfill, single-page order incremental reconciliation, idempotent reply ledger, and persisted progress (`00084_recovery_state.sql` across SQLite/MySQL/PostgreSQL). |
+| Runtime logs & recovery UI | Live runtime log stream with level/source/keyword filters, pause/clear/auto-scroll, plus a **Recovery & Reconciliation** tab backed by `/api/v1/recovery/**` showing per-account progress, ledger statistics, manual scan triggers, and non-terminal manual resolution (`mark_sent` / `mark_skipped` / `allow_retry`). |
+| Account tasks | Event-driven automatic reviews based on locally recorded buyer-confirmed-receipt events, daily product refresh, manual triggers, execution history, and idempotency protection. |
+| Card inventory & templates | Text, batch cards, images, and API delivery (with optional `cmd/netdisk-mcp-bridge` SSE/extraction-code bridge); ordered multi-message delivery templates with order, buyer, card, and custom variables. |
 | Product management | Synchronization, manual association, list-card `isSKU`-based single- or multi-variant detection (missing or `false` means single-variant), publishing, image ordering, category lookup, and bulk listing. |
-| Delivery templates | Ordered multi-message delivery and order, buyer, card, and custom variables. |
-| Orders | Synchronization, editing, platform delivery, card resending, and exception handling. |
-| AI replies | OpenAI-compatible APIs, model discovery, end-to-end connection testing, Bargaining Only or Full Service modes, per-product enable/disable and product-specific reference material, custom prompts, bargaining rounds, and discount limits. |
-| Notifications | Bark, DingTalk, Feishu, WeCom, Telegram, email, and custom Webhooks. |
-| Storage and security | SQLite/MySQL/PostgreSQL, embedded Goose migrations, AES-256-GCM sensitive-field encryption, log redaction, and outbound-address validation. |
-| Container deployment | PostgreSQL 17, health checks, persistent volumes, and multi-architecture GHCR images. |
+| Orders | Synchronization, editing, platform delivery, card resending, shipment confirmation, and exception handling. |
+| Resale operations | Market monitoring and denoised calibration, multimodal inspection, shipping-label OCR, candidate sourcing, draft publishing, automated sale reconciliation, stale-inventory price advice and managed price drops, daily operating briefs, AI tiered routing and budget breakers, legacy-item onboarding, and sell-readiness checks. |
+| Resource library | Reusable image assets and knowledge-base resources used by publishing, templates, and AI assistance. |
+| Notifications | Bark, DingTalk, Feishu, WeCom, Telegram, email, and custom Webhooks, including dedicated `needs_review` manual-intervention alerts. |
+| Storage, API & security | SQLite/MySQL/PostgreSQL with embedded Goose migrations, `api/openapi.yaml` single-source contract for `/api/v1/**`, generated read-only TypeScript types, AES-256-GCM encryption for sensitive fields, log redaction, and outbound-address validation. |
 
 ## Architecture
 
-~~~mermaid
+```mermaid
 flowchart LR
-    UI["React admin console"] --> API["Go / chi HTTP API"]
-    API --> Store["SQLite / MySQL / PostgreSQL"]
-    API --> Manager["Account manager"]
-    Manager --> Engine["Per-account runtime"]
-    Engine --> WS["Xianyu WebSocket"]
-    Engine --> MTOP["Xianyu MTOP"]
-    Engine --> Automation["Automation center"]
-    Automation --> Notify["Notification channels"]
-    Engine -. "browser capability" .-> Chromium["Playwright / Chromium"]
-~~~
+    UI["React 19 Console (app -> features -> shared)"] --> API["Go / chi /api/v1 + OpenAPI"]
+    API --> App["internal/application (use cases & UoW)"]
+    App --> Store["internal/db (SQLite / MySQL / PostgreSQL)"]
+    App --> Adapter["internal/adapter (wiring & coordinators)"]
+    Adapter --> Manager["internal/account (supervisor)"]
+    Manager --> Engine["internal/engine (runtime, AI, ledger)"]
+    Engine --> WS["internal/xianyu/ws (heartbeat & frames)"]
+    Engine --> MTOP["internal/xianyu/mtop (paced client)"]
+    Adapter --> Recovery["Recovery Coordinator (backfill & reconcile)"]
+    Adapter --> Automation["internal/automation (delivery & scheduler)"]
+    Automation --> Notify["internal/notify (channels)"]
+    Adapter -. "browser / proactive session" .-> Chromium["internal/browser (Playwright / Chromium)"]
+    Adapter -. "optional HTTP creator" .-> Creator["tools/proactive-session-creator"]
+```
 
-Core responsibilities:
+Core directories:
 
-- internal/composition: the single production composition root
-- internal/application: use-case orchestration, ownership checks, transactions, and compensation
-- internal/xianyu: login protocol, Cookies, MTOP, WebSocket, and message protocol
-- internal/engine: per-account lifecycle, message handling, replies, and delivery
-- internal/automation: delivery, review gifts, reminders, and scheduling
-- internal/browser: Chromium automation, browser-fingerprint reading, and token slider capabilities
-- internal/db: database access, encryption, dialect-specific migrations, and repositories
-- internal/server: HTTP/SPA transport, management authentication, and embedded frontend assets
+- `api/openapi.yaml`: authoritative HTTP contract source for `/api/v1/**` and `/health` (generates `frontend/shared/api-contract/generated/schema.ts`)
+- `cmd/`: `server`, `browser-install`, `tray`, `init-admin`, `dbverify`, `dbseed`, `netdisk-mcp-bridge`, and `spike`
+- `internal/composition`: the single production composition root
+- `internal/application`: use-case orchestration, ownership checks, transactions, and compensation (including `chat`, `orders`, `recovery`, and resale flows)
+- `internal/adapter`: wiring layer implementing engine, automation, recovery coordinator, and proactive session-creator adapters
+- `internal/xianyu`: login protocol, Cookies, paced MTOP client (`mtop/pacer.go`), WebSocket client and suspend detection (`ws/suspend.go`), and message decoding
+- `internal/engine`: per-account lifecycle, message handling, `smart_sales` & `promise_guard`, buyer/seller isolation, outgoing message coordination, and reply ledger
+- `internal/automation`: paid delivery, bargain free shipping, review gifts, reminders, scheduler, and checkpoint recovery
+- `internal/browser`: Playwright/Chromium automation, browser fingerprints, proactive session creation (`proactive_session.go`), and production-frozen slider CAPTCHA handling
+- `internal/db`: multi-dialect repositories, AES-256-GCM encryption at rest, recovery state/admin queries, and embedded Goose migrations
+- `internal/server`: chi HTTP/SPA transport, authentication, `/api/v1/**` handlers, and embedded frontend build (`internal/webui/static/`)
+- `internal/chat`, `internal/reconciliation`, `internal/orderspec`, `internal/money`, `internal/deliverytemplate`, `internal/keywordmatch`, `internal/logging`, `internal/logsafe`, `internal/netguard`, `internal/auth`, `internal/httpapi`, `internal/uploadroot`, `internal/version`: focused domain and infrastructure packages
+- `frontend/app/features/`: `accounts`, `cards`, `chat`, `dashboard`, `delivery-templates`, `items`, `library`, `logs` (includes Recovery & Reconciliation), `notifications`, `orders`, `readiness`, `resale`, `rules`, `sales`, `session`, `settings`, `system`
+- `tools/`: `architecturecheck`, `apicheck`, `commentlint`, `docscheck`, `migrationcheck`, `smoke`, `release`, `iconconv`, and optional `proactive-session-creator`
+
+## Key operational & protocol rules
+
+The repository enforces several strict invariants documented in `AGENTS.md` and `docs/`:
+
+- **Low-frequency MTOP pacing**: All outbound MTOP calls pass through `internal/xianyu/mtop/pacer.go` (per-account spacing >= 2s plus jitter; background batch tasks >= 5s). Risk-control errors (`RGV587`), session expiration, or exhausted tokens abort the current batch immediately.
+- **Staged bargain & delivery order**: WebSocket system messages drive state transitions. Automatic free shipping runs only at "bargain pending" when enabled; delivery runs only after "bargain succeeded, pending ship"; shipment confirmation runs only after delivery succeeds. Fallback tasks never invoke free shipping or jump ahead of WebSocket stages.
+- **Empty `cardList` compatibility**: A successful product-list response that omits `cardList` means no items are on sale and is handled as an empty list, not an error.
+- **Frozen slider CAPTCHA logic**: The slider CAPTCHA implementation and tests listed in `docs/slider-captcha-frozen-spec.md` are production-frozen unless explicitly authorized.
+- **Sensitive-data boundaries**: Logs, runtime recovery views, notifications, API errors, and tests must never expose plaintext Cookies, Tokens, passwords, or private message bodies.
 
 ## Screenshots
 
@@ -113,8 +139,8 @@ cd Ydisks-chen
 cp .env.example .env
 ~~~
 
-Set at least POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD, DATABASE_URL, XIANYU_DATA_KEY, and
-XIANYU_ADMIN_PASSWORD in .env:
+Set at least `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `DATABASE_URL`, `XIANYU_DATA_KEY`, and
+`XIANYU_ADMIN_PASSWORD` in `.env`:
 
 ~~~dotenv
 POSTGRES_DB=xianyu
@@ -138,15 +164,12 @@ Start the application and PostgreSQL:
 docker compose up -d
 ~~~
 
-Open http://localhost:59188 and sign in as admin with the configured administrator password. The Compose file uses
-persistent PostgreSQL, application-data, and browser-data volumes. Back up the database and .env before upgrading.
-
-GHCR images can be pulled anonymously when public. If the image is private, log in to ghcr.io with a Personal Access
-Token that has read:packages permission.
+Open `http://localhost:59188` and sign in as `admin` with the configured administrator password. The Compose file uses
+persistent PostgreSQL, application-data, and browser-data volumes. Back up the database and `.env` before upgrading.
 
 ### Run from source
 
-Requirements are Go 1.26.4 or compatible, Node.js 24 with npm, Chromium system dependencies, and optionally SQLite.
+Requirements: **Go 1.26.4+**, **Node.js 24+** with npm, Chromium system dependencies, and optionally SQLite.
 
 ~~~bash
 git clone https://github.com/chenlei-gh/Ydisks-chen.git
@@ -163,30 +186,20 @@ environments:
 go run ./cmd/server -init-admin -db data/xianyu_data.db -admin-password 'replace-with-a-strong-password'
 ~~~
 
-The frontend is embedded at build time through Go go:embed. Restart the Go service after rebuilding it.
+The frontend is embedded at build time through Go `go:embed`. Restart the Go service after rebuilding it.
 
 ### Desktop packages
 
-Desktop packages contain xianyu-server for the backend and Chromium, and xianyu-tray for the Windows tray or macOS
-menu bar. Packages include the matching Playwright driver and Chromium runtime; users do not need to download a
-second browser.
+Desktop packages contain `xianyu-server` (backend + bundled Chromium/Playwright runtime) and `xianyu-tray` (Windows
+tray or macOS menu bar). Users do not need to download a separate browser.
 
 | Platform | Service | Controller | Data and logs |
 | --- | --- | --- | --- |
-| Windows | YdisksXianyuHelper Windows Service | xianyu-tray.exe | C:\ProgramData\YdisksXianyuHelper |
-| macOS | com.ydisks.xianyu-helper.server LaunchAgent | Ydisks闲鱼助手.app menu-bar program | ~/Library/Application Support/YdisksXianyuHelper and ~/Library/Logs/YdisksXianyuHelper |
-| Linux | ydisks-xianyu-helper.service systemd unit | No desktop tray | /var/lib/ydisks-xianyu-helper and /var/log/ydisks-xianyu-helper |
+| Windows | `YdisksXianyuHelper` Windows Service | `xianyu-tray.exe` | `C:\ProgramData\YdisksXianyuHelper` |
+| macOS | `com.ydisks.xianyu-helper.server` LaunchAgent | `Ydisks闲鱼助手.app` menu-bar program | `~/Library/Application Support/YdisksXianyuHelper` and `~/Library/Logs/YdisksXianyuHelper` |
+| Linux | `ydisks-xianyu-helper.service` systemd unit | No desktop tray | `/var/lib/ydisks-xianyu-helper` and `/var/log/ydisks-xianyu-helper` |
 
-Windows and macOS controllers show checking, starting, healthy, and stopping states; they can control the backend
-and open the log directory. Exiting the controller stops the backend first. Linux installation must run install.sh as
-root on the matching architecture and uses systemd. Uninstall retains /var/lib/ydisks-xianyu-helper by default.
-
-Formal releases provide Windows, macOS arm64/amd64, and Linux amd64/arm64 packages. Release tags use v1.2.3 format
-and must point to main. The release workflow builds and tests every native architecture, launches Chromium, checks
-/health, waits for production-release Environment approval, and then publishes packages, SHA256SUMS, Docker tags,
-and a GitHub Release. Windows and macOS signing requires the configured certificate Secrets; Linux does not.
-
-Local macOS packaging:
+Local macOS arm64 packaging:
 
 ~~~bash
 npm ci --prefix frontend
@@ -198,77 +211,92 @@ go build -trimpath -ldflags='-s -w' -o dist/macos/arm64/xianyu-tray ./cmd/tray
 packaging/macos/build-pkg.sh 0.0.0-local "$PWD/dist/macos" arm64
 ~~~
 
-The packaging script prepares matching runtime files from the local Playwright cache when needed. Use amd64 for
-Intel macOS. Without a signing identity, the result is an unsigned pkg.
-
-The desktop first-run URL is http://127.0.0.1:59188. Set and confirm the administrator password in the web page.
-Source examples using -addr :59188 listen on all interfaces; restrict the port with a firewall, security group, or
-reverse proxy. Use -no-browser only when Chromium is unavailable; browser-fingerprint and token-slider features
-will then be unavailable.
+Use `amd64` for Intel macOS. Without a signing identity, the output is an unsigned `.pkg`. Formal releases build all
+native architectures (Windows, macOS arm64/amd64, Linux amd64/arm64), verify Chromium launch and `/health`, wait for
+`production-release` approval, and publish packages, `SHA256SUMS`, Docker manifests, and a GitHub Release.
 
 ## First use
 
-1. Sign in as administrator.
-2. In Account Management, scan the QR code with the Xianyu app.
-3. Complete face or security verification only through the official flow.
-4. Wait until the account is online, then sync products and orders.
-5. Create delivery content in Card Inventory.
-6. Associate products, cards, specifications, and triggers in Automation.
-7. Use Chat to inspect history and test text, emoji, or image messages.
-8. Configure automatic reviews and daily refresh under Account Management; if needed, enable the independent bargain free-shipping switch for the “bargain pending” stage (it does not replace automatic delivery or shipment confirmation).
-9. Configure keyword replies, default replies, AI replies, and notifications as needed.
+1. Sign in as administrator at `http://127.0.0.1:59188`.
+2. In **Account Management**, scan the QR code with the Xianyu app and complete any official verification flow.
+3. Wait until the account is online, then synchronize products and orders.
+4. Create delivery content in **Card Inventory** (or configure `cmd/netdisk-mcp-bridge` for API-backed netdisk delivery).
+5. Configure **Automation**, **Delivery Templates**, **Reply Rules**, and **AI Settings** (including `smart_sales` or buyer-assistant policies where applicable).
+6. Use **Chat** to inspect history, send messages, or run proactive seller outreach.
+7. Use **Runtime Logs -> Recovery & Reconciliation** to monitor WebSocket health, backfill progress, trigger manual recovery scans, and resolve `needs_review` / `uncertain` / `failed` ledger entries.
+8. Configure notification channels (including manual-intervention alerts) and account tasks as needed.
 
 The Go client currently supports QR login only. Do not share Cookies, passwords, QR codes, or verification URLs.
 
 ## Configuration
 
-Database connection precedence is:
+Database connection precedence:
 
 ~~~text
 DATABASE_URL > -db-url > -db
 ~~~
 
-Important environment variables:
+### Core environment variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| DATABASE_URL | Empty | SQLite, MySQL, or PostgreSQL connection URL. |
-| XIANYU_DATA_KEY | Empty | Long-lived encryption key for Cookies, passwords, tokens, AI, SMTP, and notification credentials. |
-| XIANYU_ADMIN_PASSWORD | Empty | Docker Compose non-interactive administrator initialization. |
-| XIANYU_UPLOAD_DIR | data/uploads | Bulk-listing uploads and temporary resources. |
-| LOG_LEVEL | info | debug, info, warn, or error. |
-| LOG_FORMAT | text | text or json. |
-| BROWSER_HEADLESS | Per-account; true in Docker | Force headless Chromium on or off. |
-| PLAYWRIGHT_DRIVER_PATH | Auto-discovered | Playwright driver directory. |
-| PLAYWRIGHT_BROWSERS_PATH | Auto-discovered; /ms-playwright in Docker | Chromium runtime directory. |
-| PLAYWRIGHT_NODEJS_PATH | Auto-discovered | Node.js executable used by Playwright. |
-| PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH | Auto-discovered | External Chromium executable when required. |
-| PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD | false in source; true in Docker | Skip browser download. |
-| CAPTCHA_BROWSER_PROXY | Empty | Credential-free http(s), socks4, or socks5 proxy for token CAPTCHA Chromium. |
-| CAPTCHA_IGNORE_CERT_ERRORS | false | Use true only in a controlled TLS-inspection environment. |
-| TZ | System timezone; Asia/Shanghai in Docker | Container and log timezone. |
-| XIANYU_PENDING_SHIP_CATCHUP | enabled | Stop pending-shipment catch-up and checkpoint-resume scans by setting it to `0`. |
-| XIANYU_CONTINUE_AFTER_UNCERTAIN | enabled | Allow idempotent state actions after an uncertain message action; set it to `0` to keep the circuit breaker closed. |
+| `DATABASE_URL` | Empty | SQLite, MySQL, or PostgreSQL connection URL. |
+| `XIANYU_DATA_KEY` | Empty | Long-lived encryption key for Cookies, passwords, tokens, AI, SMTP, and notification credentials. |
+| `XIANYU_ADMIN_PASSWORD` | Empty | Docker Compose non-interactive administrator initialization. |
+| `XIANYU_UPLOAD_DIR` | `data/uploads` | Bulk-listing uploads and temporary resources. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `LOG_FORMAT` | `text` | `text` or `json`. |
+| `TZ` | System timezone; `Asia/Shanghai` in Docker | Container and log timezone. |
 
-Docker Compose also supports COMPOSE_PROJECT_NAME, POSTGRES_IMAGE, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD,
-XIANYU_IMAGE, XIANYU_BIND_ADDRESS, and XIANYU_HTTP_PORT. Pin XIANYU_IMAGE to a release or SHA tag in production.
+### Browser & CAPTCHA environment variables
 
-The main command-line options are -db, -db-url, -addr, -web, -workdir, -playwright-runtime-root,
--playwright-driver-dir, -playwright-browser-dir, -data-key-file, -secure, -no-browser, -log-level, -log-format, -v,
--init-admin, -ensure-admin, -admin-email, -admin-password, -service, and -version. See the
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BROWSER_HEADLESS` | Per-account; `true` in Docker | Force headless Chromium on or off. |
+| `PLAYWRIGHT_DRIVER_PATH` | Auto-discovered | Playwright driver directory. |
+| `PLAYWRIGHT_BROWSERS_PATH` | Auto-discovered; `/ms-playwright` in Docker | Chromium runtime directory. |
+| `PLAYWRIGHT_NODEJS_PATH` | Auto-discovered | Node.js executable used by Playwright. |
+| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | Auto-discovered | External Chromium executable when required. |
+| `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD` | `false` in source; `true` in Docker | Skip browser download. |
+| `PLAYWRIGHT_BROWSER_INSTALLER` | Auto-discovered | Optional path to the `browser-install` helper binary. |
+| `CAPTCHA_BROWSER_PROXY` | Empty | Credential-free `http(s)`, `socks4`, or `socks5` proxy for token CAPTCHA Chromium. |
+| `CAPTCHA_IGNORE_CERT_ERRORS` | `false` | Use `true` only in a controlled TLS-inspection environment. |
+
+### Proactive outreach & recovery environment variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PROACTIVE_BROWSER_CREATOR_ENABLED` | `true` | Enable the built-in Playwright `SessionCreator` when `PROACTIVE_SESSION_CREATOR_URL` is not set. |
+| `PROACTIVE_BROWSER_TIMEOUT_SECONDS` | `40` | Total timeout budget for built-in proactive session creation (valid range: `1`–`90` seconds). |
+| `PROACTIVE_SESSION_CREATOR_URL` | Empty | Optional loopback-only (`127.0.0.1` / `localhost`) HTTP URL for `tools/proactive-session-creator`. |
+| `PROACTIVE_SESSION_CREATOR_API_KEY` | Empty | Optional Bearer API Key sent to the external HTTP session creator. |
+| `RECONNECT_BACKFILL_ENABLED` | `true` | Master switch for WebSocket reconnect / wake-up recovery coordinator. |
+| `RECONNECT_BACKFILL_MESSAGE_ENABLED` | `true` | Enable missed-message backfill scanning after WS registration. |
+| `RECONNECT_BACKFILL_ORDER_ENABLED` | `true` | Enable single-page order incremental reconciliation after WS registration. |
+| `RECONNECT_BACKFILL_WINDOW_MINUTES` | `30` | Lookback window in minutes for missed-message backfill. |
+| `RECONNECT_BACKFILL_ORDER_WINDOW_HOURS` | `24` | Reference lookback window in hours for order reconciliation. |
+| `RECONNECT_BACKFILL_COOLDOWN_SECONDS` | `120` | Minimum cooldown in seconds between two recovery scans for the same account. |
+| `RECONNECT_BACKFILL_SETTLE_SECONDS` | `5` | Wait period in seconds after WS registration before scanning so live pushed messages land first. |
+| `XIANYU_PENDING_SHIP_CATCHUP` | Enabled | Set to `0` to stop pending-shipment catch-up and checkpoint-resume scans. |
+| `XIANYU_CONTINUE_AFTER_UNCERTAIN` | Enabled | Set to `0` to keep the circuit breaker closed after an uncertain message action. |
+
+Docker Compose also supports `COMPOSE_PROJECT_NAME`, `POSTGRES_IMAGE`, `POSTGRES_DB`, `POSTGRES_USER`,
+`POSTGRES_PASSWORD`, `XIANYU_IMAGE`, `XIANYU_BIND_ADDRESS`, and `XIANYU_HTTP_PORT`. Pin `XIANYU_IMAGE` to a release
+or SHA tag in production.
+
+Main CLI flags: `-db`, `-db-url`, `-addr`, `-web`, `-workdir`, `-playwright-runtime-root`, `-playwright-driver-dir`,
+`-playwright-browser-dir`, `-data-key-file`, `-secure`, `-no-browser`, `-log-level`, `-log-format`, `-v`,
+`-init-admin`, `-ensure-admin`, `-admin-email`, `-admin-password`, `-service`, and `-version`. See the
 [Deployment and Database Wiki](docs/wiki/Deployment-and-Database.md) for detailed tables and examples.
 
-The management console stores account state, automation, templates, reply rules, AI settings, bargaining strategy,
-notifications, logs, and administrator credentials in the database. Send data to external AI, SMTP, Webhook, or
-remote verification services only when their trust and data flow are understood.
+## Optional companion tools
+
+- **`cmd/netdisk-mcp-bridge`**: Optional MCP/SSE bridge with extraction-code handling for API-backed netdisk delivery cards. See [`cmd/netdisk-mcp-bridge/README.md`](cmd/netdisk-mcp-bridge/README.md).
+- **`tools/proactive-session-creator`**: Optional standalone loopback HTTP browser service (`127.0.0.1:59191`) for proactive session creation if you prefer isolating browser profiles from the main server. See [`tools/proactive-session-creator/README.md`](tools/proactive-session-creator/README.md).
 
 ## Docker operations
 
-The default image is a multi-architecture GHCR image. Its exact registry reference is configured in `compose.yml`;
-override it with `XIANYU_IMAGE` when using another registry, owner, or version.
-
-The dev branch publishes dev and sha-full-commit tags. A v1.2.3 tag publishes v1.2.3, 1.2.3, 1.2, latest, and
-sha-full-commit tags after all tests, native Chromium launches, health checks, desktop builds, and approval.
+The default multi-architecture GHCR image is configured in `compose.yml`; override it with `XIANYU_IMAGE` if needed.
 
 ~~~bash
 docker compose up -d
@@ -277,7 +305,7 @@ curl -fsS http://127.0.0.1:59188/health
 docker compose logs --tail=200 app
 ~~~
 
-The health response contains status, database, version, commit, and build_time. Update after backing up:
+Update after backing up:
 
 ~~~bash
 docker compose pull app
@@ -295,54 +323,58 @@ docker compose exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   > "xianyu-$(date +%Y%m%d-%H%M%S).sql"
 ~~~
 
-Restore only after stopping app and validating the backup. docker compose down retains volumes; do not use down -v
-in production because it deletes database and application-data volumes. Use Caddy, Nginx, Traefik, or a cloud
-load balancer for HTTPS and add -secure to the application command.
+`docker compose down` retains volumes; avoid `down -v` in production. Use Caddy, Nginx, Traefik, or a cloud load
+balancer for HTTPS and enable `-secure`.
 
 ## Development
 
-Repository areas include cmd/server, cmd/browser-install, cmd/tray, cmd/init-admin, cmd/dbverify, and cmd/dbseed;
-internal/account, application, adapter, automation, browser, composition, db, engine, notify, renewal, server, and
-xianyu; frontend; docs; packaging; and scripts.
-
-Local commands:
+Local dev servers:
 
 ~~~bash
 go run ./cmd/server -db data/xianyu_data.db -addr :59188
 npm --prefix frontend ci
-npm --prefix frontend run dev
-make frontend
-make build
+npm --prefix frontend run dev   # http://localhost:3000 -> proxies to :59188
+make frontend                   # rebuild into internal/webui/static/
+make build                      # build ./cmd/server
 ~~~
 
-The Vite development server is available at http://localhost:3000 and proxies API requests to
-http://localhost:59188.
-
-Quality checks:
+Quality gates and checks (from `Makefile`):
 
 ~~~bash
-make fmt
-make vet
-make lint
-make test
-make smoke   # start the real binary and verify health, setup, login, core lists, the front page, and graceful exit
-make cover
-make check
+make fmt               # go fmt ./...
+make architecture      # tools/architecturecheck
+make api-generate      # regenerate frontend/shared/api-contract/generated/schema.ts from api/openapi.yaml
+make api-check         # OpenAPI drift, route parity, and contract scenario tests
+make docs-check        # tools/docscheck (validates docs/wiki against code facts)
+make migration-check   # tools/migrationcheck (SQLite / MySQL / PostgreSQL parity)
+make comments          # Go and TS/TSX semantic Chinese comment check
+make vet               # go vet ./...
+make lint              # golangci-lint run ./...
+make test              # go test ./...
+make test-server-race  # server lifecycle & credential concurrency -race subset
+make test-multidb      # strict SQLite/MySQL/PostgreSQL test (requires TEST_MYSQL_URL and TEST_POSTGRES_URL)
+make smoke             # real binary health, init, login, core list, SPA, and graceful shutdown
+make cover             # Go statement coverage
+make cover-browser     # Chromium integration coverage (RUN_BROWSER_INTEGRATION=1)
+make cover-frontend    # React/Vite V8 coverage
+make check             # fmt + architecture + api-check + docs-check + migration-check + vet + lint + test + comments
+
 npm --prefix frontend run typecheck
 npm --prefix frontend test
 npm --prefix frontend run build
 ./scripts/docker-full-test.sh
 ~~~
 
-Use local fixtures, httptest, mock accounts, and local browser pages. Never use real credentials in tests.
+Use Node.js 24 when running `vitest` (`jsdom` dependencies require modern `require(esm)` support). Always use local
+fixtures, `httptest`, mock accounts, and local browser pages in tests — never real credentials.
 
 ## Troubleshooting
 
 ### Administrator initialization
 
 Open the management page after starting the service. If no administrator exists, set and confirm a password of at
-least eight characters; the system creates admin and signs in. Docker Compose requires a non-empty
-XIANYU_ADMIN_PASSWORD. Headless or password-reset environments can use:
+least eight characters. Docker Compose requires a non-empty `XIANYU_ADMIN_PASSWORD`. Headless or password-reset
+environments can use:
 
 ~~~bash
 go run ./cmd/server -init-admin -db data/xianyu_data.db -admin-password 'new-password'
@@ -350,51 +382,49 @@ go run ./cmd/server -init-admin -db data/xianyu_data.db -admin-password 'new-pas
 
 ### PostgreSQL connection
 
-Confirm that POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD, and DATABASE_URL match. The Compose hostname is postgres,
-not localhost. URL-encode password characters such as @, :, /, and #. Confirm PostgreSQL health with docker compose ps.
+Confirm that `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `DATABASE_URL` match. The Compose hostname is
+`postgres`, not `localhost`. URL-encode special password characters (`@`, `:`, `/`, `#`).
 
 ### Chromium or Playwright
 
-Prefer the project image or a standalone package, which contains the matching driver and Chromium runtime. Source
-runs need permission to download the driver and browser. Set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH for an external
-browser and PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 when appropriate. Containers need sufficient shared memory and a
-writable browser_data volume.
+Prefer the project image or standalone desktop package, which bundle the matching driver and Chromium runtime. Source
+runs need access to download the driver and browser, or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` and
+`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`. Containers need sufficient shared memory and a writable `browser_data` volume.
 
-### Offline accounts or security verification
+### Offline accounts, proactive circuit breakers, or security verification
 
-Check Account Management status and renewal logs, complete official verification in the Xianyu app, and check server
-time, timezone, and connectivity. Do not run one account in multiple instances. If verification loops, clear
-credentials, disable the account, complete verification in Xianyu’s official web version, wait, and try again.
+Check Account Management status, renewal logs, and **Runtime Logs -> Recovery & Reconciliation**. Complete official
+verification in the Xianyu app. Transient `RGV587` throttling triggers a short cooldown, whereas real verification or
+session failures trigger a persisted 24-hour `blocked_risk` circuit breaker on proactive outreach (resettable by an
+administrator after the issue is resolved). Do not run one account simultaneously in multiple instances.
 
-### Lost XIANYU_DATA_KEY
+### Lost `XIANYU_DATA_KEY`
 
-This is expected security behavior. Restore the original key. If it cannot be recovered, log in again and re-enter
-protected keys. Do not clear a production database or bypass decryption checks.
+Encrypted credentials cannot be decrypted without the original key. Restore the key from backup; if unrecoverable,
+log in again and re-enter protected secrets.
 
 ## Security recommendations
 
-- Expose the management console through HTTPS and restrict trusted sources.
+- Expose the management console only through HTTPS and restrict trusted source IPs.
 - Use separate strong credentials for administrator, database, GHCR, AI, SMTP, and notification services.
-- Keep XIANYU_DATA_KEY fixed and back it up offline with the database.
-- Never commit .env, database files, Cookies, QR codes, logs, browser data, API keys, or Webhook tokens.
-- Back up PostgreSQL and test restoration.
-- Use version or SHA image tags in production.
-- Stop an account and inspect audit and renewal logs when behavior is abnormal.
+- Keep `XIANYU_DATA_KEY` fixed and back it up offline alongside database backups.
+- Never commit `.env`, database files, Cookies, QR codes, logs, browser profiles, API keys, or Webhook tokens.
+- Pin version or SHA image tags in production and test database restoration.
 - Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an Issue or Pull Request. Chinese is the primary community
-language, and English contributions are welcome. Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+language, and English contributions are welcome. Follow the [Code of Conduct](CODE_OF_CONDUCT.md) and `AGENTS.md`.
 
-Before submitting, separate unrelated topics into independent commits, add focused tests for protocol/database/key
-business behavior, run make check and frontend tests, and remove all real accounts, Cookies, orders, cards, keys,
-and other sensitive data.
+Before submitting, run `make check` and frontend tests (including `api:check` and `typecheck` when contracts or UI
+change), keep all new code commented in Chinese per `docs/architecture/comment-standard.md`, and remove any real
+account, Cookie, order, card, key, or local-path data.
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE). Preserve [NOTICE](NOTICE) and all applicable license notices
-when distributing original or derivative works, and clearly mark modified files.
+Licensed under the [Apache License 2.0](LICENSE). Preserve [NOTICE](NOTICE) and all applicable license notices when
+distributing original or derivative works, and clearly mark modified files.
 
 ## Disclaimer
 
@@ -403,4 +433,3 @@ with future Xianyu changes, account risk-control decisions, business continuity,
 responsible for legal compliance, platform compliance, account authorization, backups, account restrictions,
 transaction disputes, data loss, and all other consequences. Do not use it for spam, fraud, unauthorized access,
 bypassing platform restrictions, or illegal activity.
-
