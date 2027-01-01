@@ -120,7 +120,7 @@ func proactiveBrowserCreatorEnabledFromEnv() bool {
 
 // CreateSession 加载目标账号 Cookie，在隔离临时 BrowserContext 内打开商品页并提取归一化 chat_id。
 // 登录失效与风控拦截会同时包装 chatapp.ErrProactiveRiskBlocked 以触发账号级熔断；不自动重试。
-func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, itemID, _ string) (string, error) {
+func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, itemID, sellerID string) (string, error) {
 	if c == nil || c.cookies == nil || c.opener == nil {
 		return "", ErrBrowserSessionUnavailable
 	}
@@ -128,6 +128,8 @@ func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, it
 	trimmedAccountID := strings.TrimSpace(accountID)
 	// trimmedItemID 是去除首尾空白后的目标商品标识。
 	trimmedItemID := strings.TrimSpace(itemID)
+	// trimmedSellerID 是去除 @goofish 后缀后的目标卖家标识，用于多会话 WS 帧精准匹配。
+	trimmedSellerID := normalizeProactiveAdapterGoofishID(sellerID)
 	if trimmedAccountID == "" || trimmedItemID == "" {
 		return "", fmt.Errorf("%w: 缺少账号或商品标识", ErrBrowserSessionUnavailable)
 	}
@@ -173,6 +175,7 @@ func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, it
 	// rawChatID、openErr 调用内置 Playwright 在隔离上下文中创建会话并提取 chat_id。
 	rawChatID, openErr := c.opener.CreateProactiveChatSession(ctx, browser.ProactiveSessionRequest{
 		ItemID:         trimmedItemID,
+		SellerID:       trimmedSellerID,
 		CookieHeader:   creds.header,
 		CookieSnapshot: creds.snapshot,
 	})

@@ -17,13 +17,96 @@ func proactiveChatButton(page playwright.Page) playwright.Locator {
 	return page.GetByText(proactiveChatLabel, playwright.PageGetByTextOptions{Exact: playwright.Bool(true)}).Filter(playwright.LocatorFilterOptions{Visible: playwright.Bool(true)})
 }
 
-// countSocket 对本次页面报告的 ws 仅累计事件数，回调由浏览器上下文管理，不读取字节内容。
+// countSocket 对本次页面报告的 ws 仅累计事件数，并在不记录载荷的前提下解析会话 ID 与安全 LWP 路径。
 func (s *proactiveObserverState) countSocket(ws playwright.WebSocket) {
 	s.connections.Add(1)
-	// 接收事件忽略载荷，避免缓存消息或身份信息。
-	ws.OnFrameReceived(func(_ []byte) { s.received.Add(1) })
-	// 发送事件同样只计数。
-	ws.OnFrameSent(func(_ []byte) { s.sent.Add(1) })
+	// 接收事件按目标商品/卖家及关联请求路径提取会话 ID，忽略原始载荷。
+	ws.OnFrameReceived(func(payload []byte) {
+		s.received.Add(1)
+		s.observeWSFrame(payload, false)
+	})
+	// 发送事件记录安全 LWP 路径与 mid 关联，并仅在明确匹配目标时采纳会话 ID。
+	ws.OnFrameSent(func(payload []byte) {
+		s.sent.Add(1)
+		s.observeWSFrame(payload, true)
+	})
+}
+
+// observeWSFrame 在不保留或打印原始帧内容的前提下，提取脱敏 LWP 路径、请求关联与匹配的 chat_id。
+func (s *proactiveObserverState) observeWSFrame(payload []byte, isSent bool) {
+	if s == nil || len(payload) == 0 {
+		return
+	}
+	// info、ok 解析顶层 JSON 帧元数据；非 JSON 帧直接跳过。
+	info, ok := parseProactiveWSFrame(payload)
+	if !ok {
+		return
+	}
+	// effectiveLWP 保存帧自身或按 mid 关联出的原始 LWP 路径（仅内存匹配，不写入日志）。
+	effectiveLWP := info.lwp
+	// safePath 保存脱敏后的诊断路径（仅用于日志输出）。
+	safePath := sanitizeProactiveLWPPath(info.lwp)
+	s.mu.Lock()
+	if safePath != "" {
+		s.recordLWPPathLocked(safePath)
+	}
+	if isSent && info.mid != "" && info.lwp != "" {
+		if s.pendingMids == nil {
+			s.pendingMids = make(map[string]string)
+		}
+		if len(s.pendingMids) < maxProactivePendingMids {
+			s.pendingMids[info.mid] = info.lwp
+		}
+	} else if !isSent && effectiveLWP == "" && info.mid != "" && len(s.pendingMids) > 0 {
+		// mapped、found 查找当前回包 mid 对应的出站请求 LWP 路径。
+		if mapped, found := s.pendingMids[info.mid]; found {
+			effectiveLWP = mapped
+			delete(s.pendingMids, info.mid)
+		}
+	}
+	// alreadyFound 避免已提取成功后继续做多余递归扫描。
+	alreadyFound := s.observedChatID != ""
+	// itemTarget 与 sellerTarget 读取本次会话的目标匹配条件快照。
+	itemTarget, sellerTarget := s.targetItemID, s.targetSellerID
+	s.mu.Unlock()
+	if alreadyFound {
+		return
+	}
+	// extracted 是从当前 WS 帧提取并去除 @goofish 后缀后的会话 ID。
+	extracted := ExtractProactiveChatIDFromWSFrame(payload, effectiveLWP, itemTarget, sellerTarget, isSent)
+	if extracted == "" {
+		return
+	}
+	s.setChatID(extracted, "ws")
+}
+
+// recordLWPPathLocked 在持锁前提下登记唯一的脱敏 LWP 路径。
+func (s *proactiveObserverState) recordLWPPathLocked(safePath string) {
+	if len(s.lwpPaths) >= maxProactiveLWPPaths {
+		return
+	}
+	if s.lwpSet == nil {
+		s.lwpSet = make(map[string]struct{})
+	}
+	// exists 判断该脱敏路径是否已登记过。
+	if _, exists := s.lwpSet[safePath]; exists {
+		return
+	}
+	s.lwpSet[safePath] = struct{}{}
+	s.lwpPaths = append(s.lwpPaths, safePath)
+}
+
+// lwpPathsSnapshot 返回已观察到的脱敏 LWP 路径快照副本。
+func (s *proactiveObserverState) lwpPathsSnapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.lwpPaths) == 0 {
+		return nil
+	}
+	// out 保存独立切片，避免在锁外共享底层数组。
+	out := make([]string, len(s.lwpPaths))
+	copy(out, s.lwpPaths)
+	return out
 }
 
 // proactivePageSummary 将 raw 限定为已知站点、静态路由与固定参数名，避免动态路径和键名携带身份。
@@ -73,5 +156,6 @@ func (s *proactiveObserverState) logConfirmationTimeout(ctx context.Context, tra
 			pages = append(pages, proactivePageSummary(page.URL()))
 		}
 	}
-	trace.logger.InfoContext(ctx, "主动开聊确认超时", "stage", "session_confirmation", "result", "timeout", "elapsed_ms", time.Since(trace.started).Milliseconds(), "button", proactiveChatLabel, "page_count", len(pages), "pages", pages, "ws_connections", s.connections.Load(), "ws_received", s.received.Load(), "ws_sent", s.sent.Load())
+	// 以逗号拼接为 string，避免 internal/logging.redactAnyAttr 将 []string 整体替换为 <redacted>。
+	trace.logger.InfoContext(ctx, "主动开聊确认超时", "stage", "session_confirmation", "result", "timeout", "elapsed_ms", time.Since(trace.started).Milliseconds(), "button", proactiveChatLabel, "page_count", len(pages), "pages", strings.Join(pages, ","), "ws_connections", s.connections.Load(), "ws_received", s.received.Load(), "ws_sent", s.sent.Load(), "ws_lwp_paths", strings.Join(s.lwpPathsSnapshot(), ","))
 }

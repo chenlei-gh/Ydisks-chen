@@ -115,8 +115,8 @@ func TestBrowserSessionCreatorSuccessAndStripSuffix(t *testing.T) {
 	// gotReq 是 opener 收到的请求参数副本。
 	gotReq := opener.lastReq
 	opener.mu.Unlock()
-	if gotReq.ItemID != "item-1" || gotReq.CookieHeader != "fake_g=v1" || len(gotReq.CookieSnapshot) != 2 {
-		t.Fatalf("unexpected request passed to browser opener: item=%q snapshotLen=%d", gotReq.ItemID, len(gotReq.CookieSnapshot))
+	if gotReq.ItemID != "item-1" || gotReq.SellerID != "seller-1" || gotReq.CookieHeader != "fake_g=v1" || len(gotReq.CookieSnapshot) != 2 {
+		t.Fatalf("unexpected request passed to browser opener: item=%q seller=%q snapshotLen=%d", gotReq.ItemID, gotReq.SellerID, len(gotReq.CookieSnapshot))
 	}
 }
 

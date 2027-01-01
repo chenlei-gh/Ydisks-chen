@@ -2,7 +2,6 @@ package browser
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -51,6 +50,8 @@ var (
 type ProactiveSessionRequest struct {
 	// ItemID 是目标闲鱼商品标识。
 	ItemID string
+	// SellerID 是可选的目标卖家用户标识，用于 WebSocket 多会话帧精准匹配。
+	SellerID string
 	// CookieHeader 是数据库中该账号当前有效的扁平 Cookie 字符串。
 	CookieHeader string
 	// CookieSnapshot 是加密 metadata 中可选的权威浏览器 Cookie 快照（保留 .goofish.com/.taobao.com 等域）。
@@ -107,7 +108,7 @@ func (m *Manager) CreateProactiveChatSession(ctx context.Context, req ProactiveS
 		return "", initErr
 	}
 	trace.event(opCtx, "playwright_ready", "ok")
-	return m.runIsolatedProactiveSession(opCtx, itemID, cookies, trace)
+	return m.runIsolatedProactiveSession(opCtx, itemID, NormalizeGoofishID(req.SellerID), cookies, trace)
 }
 
 // BuildProactiveCookies 将权威 Cookie 快照或扁平 Cookie 字符串转换为待注入临时 BrowserContext 的 Playwright Cookie 列表。
@@ -133,7 +134,7 @@ func BuildProactiveCookies(cookieHeader string, snapshot []cookierefresh.Browser
 }
 
 // runIsolatedProactiveSession 在独立无头 Chromium 与隔离临时 BrowserContext 中完成商品页打开、风控检测与 chat_id 提取。
-func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string, cookies []playwright.OptionalCookie, trace *proactiveTrace) (string, error) {
+func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID, sellerID string, cookies []playwright.OptionalCookie, trace *proactiveTrace) (string, error) {
 	trace.enter(ctx, "chromium_launch")
 	// b、launchErr 启动隔离的临时无头 Chromium 进程。
 	b, launchErr := m.pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{
@@ -170,8 +171,8 @@ func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string
 	if addErr := bctx.AddCookies(cookies); addErr != nil {
 		return "", fmt.Errorf("注入账号 Cookie 失败: %w", addErr)
 	}
-	// state 保存事件回调与轮询主循环共享的新开页面和接口提取结果。
-	state := newProactiveObserverState()
+	// state 保存事件回调与轮询主循环共享的新开页面、目标过滤条件和接口提取结果。
+	state := newProactiveObserverStateForTarget(itemID, sellerID)
 	bctx.OnPage(state.addPage)
 	bctx.OnResponse(state.observeResponse)
 	trace.enter(ctx, "page_create")
@@ -188,12 +189,24 @@ func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string
 
 // proactiveObserverState 使用互斥锁保护 Playwright 回调写入的标签页列表和聊天接口提取的 chat_id。
 type proactiveObserverState struct {
-	// mu 保护 pages 与 observedChatID。
+	// mu 保护 pages、observedChatID、observedSource、目标过滤条件及 LWP 诊断映射。
 	mu sync.Mutex
+	// targetItemID 是本次主动开聊的目标商品标识，用于多会话 WS 帧精准筛选。
+	targetItemID string
+	// targetSellerID 是归一化后的目标卖家用户标识，用于多会话 WS 帧精准筛选。
+	targetSellerID string
 	// pages 保存点击「聊一聊」后新打开的聊天标签页。
 	pages []playwright.Page
-	// observedChatID 保存从聊天接口 JSON 响应中提取到的首个归一化 chat_id。
+	// observedChatID 保存从聊天接口 JSON 响应或 WS 帧中提取到的首个归一化 chat_id。
 	observedChatID string
+	// observedSource 记录命中 chat_id 的脱敏来源分类（http / ws）。
+	observedSource string
+	// lwpPaths 按首次出现顺序保存脱敏后的唯一 LWP 路径，仅用于超时诊断。
+	lwpPaths []string
+	// lwpSet 用于对 lwpPaths 做 O(1) 去重。
+	lwpSet map[string]struct{}
+	// pendingMids 记录已发出但尚未收到回包的 mid -> 原始 LWP 路径映射（内存内有界保存）。
+	pendingMids map[string]string
 	// connections、received、sent 由本次上下文的事件回调原子累计，随上下文关闭停止，不保留帧。
 	connections, received, sent atomic.Uint64
 }
@@ -201,6 +214,14 @@ type proactiveObserverState struct {
 // newProactiveObserverState 构造空的回调观察状态容器。
 func newProactiveObserverState() *proactiveObserverState {
 	return &proactiveObserverState{}
+}
+
+// newProactiveObserverStateForTarget 构造绑定目标商品与卖家标识的观察状态容器。
+func newProactiveObserverStateForTarget(itemID, sellerID string) *proactiveObserverState {
+	return &proactiveObserverState{
+		targetItemID:   strings.TrimSpace(itemID),
+		targetSellerID: NormalizeGoofishID(sellerID),
+	}
 }
 
 // addPage 对上下文和弹窗报告的同一页面 p 只订阅一次，注册回调时不持锁。
@@ -237,11 +258,31 @@ func (s *proactiveObserverState) snapshotPages(mainPage playwright.Page) []playw
 	return out
 }
 
-// chatID 返回已从聊天接口响应中观察到的归一化 chat_id。
+// chatID 返回已从聊天接口响应或 WS 帧中观察到的归一化 chat_id。
 func (s *proactiveObserverState) chatID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.observedChatID
+}
+
+// chatIDWithSource 返回已观察到的归一化 chat_id 及脱敏命中来源（http / ws）。
+func (s *proactiveObserverState) chatIDWithSource() (string, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.observedChatID, s.observedSource
+}
+
+// setChatID 仅在尚未命中有效会话时原子写入 chatID 与脱敏来源 source。
+func (s *proactiveObserverState) setChatID(chatID, source string) {
+	if s == nil || chatID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.observedChatID == "" {
+		s.observedChatID = chatID
+		s.observedSource = source
+	}
+	s.mu.Unlock()
 }
 
 // observeResponse 在不阻塞页面加载的前提下，从聊天接口 JSON 响应中提取真实 chat_id（绝不记录响应体）。
@@ -269,11 +310,7 @@ func (s *proactiveObserverState) observeResponse(resp playwright.Response) {
 		if extracted == "" {
 			return
 		}
-		s.mu.Lock()
-		if s.observedChatID == "" {
-			s.observedChatID = extracted
-		}
-		s.mu.Unlock()
+		s.setChatID(extracted, "http")
 	}()
 }
 
@@ -325,16 +362,21 @@ func driveProactiveItemPage(ctx context.Context, page playwright.Page, itemID st
 	// waitCtx、cancel 将轮询限制在剩余预算与二十秒中较短者。
 	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	// chatID、waitErr 保持原有确认结果，超时才输出脱敏快照。
-	chatID, waitErr := pollForProactiveChatID(waitCtx, page, state)
+	// chatID、source、waitErr 保持原有确认结果，成功记录命中来源，超时输出脱敏快照。
+	chatID, source, waitErr := pollForProactiveChatIDWithSource(waitCtx, page, state)
+	if waitErr == nil && source != "" {
+		// deadline 用于记录剩余预算，不记录会话标识或目标信息。
+		deadline, _ := ctx.Deadline()
+		trace.logger.InfoContext(ctx, "主动开聊已提取会话", "stage", "session_confirmation", "result", "ok", "source", source, "elapsed_ms", time.Since(trace.started).Milliseconds(), "remaining_ms", max(0, time.Until(deadline).Milliseconds()), "ws_connections", state.connections.Load(), "ws_received", state.received.Load(), "ws_sent", state.sent.Load(), "ws_lwp_paths", strings.Join(state.lwpPathsSnapshot(), ","))
+	}
 	if errors.Is(waitErr, context.DeadlineExceeded) {
 		state.logConfirmationTimeout(ctx, trace, page)
 	}
 	return chatID, waitErr
 }
 
-// pollForProactiveChatID 在总超时预算内轮询页面 URL、路由和聊天接口响应，直到提取到 chat_id 或检测到登录/风控。
-func pollForProactiveChatID(ctx context.Context, mainPage playwright.Page, state *proactiveObserverState) (string, error) {
+// pollForProactiveChatIDWithSource 在总超时预算内轮询页面地址、HTTP 与 WS 观察结果并返回脱敏命中来源。
+func pollForProactiveChatIDWithSource(ctx context.Context, mainPage playwright.Page, state *proactiveObserverState) (string, string, error) {
 	// ticker 控制轮询频率，避免忙等待占用 CPU。
 	ticker := time.NewTicker(proactivePollInterval)
 	defer ticker.Stop()
@@ -345,20 +387,20 @@ func pollForProactiveChatID(ctx context.Context, mainPage playwright.Page, state
 		for _, candidate := range pages {
 			// checkErr 一旦命中登录框、扫码、人脸验证或风控拦截立即中止，不自动重试。
 			if checkErr := inspectProactivePage(candidate); checkErr != nil {
-				return "", checkErr
+				return "", "", checkErr
 			}
 			// urlChatID 是从页面地址查询参数、路径或 hash 路由提取出的会话 ID。
 			if urlChatID := ExtractChatIDFromURL(candidate.URL()); urlChatID != "" {
-				return urlChatID, nil
+				return urlChatID, "url", nil
 			}
 		}
-		// apiChatID 是从监听到的聊天接口 JSON 响应中提取出的会话 ID。
-		if apiChatID := state.chatID(); apiChatID != "" {
-			return apiChatID, nil
+		// apiChatID、source 是从监听到的聊天接口 JSON 响应或 WS 帧中提取出的会话 ID 及来源。
+		if apiChatID, source := state.chatIDWithSource(); apiChatID != "" {
+			return apiChatID, source, nil
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("等待闲鱼会话建立超时: %w", ctx.Err())
+			return "", "", fmt.Errorf("等待闲鱼会话建立超时: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -476,10 +518,10 @@ func ExtractChatIDFromPayload(raw []byte) string {
 	if len(raw) == 0 || len(raw) > maxProactivePayloadBytes {
 		return ""
 	}
-	// root 保存泛型 JSON 解码后的对象或数组。
+	// root 保存泛型 JSON 解码后的对象或数组（保留数字字面量精度）。
 	var root any
 	// err 保存 JSON 解码结果；非 JSON 响应直接忽略。
-	if err := json.Unmarshal(raw, &root); err != nil {
+	if err := decodeJSONWithNumber(raw, &root); err != nil {
 		return ""
 	}
 	return findChatIDInJSON(root, 0)
@@ -493,18 +535,9 @@ func findChatIDInJSON(node any, depth int) string {
 	// typed 是当前 JSON 节点按对象或数组断言后的具体类型。
 	switch typed := node.(type) {
 	case map[string]any:
-		// key 是当前优先匹配的会话 ID 字段名。
-		for _, key := range proactiveChatIDKeys {
-			// rawVal、ok 检查当前对象是否直接包含目标字段。
-			if rawVal, ok := typed[key]; ok {
-				// str、isStr 仅接受字符串形式且符合会话标识形态的值。
-				if str, isStr := rawVal.(string); isStr {
-					// normalized 是去掉 @goofish 后缀后的会话 ID。
-					if normalized := NormalizeGoofishID(str); isValidExtractedChatID(normalized) {
-						return normalized
-					}
-				}
-			}
+		// direct 保存当前对象直接命中的归一化会话 ID。
+		if direct := directChatIDFromMap(typed); direct != "" {
+			return direct
 		}
 		// child 是当前 JSON 对象的子值。
 		for _, child := range typed {
