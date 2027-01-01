@@ -1,4 +1,8 @@
-# Ydisks闲鱼助手（中文）
+<p align="center">
+  <img src="docs/img/slogan.png" alt="闲鱼智控" width="540" />
+</p>
+
+# 闲鱼智控（中文）
 
 基于 Go 与 React 19 构建的自托管闲鱼多账号管理、消息回复、AI 销售与采购助手、自动发货、转卖经营及断线恢复系统
 
@@ -30,7 +34,7 @@
 
 ## 项目简介
 
-Ydisks闲鱼助手是一个面向闲鱼卖家与小型转卖团队的自托管管理后台。它将多账号运行时、即时消息、主动联系卖家、
+**闲鱼智控**（原 Ydisks闲鱼助手）是一个面向闲鱼卖家与小型转卖团队的自托管管理后台。它将多账号运行时、即时消息、主动联系卖家、
 卖家与买家侧 AI 助手、订单、商品、卡密库存、发货模板、自动化规则、二手转卖经营、断线恢复与人工核对、
 实时运行日志及多渠道告警整合在同一个 Web 管理台中。
 
@@ -117,11 +121,11 @@ flowchart LR
 
 ## 页面预览
 
-![闲鱼智控账号管理预览](https://raw.githubusercontent.com/chenlei-gh/Ydisks-chen/main/docs/img/preview_account.png)
+![闲鱼智控账号管理预览](docs/img/preview_account.png)
 
-![闲鱼智控在线聊天预览](https://raw.githubusercontent.com/chenlei-gh/Ydisks-chen/main/docs/img/preview_im.png)
+![闲鱼智控在线聊天预览](docs/img/preview_im.png)
 
-![闲鱼智控自动化规则预览](https://raw.githubusercontent.com/chenlei-gh/Ydisks-chen/main/docs/img/preview_auto.png)
+![闲鱼智控自动化规则预览](docs/img/preview_auto.png)
 
 ## 快速开始
 

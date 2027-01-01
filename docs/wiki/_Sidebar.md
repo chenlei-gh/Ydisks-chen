@@ -1,4 +1,4 @@
-### Ydisks Xianyu Helper / Ydisks闲鱼助手
+### 闲鱼智控 / Xianyu Smart Control
 
 - [Home](Home) · [首页](Home.zh-CN)
 - [Deployment and Database](Deployment-and-Database) · [部署与数据库](部署与数据库.zh-CN)

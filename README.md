@@ -1,4 +1,8 @@
-# Ydisks Xianyu Helper
+<p align="center">
+  <img src="docs/img/slogan.png" alt="闲鱼智控" width="540" />
+</p>
+
+# 闲鱼智控 (Xianyu Smart Control)
 
 A self-hosted Xianyu multi-account management, messaging, AI sales/procurement, automated-delivery, and resale operations system built with Go and React.
 
@@ -31,7 +35,7 @@ is available for the primary Chinese-speaking Xianyu community.
 
 ## Overview
 
-Ydisks Xianyu Helper is a self-hosted operations console for Xianyu sellers and small resale teams. Built around a Go
+**闲鱼智控** (formerly Ydisks Xianyu Helper) is a self-hosted operations console for Xianyu sellers and small resale teams. Built around a Go
 backend, a React 19 / Vite console, and Playwright/Chromium integration, it combines multi-account runtimes, instant
 messaging, proactive buyer-side outreach, AI sales and procurement assistants, orders, products, card inventory,
 delivery templates, automation rules, resale intelligence, recovery reconciliation, runtime logs, and exception
@@ -120,11 +124,11 @@ The repository enforces several strict invariants documented in `AGENTS.md` and 
 
 ## Screenshots
 
-![Account management](https://raw.githubusercontent.com/chenlei-gh/Ydisks-chen/main/docs/img/preview_account.png)
+![Account management](docs/img/preview_account.png)
 
-![Instant messaging](https://raw.githubusercontent.com/chenlei-gh/Ydisks-chen/main/docs/img/preview_im.png)
+![Instant messaging](docs/img/preview_im.png)
 
-![Automation](https://raw.githubusercontent.com/chenlei-gh/Ydisks-chen/main/docs/img/preview_auto.png)
+![Automation](docs/img/preview_auto.png)
 
 ## Quick start
 

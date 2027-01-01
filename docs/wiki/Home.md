@@ -1,4 +1,4 @@
-# Ydisks Xianyu Helper Wiki
+# 闲鱼智控 (Xianyu Smart Control) Wiki
 
 [中文](Home.zh-CN) | English
 

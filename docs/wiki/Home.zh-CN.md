@@ -1,4 +1,4 @@
-# Ydisks闲鱼助手 Wiki（中文）
+# 闲鱼智控 Wiki（中文）
 
 [English](Home) | 中文
 

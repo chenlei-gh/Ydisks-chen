@@ -1,4 +1,4 @@
-# Ydisks闲鱼助手前端
+# 闲鱼智控前端
 
 React 19、Vite 6 与 TypeScript 单页应用，是 Go 后端提供的管理界面。
 
