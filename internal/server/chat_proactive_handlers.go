@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/go-chi/chi/v5"
 
 	chatapp "xianyu-go/internal/application/chat"
 	"xianyu-go/internal/auth"
@@ -172,4 +175,61 @@ func (s *Server) writeProactiveChatError(w http.ResponseWriter, r *http.Request,
 	default:
 		writeError(http.StatusBadGateway, "chat_proactive_send_failed", "发送主动开聊消息失败")
 	}
+}
+
+// resetProactiveRiskBlockResponse 是管理员解除主动开聊风控熔断的具名响应体。
+type resetProactiveRiskBlockResponse struct {
+	// AccountID 是被解除熔断的执行账号标识。
+	AccountID string `json:"account_id"`
+	// ClearedCount 是本次从 blocked_risk 状态切换为已解除的记录数量。
+	ClearedCount int64 `json:"cleared_count"`
+}
+
+// proactiveRiskBlockResetPort 是管理员手动解除主动开聊熔断的可选最小应用能力。
+type proactiveRiskBlockResetPort interface {
+	// ClearProactiveRiskBlock 清除指定账号的 blocked_risk 熔断记录并返回受影响条数。
+	ClearProactiveRiskBlock(ctx context.Context, accountID string) (int64, error)
+}
+
+// resetProactiveRiskBlock 处理 POST /api/v1/admin/chat/proactive/blocks/{account_id}/reset。
+// 仅管理员可调用，只解除 blocked_risk 熔断状态而不影响正常外联记录，并写入不含凭据的操作审计日志。
+func (s *Server) resetProactiveRiskBlock(w http.ResponseWriter, r *http.Request) {
+	// accountID 是路径参数指定的目标执行账号标识。
+	accountID := strings.TrimSpace(chi.URLParam(r, "account_id"))
+	if accountID == "" {
+		writeErrCode(w, http.StatusBadRequest, "chat_proactive_invalid", "执行账号标识不能为空", "")
+		return
+	}
+	// resetApp、supported 校验当前聊天应用是否支持解除主动开聊熔断。
+	resetApp, supported := s.chatApplication().(proactiveRiskBlockResetPort)
+	if !supported {
+		writeErrCode(w, http.StatusServiceUnavailable, "chat_proactive_unavailable", "主动开聊服务未启用", "")
+		return
+	}
+	// clearedCount、err 执行熔断状态解除并返回受影响条数。
+	clearedCount, err := resetApp.ClearProactiveRiskBlock(r.Context(), accountID)
+	if err != nil {
+		if errors.Is(err, chatapp.ErrProactiveInvalid) {
+			writeErrCode(w, http.StatusBadRequest, "chat_proactive_invalid", "执行账号标识无效", "")
+			return
+		}
+		if errors.Is(err, chatapp.ErrProactiveUnavailable) {
+			writeErrCode(w, http.StatusServiceUnavailable, "chat_proactive_unavailable", "主动开聊服务未启用", "")
+			return
+		}
+		writeErrCode(w, http.StatusInternalServerError, "chat_proactive_reset_failed", "解除主动开聊熔断失败", "")
+		return
+	}
+	// session 是已通过管理员权限校验的操作者会话信息。
+	session := auth.SessionFromContext(r.Context())
+	// 审计日志仅记录操作者 ID、账号标识和解除条数，严禁记录任何凭据。
+	slog.InfoContext(r.Context(), "管理员解除主动开聊熔断",
+		"operator_user_id", session.UserID,
+		"account_id", accountID,
+		"cleared_count", clearedCount,
+	)
+	writeJSON(w, http.StatusOK, resetProactiveRiskBlockResponse{
+		AccountID:    accountID,
+		ClearedCount: clearedCount,
+	})
 }

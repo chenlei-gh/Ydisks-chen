@@ -258,3 +258,41 @@ func TestClassifyChatPlatformErrorPreservesChainAndRiskCodes(t *testing.T) {
 		t.Fatalf("SendUncertain 应同时保留 ErrSendUncertain 与 *ws.SendError: %v", uncertainClassified)
 	}
 }
+
+// TestProactiveOutreachRepositoryClearRiskBlock 验证适配器转发解除熔断并处理未装配仓储及无效参数错误。
+func TestProactiveOutreachRepositoryClearRiskBlock(t *testing.T) {
+	// ctx 是数据库操作上下文。
+	ctx := context.Background()
+	// emptyRepo 模拟未注入底层仓储时的适配器。
+	emptyRepo := ProactiveOutreachRepository{}
+	// err 接收空仓储解除熔断时返回的不可用错误。
+	if _, err := emptyRepo.ClearRiskBlock(ctx, "acc-1", 1700200000); !errors.Is(err, chatapp.ErrProactiveUnavailable) {
+		t.Fatalf("空仓储应返回 ErrProactiveUnavailable，实际: %v", err)
+	}
+	// database、dialect、err 创建临时 SQLite 测试库。
+	database, dialect, err := db.Open(ctx, filepath.Join(t.TempDir(), "adapter_clear_risk.db"))
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
+	}
+	defer database.Close()
+	// store 是绑定临时库的仓储。
+	store := db.NewStore(database, dialect)
+	// repo 是待测试的主动开聊适配器仓储。
+	repo := ProactiveOutreachRepository{store: store}
+	// invErr 接收空白账号参数触发的校验错误。
+	if _, invErr := repo.ClearRiskBlock(ctx, "   ", 1700200000); invErr == nil {
+		t.Fatalf("空账号标识应返回错误，实际 nil")
+	}
+	// riskErr 预先写入一条熔断记录。
+	if _, riskErr := store.ProactiveChat.RecordRiskBlock(ctx, db.ProactiveChatRiskBlockInput{
+		UserID: 1, CookieID: "acc-clear", ItemID: "item-1", SellerID: "seller-1",
+		RequestKey: "req-clear", ErrorKind: "risk_verification", NowUnix: 1700200000,
+	}); riskErr != nil {
+		t.Fatalf("写入测试熔断记录失败: %v", riskErr)
+	}
+	// cleared、clearErr 执行适配器解除熔断。
+	cleared, clearErr := repo.ClearRiskBlock(ctx, "acc-clear", 1700200010)
+	if clearErr != nil || cleared != 1 {
+		t.Fatalf("期望解除 1 条熔断记录: cleared=%d err=%v", cleared, clearErr)
+	}
+}

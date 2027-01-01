@@ -57,8 +57,8 @@ session creation.
 | Account management | Multi-account start/stop, QR login, profile refresh, online status, login audit, notes, and independent auto free-shipping switches. |
 | Credential renewal | Scheduled Cookie/token renewal, WebSocket credential updates, cooldowns, failure disabling, and risk-control circuit breakers. |
 | Instant messaging | Account-isolated chat, history, Xianyu emoji, text/images, official system-message recognition, keyword replies (multiple expressions, contains/regex, multi-product scope), default replies, and one-reply limits. |
-| Proactive outreach | Start chats with sellers using the built-in Playwright browser session creator (reusing logged-in account Cookies in isolated contexts) or an optional loopback HTTP creator (`tools/proactive-session-creator`). Includes exact "聊一聊" button matching, WebSocket frame `chat_id` extraction, `@goofish` ID normalization, self-item guards, `account_role=buyer` + manual-mode persistence, and graded RGV587/24h `blocked_risk` circuit breakers returning remaining cooldown seconds. |
-| Seller AI & `smart_sales` | OpenAI-compatible APIs, model discovery, end-to-end connection testing, Bargaining Only / Full Service / `smart_sales` strategies, follow-up price-change intent detection, `last_our_offer` inheritance across rounds, unified fixed-price and disabled-auto-price-adjust behavior, `promise_guard` checks, and mobile-app manual reply context/takeover. |
+| Proactive outreach | Start chats with sellers from the Chat page ("主动开聊" modal) or `POST /api/v1/chat/proactive` using the built-in Playwright browser session creator (reusing logged-in account Cookies in isolated contexts) or an optional loopback HTTP creator (`tools/proactive-session-creator`). Includes exact "聊一聊" button matching with order-page fast-fail, `detail_busy` browser fallback for `seller_id` extraction, WebSocket frame `chat_id` extraction, `@goofish` ID normalization, self-item guards, `account_role=buyer` + manual-mode persistence, graded RGV587/24h `blocked_risk` circuit breakers returning remaining cooldown seconds, and admin reset via `POST /api/v1/admin/chat/proactive/blocks/{account_id}/reset`. |
+| Seller AI & `smart_sales` | OpenAI-compatible APIs, model discovery, end-to-end connection testing, Bargaining Only / Full Service / `smart_sales` strategies, follow-up price-change intent detection, `last_our_offer` inheritance across rounds, unified fixed-price and disabled-auto-price-adjust behavior, `promise_guard` checks, and mobile-app manual reply context (plus optional automatic takeover via `SELLER_MOBILE_TAKEOVER_ENABLED`, default off). |
 | Buyer AI assistant | Independent buyer-side AI procurement assistant isolated from seller auto-reply rules, respecting `account_role=buyer` and mobile-app manual takeover. |
 | Automation center | Unpaid-order price changes, paid delivery, staged bargain free shipping, review gifts, review reminders, checkpoint recovery, manual-intervention notifications, and idempotency guards. |
 | Reconnect & wake recovery | WebSocket heartbeat wall-clock jump detection (preventing zombie connections after host sleep), asynchronous recovery coordinator, missed-message backfill, single-page order incremental reconciliation, idempotent reply ledger, and persisted progress (`00084_recovery_state.sql` across SQLite/MySQL/PostgreSQL). |
@@ -270,6 +270,7 @@ DATABASE_URL > -db-url > -db
 | `PROACTIVE_BROWSER_TIMEOUT_SECONDS` | `40` | Total timeout budget for built-in proactive session creation (valid range: `1`–`90` seconds). |
 | `PROACTIVE_SESSION_CREATOR_URL` | Empty | Optional loopback-only (`127.0.0.1` / `localhost`) HTTP URL for `tools/proactive-session-creator`. |
 | `PROACTIVE_SESSION_CREATOR_API_KEY` | Empty | Optional Bearer API Key sent to the external HTTP session creator. |
+| `SELLER_MOBILE_TAKEOVER_ENABLED` | `false` | When explicitly set to `1`/`true`/`yes`/`on`, seller-side manual mobile-app replies automatically switch the conversation to manual takeover. |
 | `RECONNECT_BACKFILL_ENABLED` | `true` | Master switch for WebSocket reconnect / wake-up recovery coordinator. |
 | `RECONNECT_BACKFILL_MESSAGE_ENABLED` | `true` | Enable missed-message backfill scanning after WS registration. |
 | `RECONNECT_BACKFILL_ORDER_ENABLED` | `true` | Enable single-page order incremental reconciliation after WS registration. |
@@ -394,9 +395,11 @@ runs need access to download the driver and browser, or set `PLAYWRIGHT_CHROMIUM
 ### Offline accounts, proactive circuit breakers, or security verification
 
 Check Account Management status, renewal logs, and **Runtime Logs -> Recovery & Reconciliation**. Complete official
-verification in the Xianyu app. Transient `RGV587` throttling triggers a short cooldown, whereas real verification or
-session failures trigger a persisted 24-hour `blocked_risk` circuit breaker on proactive outreach (responses include
-the remaining cooldown seconds until automatic expiry). Do not run one account simultaneously in multiple instances.
+verification in the Xianyu app. Transient `RGV587` throttling triggers a short cooldown (and falls back to reading
+`seller_id` in the built-in browser when `seller_id` is omitted), whereas real verification or session failures trigger
+a persisted 24-hour `blocked_risk` circuit breaker on proactive outreach (responses include the remaining cooldown
+seconds until automatic expiry; administrators can also clear it early via `POST /api/v1/admin/chat/proactive/blocks/{account_id}/reset`
+or the Chat modal button). Do not run one account simultaneously in multiple instances.
 
 ### Lost `XIANYU_DATA_KEY`
 

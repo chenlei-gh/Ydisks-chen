@@ -18,6 +18,8 @@ const (
 	ProactiveChatStatusReused = "reused"
 	// ProactiveChatStatusBlockedRisk 表示遭遇平台风控、会话失效或 4xx，触发账号级熔断窗口。
 	ProactiveChatStatusBlockedRisk = "blocked_risk"
+	// ProactiveChatStatusRiskCleared 表示该账号的风控熔断记录已由管理员手动解除，不再参与熔断判断或配额占用。
+	ProactiveChatStatusRiskCleared = "risk_cleared"
 	// ProactiveChatStatusFailed 表示明确失败（未确认到达平台），不自动重试。
 	ProactiveChatStatusFailed = "failed"
 	// ProactiveChatStatusUncertain 表示请求可能已到达平台但结果不确定，禁止自动重放。
@@ -25,6 +27,8 @@ const (
 
 	// ProactiveChatErrorPlatformRejected 标记请求已到达平台并被明确拒绝（如 4xx），需要计入频控配额。
 	ProactiveChatErrorPlatformRejected = "platform_rejected"
+	// ProactiveChatErrorClearedByAdmin 标记熔断记录由管理员显式清除。
+	ProactiveChatErrorClearedByAdmin = "cleared_by_admin"
 
 	// proactiveQuotaCountPredicate 统一定义占用冷却/小时/日配额的记录条件，排除未发往平台的离线等本地失败。
 	proactiveQuotaCountPredicate = `(status IN (?,?,?,?) OR (status=? AND error_kind=?))`
@@ -469,6 +473,34 @@ func (r *ProactiveChatOutreach) Reserve(ctx context.Context, input ProactiveChat
 		},
 		Existing: false,
 	}, nil
+}
+
+// ClearRiskBlock 仅清除指定账号处于 blocked_risk 状态的主动开聊熔断记录，保留正常发送和配额审计记录。
+func (r *ProactiveChatOutreach) ClearRiskBlock(ctx context.Context, cookieID string, nowUnix int64) (int64, error) {
+	if r == nil || r.DB == nil {
+		return 0, errors.New("主动开聊仓储未初始化")
+	}
+	// trimmedAccount 是去除首尾空白后的目标账号标识。
+	trimmedAccount := strings.TrimSpace(cookieID)
+	if trimmedAccount == "" {
+		return 0, errors.New("账号标识不能为空")
+	}
+	// res、err 执行仅命中 blocked_risk 的状态转换，不影响 sent/reused/reserved/failed 等记录。
+	res, err := r.DB.ExecContext(ctx,
+		`UPDATE proactive_chat_outreach
+		 SET status=?, error_kind=?, updated_at_unix=?
+		 WHERE cookie_id=? AND status=?`,
+		ProactiveChatStatusRiskCleared, ProactiveChatErrorClearedByAdmin, nowUnix,
+		trimmedAccount, ProactiveChatStatusBlockedRisk)
+	if err != nil {
+		return 0, fmt.Errorf("解除主动开聊风控熔断失败: %w", err)
+	}
+	// affected 是本次实际解除的熔断记录条数；无生效熔断时返回 0。
+	affected, rowsErr := res.RowsAffected()
+	if rowsErr != nil {
+		return 0, fmt.Errorf("读取解除主动开聊风控熔断条数失败: %w", rowsErr)
+	}
+	return affected, nil
 }
 
 // UpdateStatus 回写主动开聊记录的终态、会话标识、外发消息幂等键和分类错误标识。

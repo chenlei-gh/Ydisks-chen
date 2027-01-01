@@ -50,6 +50,12 @@ type proactiveBrowserOpener interface {
 	CreateProactiveChatSession(ctx context.Context, req browser.ProactiveSessionRequest) (string, error)
 }
 
+// proactiveSellerBrowserOpener 定义详情短暂限流时用浏览器打开商品页提取卖家 ID 的可选端口。
+type proactiveSellerBrowserOpener interface {
+	// ExtractProactiveSellerID 在隔离临时上下文打开商品页并安全提取卖家数字 ID。
+	ExtractProactiveSellerID(ctx context.Context, req browser.ProactiveSessionRequest) (string, error)
+}
+
 // storeAccountCookieLoader 从主系统数据库读取账号当前有效的扁平 Cookie 与加密 metadata 快照。
 type storeAccountCookieLoader struct {
 	// store 是主系统数据库访问集合。
@@ -118,32 +124,28 @@ func proactiveBrowserCreatorEnabledFromEnv() bool {
 	}
 }
 
-// CreateSession 加载目标账号 Cookie，在隔离临时 BrowserContext 内打开商品页并提取归一化 chat_id。
-// 登录失效与风控拦截会同时包装 chatapp.ErrProactiveRiskBlocked 以触发账号级熔断；不自动重试。
-func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, itemID, sellerID string) (string, error) {
+// prepareProactiveBrowser 统一管理浏览器串行队列、总预算控制与账号凭据读取，供建会与卖家回退复用。
+func (c *BrowserSessionCreator) prepareProactiveBrowser(ctx context.Context, accountID, itemID string) (context.Context, context.CancelFunc, func(), proactiveAccountCookies, string, string, error) {
 	if c == nil || c.cookies == nil || c.opener == nil {
-		return "", ErrBrowserSessionUnavailable
+		return nil, nil, nil, proactiveAccountCookies{}, "", "", ErrBrowserSessionUnavailable
 	}
 	// trimmedAccountID 是去除首尾空白后的目标账号标识。
 	trimmedAccountID := strings.TrimSpace(accountID)
 	// trimmedItemID 是去除首尾空白后的目标商品标识。
 	trimmedItemID := strings.TrimSpace(itemID)
-	// trimmedSellerID 是去除 @goofish 后缀后的目标卖家标识，用于多会话 WS 帧精准匹配。
-	trimmedSellerID := normalizeProactiveAdapterGoofishID(sellerID)
 	if trimmedAccountID == "" || trimmedItemID == "" {
-		return "", fmt.Errorf("%w: 缺少账号或商品标识", ErrBrowserSessionUnavailable)
+		return nil, nil, nil, proactiveAccountCookies{}, "", "", fmt.Errorf("%w: 缺少账号或商品标识", ErrBrowserSessionUnavailable)
 	}
 	// started 统计排队和本地读取耗时。
 	started := time.Now()
-	// ctx、cancel 将队列等待计入同一个总预算。
-	ctx, cancel := context.WithTimeout(ctx, browser.ProactiveTimeout())
-	defer cancel()
+	// opCtx、cancel 将队列等待计入同一个总预算。
+	opCtx, cancel := context.WithTimeout(ctx, browser.ProactiveTimeout())
 	// logStage 只接收固定阶段 stage 和结果 result。
 	logStage := func(stage, result string) {
 		if c.logger != nil {
 			// deadline 取父请求与配置中较早的截止时间。
-			deadline, _ := ctx.Deadline()
-			c.logger.InfoContext(ctx, "主动开聊", "stage", stage, "elapsed_ms", time.Since(started).Milliseconds(), "remaining_ms", max(0, time.Until(deadline).Milliseconds()), "result", result)
+			deadline, _ := opCtx.Deadline()
+			c.logger.InfoContext(opCtx, "主动开聊", "stage", stage, "elapsed_ms", time.Since(started).Milliseconds(), "remaining_ms", max(0, time.Until(deadline).Milliseconds()), "result", result)
 		}
 	}
 	logStage("queue_wait", "start")
@@ -151,29 +153,51 @@ func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, it
 	c.once.Do(func() { c.slot = make(chan struct{}, 1) })
 	select {
 	case c.slot <- struct{}{}:
-		// 所有退出路径都归还名额。
-		defer func() { <-c.slot }()
-	case <-ctx.Done():
+	case <-opCtx.Done():
 		logStage("queue_wait", "interrupted")
-		return "", fmt.Errorf("%w: queue_wait: %w", ErrBrowserSessionUnavailable, ctx.Err())
+		cancel()
+		return nil, nil, nil, proactiveAccountCookies{}, "", "", fmt.Errorf("%w: queue_wait: %w", ErrBrowserSessionUnavailable, opCtx.Err())
 	}
+	// release 在所有退出路径归还串行浏览器操作名额。
+	release := func() { <-c.slot }
 	// cancelErr 防止已取消或等待锁期间超时的请求继续启动浏览器。
-	if cancelErr := ctx.Err(); cancelErr != nil {
-		return "", fmt.Errorf("%w: %v", ErrBrowserSessionUnavailable, cancelErr)
+	if cancelErr := opCtx.Err(); cancelErr != nil {
+		release()
+		cancel()
+		return nil, nil, nil, proactiveAccountCookies{}, "", "", fmt.Errorf("%w: %v", ErrBrowserSessionUnavailable, cancelErr)
 	}
 	logStage("credential_read", "start")
 	// creds、loadErr 从主数据库加载账号当前有效 Cookie 与可选完整域快照。
-	creds, loadErr := c.cookies.loadAccountCookies(ctx, trimmedAccountID)
+	creds, loadErr := c.cookies.loadAccountCookies(opCtx, trimmedAccountID)
 	if loadErr != nil {
 		logStage("credential_read", "failed")
-		return "", ErrBrowserSessionUnavailable
+		release()
+		cancel()
+		return nil, nil, nil, proactiveAccountCookies{}, "", "", ErrBrowserSessionUnavailable
 	}
 	if strings.TrimSpace(creds.header) == "" && len(creds.snapshot) == 0 {
-		return "", mapBrowserSessionError(browser.ErrProactiveAuthExpired)
+		release()
+		cancel()
+		return nil, nil, nil, proactiveAccountCookies{}, "", "", mapBrowserSessionError(browser.ErrProactiveAuthExpired)
 	}
 	logStage("credential_read", "ok")
+	return opCtx, cancel, release, creds, trimmedAccountID, trimmedItemID, nil
+}
+
+// CreateSession 加载目标账号 Cookie，在隔离临时 BrowserContext 内打开商品页并提取归一化 chat_id。
+// 登录失效与风控拦截会同时包装 chatapp.ErrProactiveRiskBlocked 以触发账号级熔断；不自动重试。
+func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, itemID, sellerID string) (string, error) {
+	// trimmedSellerID 是去除 @goofish 后缀后的目标卖家标识，用于多会话 WS 帧精准匹配。
+	trimmedSellerID := normalizeProactiveAdapterGoofishID(sellerID)
+	// opCtx、cancel、release、creds、_, trimmedItemID、prepErr 统一完成排队、预算与凭据读取。
+	opCtx, cancel, release, creds, _, trimmedItemID, prepErr := c.prepareProactiveBrowser(ctx, accountID, itemID)
+	if prepErr != nil {
+		return "", prepErr
+	}
+	defer cancel()
+	defer release()
 	// rawChatID、openErr 调用内置 Playwright 在隔离上下文中创建会话并提取 chat_id。
-	rawChatID, openErr := c.opener.CreateProactiveChatSession(ctx, browser.ProactiveSessionRequest{
+	rawChatID, openErr := c.opener.CreateProactiveChatSession(opCtx, browser.ProactiveSessionRequest{
 		ItemID:         trimmedItemID,
 		SellerID:       trimmedSellerID,
 		CookieHeader:   creds.header,
@@ -190,6 +214,41 @@ func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, it
 	return chatID, nil
 }
 
+// ReadSellerIDFromItemPage 在详情接口遇短暂限流时，复用浏览器串行队列打开商品页提取卖家数字 ID。
+// 命中登录失效或风控验证时会映射为 chatapp.ErrProactiveRiskBlocked 供上层升级熔断。
+func (c *BrowserSessionCreator) ReadSellerIDFromItemPage(ctx context.Context, accountID, itemID string) (string, error) {
+	if c == nil || c.opener == nil {
+		return "", ErrBrowserSessionUnavailable
+	}
+	// sellerOpener 是支持商品页提取卖家 ID 的可选浏览器能力；supported 表示当前实现已提供。
+	sellerOpener, supported := c.opener.(proactiveSellerBrowserOpener)
+	if !supported {
+		return "", ErrBrowserSessionUnavailable
+	}
+	// opCtx、cancel、release、creds、_, trimmedItemID、prepErr 统一完成排队、预算与凭据读取。
+	opCtx, cancel, release, creds, _, trimmedItemID, prepErr := c.prepareProactiveBrowser(ctx, accountID, itemID)
+	if prepErr != nil {
+		return "", prepErr
+	}
+	defer cancel()
+	defer release()
+	// rawSellerID、openErr 调用内置 Playwright 打开商品页提取卖家数字 ID。
+	rawSellerID, openErr := sellerOpener.ExtractProactiveSellerID(opCtx, browser.ProactiveSessionRequest{
+		ItemID:         trimmedItemID,
+		CookieHeader:   creds.header,
+		CookieSnapshot: creds.snapshot,
+	})
+	if openErr != nil {
+		return "", mapBrowserSessionError(openErr)
+	}
+	// sellerID 是去除 @goofish 后缀后的卖家平台标识。
+	sellerID := normalizeProactiveAdapterGoofishID(rawSellerID)
+	if sellerID == "" {
+		return "", fmt.Errorf("%w: 浏览器未解析到有效 seller_id", ErrBrowserSessionUnavailable)
+	}
+	return sellerID, nil
+}
+
 // mapBrowserSessionError 将内置浏览器返回的登录失效、风控拦截与其他异常映射为标准应用层错误。
 func mapBrowserSessionError(err error) error {
 	if errors.Is(err, browser.ErrProactiveAuthExpired) {
@@ -204,3 +263,7 @@ func mapBrowserSessionError(err error) error {
 	}
 	return ErrBrowserSessionUnavailable
 }
+
+// 编译期确认内置浏览器创建器同时满足新建会话与商品页卖家回退端口。
+var _ chatapp.SessionCreator = (*BrowserSessionCreator)(nil)
+var _ chatapp.ProactiveSellerPageReader = (*BrowserSessionCreator)(nil)

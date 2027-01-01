@@ -363,3 +363,83 @@ func TestSaveMessagePersistsProactiveBuyerRoleAndManualMode(t *testing.T) {
 		t.Fatalf("同商品续聊不应清空主动开聊角色与模式: %+v", after)
 	}
 }
+
+// TestProactiveChatClearRiskBlock 验证管理员解除熔断仅清理目标账号的 blocked_risk 记录且不影响正常外联记录或其他账号。
+func TestProactiveChatClearRiskBlock(t *testing.T) {
+	// ctx 是本次测试的数据库操作上下文。
+	ctx := context.Background()
+	// database、dialect、err 是打开并迁移后的临时 SQLite 数据库连接与方言。
+	database, dialect, err := Open(ctx, filepath.Join(t.TempDir(), "clear_risk.db"))
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
+	}
+	defer database.Close()
+	// store 是绑定临时 SQLite 数据库的仓储入口。
+	store := NewStore(database, dialect)
+	// baseUnix 是固定基准时间戳（Unix 秒）。
+	baseUnix := int64(1700200000)
+
+	// invalidErr 验证空账号标识会被拒绝。
+	if _, invalidErr := store.ProactiveChat.ClearRiskBlock(ctx, "   ", baseUnix); invalidErr == nil {
+		t.Fatalf("期望空账号返回错误，实际 nil")
+	}
+
+	// normalRec、normalErr 写入一条正常已发送记录，解除熔断时必须保留。
+	normalRec, normalErr := store.ProactiveChat.Reserve(ctx, ProactiveChatReserveInput{
+		UserID: 1, CookieID: "acc-target", ItemID: "item-normal", SellerID: "seller-normal",
+		RequestKey: "req-normal", NowUnix: baseUnix,
+	})
+	if normalErr != nil {
+		t.Fatalf("创建正常记录失败: %v", normalErr)
+	}
+	// sentErr 将正常记录置为已发送状态。
+	if sentErr := store.ProactiveChat.UpdateStatus(ctx, normalRec.Record.ID, ProactiveChatStatusSent, "cid-normal", "mk-normal", "", baseUnix+1); sentErr != nil {
+		t.Fatalf("更新正常记录状态失败: %v", sentErr)
+	}
+	// riskRec、riskErr 写入目标账号的 blocked_risk 熔断记录。
+	riskRec, riskErr := store.ProactiveChat.RecordRiskBlock(ctx, ProactiveChatRiskBlockInput{
+		UserID: 1, CookieID: "acc-target", ItemID: "item-risk", SellerID: "seller-risk",
+		RequestKey: "req-risk", ErrorKind: "risk_verification", NowUnix: baseUnix + 2,
+	})
+	if riskErr != nil {
+		t.Fatalf("写入目标账号熔断记录失败: %v", riskErr)
+	}
+	// otherRiskRec、otherRiskErr 写入另一账号的熔断记录，确保不会被误清。
+	otherRiskRec, otherRiskErr := store.ProactiveChat.RecordRiskBlock(ctx, ProactiveChatRiskBlockInput{
+		UserID: 1, CookieID: "acc-other", ItemID: "item-other-risk", SellerID: "seller-other",
+		RequestKey: "req-other-risk", ErrorKind: "risk_verification", NowUnix: baseUnix + 2,
+	})
+	if otherRiskErr != nil {
+		t.Fatalf("写入其他账号熔断记录失败: %v", otherRiskErr)
+	}
+
+	// cleared、clearErr 执行管理员解除目标账号熔断操作。
+	cleared, clearErr := store.ProactiveChat.ClearRiskBlock(ctx, "acc-target", baseUnix+10)
+	if clearErr != nil || cleared != 1 {
+		t.Fatalf("期望仅解除 1 条熔断记录: cleared=%d err=%v", cleared, clearErr)
+	}
+	// afterClearErr 验证目标账号不再被熔断拦截（仍遵循正常短冷却）。
+	if afterClearErr := store.ProactiveChat.CheckQuota(ctx, "acc-target", baseUnix+10, ProactiveChatPolicy{CooldownSeconds: 1}); !errors.Is(afterClearErr, nil) && errors.Is(afterClearErr, ErrProactiveChatRiskBlocked) {
+		t.Fatalf("解除后目标账号不应再触发风控熔断: %v", afterClearErr)
+	}
+	// normalAfter、normalAfterErr 验证正常记录未被修改。
+	normalAfter, normalAfterErr := store.ProactiveChat.GetByRequestKey(ctx, 1, "req-normal")
+	if normalAfterErr != nil || normalAfter.ID != normalRec.Record.ID || normalAfter.Status != ProactiveChatStatusSent {
+		t.Fatalf("正常外联记录应保持 sent: rec=%+v err=%v", normalAfter, normalAfterErr)
+	}
+	// riskAfter、riskAfterErr 验证熔断记录已转为 risk_cleared 且写入解除原因。
+	riskAfter, riskAfterErr := store.ProactiveChat.GetByRequestKey(ctx, 1, "req-risk")
+	if riskAfterErr != nil || riskAfter.ID != riskRec.ID || riskAfter.Status != ProactiveChatStatusRiskCleared || riskAfter.ErrorKind != ProactiveChatErrorClearedByAdmin {
+		t.Fatalf("熔断记录应更新为 risk_cleared: rec=%+v err=%v", riskAfter, riskAfterErr)
+	}
+	// otherAfter、otherAfterErr 验证其他账号熔断记录不受影响。
+	otherAfter, otherAfterErr := store.ProactiveChat.GetByRequestKey(ctx, 1, "req-other-risk")
+	if otherAfterErr != nil || otherAfter.ID != otherRiskRec.ID || otherAfter.Status != ProactiveChatStatusBlockedRisk {
+		t.Fatalf("其他账号熔断记录不应受影响: rec=%+v err=%v", otherAfter, otherAfterErr)
+	}
+	// secondCleared、secondClearErr 验证重复解除具有幂等性并返回 0。
+	secondCleared, secondClearErr := store.ProactiveChat.ClearRiskBlock(ctx, "acc-target", baseUnix+20)
+	if secondClearErr != nil || secondCleared != 0 {
+		t.Fatalf("重复解除应返回 0: cleared=%d err=%v", secondCleared, secondClearErr)
+	}
+}

@@ -1,5 +1,5 @@
 import {
-AlertCircle,Check,CheckCheck,ImagePlus,Images,Loader2,MessageCircleMore,PackageSearch,PanelRightClose,PanelRightOpen,
+AlertCircle,Check,CheckCheck,ImagePlus,Images,Loader2,MessageCircleMore,MessageSquarePlus,PackageSearch,PanelRightClose,PanelRightOpen,
 RefreshCw,Search,Send,Smile,UserRound,Wifi,WifiOff,X,
 } from 'lucide-react';
 import React from 'react';
@@ -13,6 +13,7 @@ import ChatMetadataFeature from '../components/ChatMetadataFeature';
 import { ConversationListItem } from '../components/ConversationListItem';
 import { DeleteConversationDialog } from '../components/DeleteConversationDialog';
 import { ItemMessageCard } from '../components/ItemMessageCard';
+import { ProactiveChatModal } from '../components/ProactiveChatModal';
 import { updateChatSessionReplyMode } from '../api';
 import { useChat } from '../hooks';
 import type { ChatSession } from '../models';
@@ -20,7 +21,7 @@ import type { ChatProps } from '../types';
 import { unreadBadgeClassName,unreadBadgeLabel } from '../state';
 
 // Chat 展示实时会话、消息分页和消息发送界面。
-const Chat: React.FC<ChatProps> = ({ libraryImageChooser: LibraryChooser }) => {
+const Chat: React.FC<ChatProps> = ({ libraryImageChooser: LibraryChooser, isAdmin = false }) => {
   // chatState 是 Chat feature Hook 提供的状态、引用和交互动作。
   const {
     accounts, activeAccountID, activeChatID, activeAccount, selectedSession, filteredSessions,
@@ -46,8 +47,10 @@ const Chat: React.FC<ChatProps> = ({ libraryImageChooser: LibraryChooser }) => {
   const [quickReplyPanelOpen, setQuickReplyPanelOpen] = React.useState(false);
   // libraryPickerOpen 保存输入框“图片库”选择器的开关，属于瞬时界面状态。
   const [libraryPickerOpen, setLibraryPickerOpen] = React.useState(false);
-  // itemPickerOpen 控制当前会话的居中商品选择弹窗。
-  const [itemPickerOpen, setItemPickerOpen] = React.useState(false);
+	// itemPickerOpen 控制当前会话的居中商品选择弹窗。
+	const [itemPickerOpen, setItemPickerOpen] = React.useState(false);
+	// proactiveModalOpen 控制主动联系卖家弹窗的开关状态。
+	const [proactiveModalOpen, setProactiveModalOpen] = React.useState(false);
 	// deleteTarget 保存等待用户确认清空的会话，空值表示确认框关闭。
 	const [deleteTarget, setDeleteTarget] = React.useState<ChatSession | null>(null);
 	// replyModeUpdating 表示当前会话的人工接管模式切换请求是否正在提交。
@@ -76,6 +79,13 @@ const Chat: React.FC<ChatProps> = ({ libraryImageChooser: LibraryChooser }) => {
 		const deleted = await deleteConversation(deleteTarget.account_id, deleteTarget.chat_id);
 		if (deleted) setDeleteTarget(null);
 	}, [deleteConversation, deleteTarget]);
+
+	/** handleOpenProactiveChat 在主动开聊成功或点击失败详情会话时切换账号并刷新列表。 */
+	const handleOpenProactiveChat = React.useCallback(/* 当前回调切到主动开聊目标账号和会话并触发会话刷新。 */ (targetAccountID: string, targetChatID: string): void => {
+		setActiveAccountID(targetAccountID);
+		setActiveChatID(targetChatID);
+		void reloadSessions(targetAccountID);
+	}, [reloadSessions, setActiveAccountID, setActiveChatID]);
 
 
 	/** 在当前会话的人工接管与自动回复模式之间切换；后端提交后刷新会话状态。 */
@@ -106,6 +116,16 @@ const Chat: React.FC<ChatProps> = ({ libraryImageChooser: LibraryChooser }) => {
             <p className="mt-0.5 text-xs font-medium text-slate-500">复用账号实时连接，消息按账号完全隔离</p>
           </div>
           <div className="flex items-center gap-2">
+            {accounts.length > 0 && (
+              <button
+                type="button"
+                onClick={/* 当前回调打开主动联系卖家弹窗。 */ () => setProactiveModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-700 transition hover:bg-sky-100"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                主动开聊
+              </button>
+            )}
             <BrowserNotificationToggle />
             <div className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-bold ${liveState === 'online' ? 'bg-emerald-50 text-emerald-700' : liveState === 'connecting' ? 'bg-amber-50 text-amber-700' : 'bg-red-50 text-red-700'}`}>
               {liveState === 'online' ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
@@ -327,6 +347,15 @@ const Chat: React.FC<ChatProps> = ({ libraryImageChooser: LibraryChooser }) => {
       {LibraryChooser && <LibraryChooser open={libraryPickerOpen} onClose={/* 当前回调关闭图片库选择器。 */ () => setLibraryPickerOpen(false)} onSelect={/* image 是用户选中的图片库图片，进入发送预览后关闭选择器。 */ image => { handleLibraryImage(image); setLibraryPickerOpen(false); }} />}
 
       {itemPickerOpen && <ChatItemPickerDialog open accountID={activeAccountID} chatID={activeChatID} onSent={acceptOutgoingMessage} onClose={/* 当前回调关闭当前会话的商品选择弹窗。 */ () => setItemPickerOpen(false)} />}
+
+      <ProactiveChatModal
+        open={proactiveModalOpen}
+        accounts={accounts}
+        defaultAccountID={activeAccountID}
+        isAdmin={isAdmin}
+        onClose={/* 当前回调关闭主动开聊弹窗。 */ () => setProactiveModalOpen(false)}
+        onOpenChat={handleOpenProactiveChat}
+      />
 
 		{deleteTarget && <DeleteConversationDialog buyerName={deleteTarget.peer_name || `用户 ${deleteTarget.peer_user_id}`} deleting={deletingChatID === deleteTarget.chat_id} error={deleteError} onCancel={/* 当前回调在未提交时关闭会话删除确认框。 */ () => setDeleteTarget(null)} onConfirm={/* 当前回调提交当前确认框中的会话删除。 */ () => void confirmDeleteConversation()} />}
 

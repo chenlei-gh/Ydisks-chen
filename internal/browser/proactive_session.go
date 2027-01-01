@@ -562,6 +562,9 @@ func pollForProactiveChatIDWithSource(ctx context.Context, mainPage playwright.P
 			if urlErr := ClassifyProactivePageURL(pageURL); urlErr != nil {
 				return "", "", urlErr
 			}
+			if isProactiveOrderPageURL(pageURL) {
+				return "", "", ErrProactiveOrderPage
+			}
 			// urlChatID 是从页面地址查询参数、路径或 hash 路由提取出的会话 ID。
 			if urlChatID := ExtractChatIDFromURL(pageURL); urlChatID != "" {
 				return urlChatID, "url", nil

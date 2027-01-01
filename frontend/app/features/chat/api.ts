@@ -9,7 +9,11 @@ ChatItemPage,
 ChatMessage,
 ChatQuickReply,
 ChatSession,
-OperationResponse
+OperationResponse,
+ProactiveChatInput,
+ProactiveChatResult,
+ProactiveFailureState,
+ProactiveRiskBlockResetResult
 } from './models';
 import { contractClient, contractMultipartBody, runContractRequest } from '../../../shared/api-contract/client';
 import { requestBuyerAssistant, requestBuyerAssistantUpdate, type BuyerAssistantEnvelopeTransport, type BuyerAssistantSaveTransport } from '../../../shared/api-contract/chat';
@@ -410,3 +414,100 @@ export const markChatRead = async (accountId: string, chatId: string, messageIDs
     body: { account_id: accountId, chat_id: chatId, message_ids: messageIDs.map(/* receipt 是当前待序列化的平台已读回执。 */ receipt => ({ messageId: receipt.messageId, sessionId: receipt.sessionId, cid: receipt.cid, conversationType: receipt.conversationType })) },
     signal,
   }), options);
+
+/** 发起受频控、幂等与熔断保护的主动开聊首条消息请求。 */
+export const startProactiveChat = async (
+  /** input 是用户填写的主动开聊参数。 */
+  input: ProactiveChatInput,
+  /** options 是可选的超时与取消控制项。 */
+  options?: RequestControlOptions,
+): Promise<ProactiveChatResult> => {
+  // sellerID 仅在非空时提交，留空时由服务端按需读取或回退解析。
+  const sellerID = input.seller_id?.trim() || undefined;
+  // response 是契约客户端返回的主动开聊响应 DTO。
+  const response = await runContractRequest(
+    /* signal 是本次主动开聊请求的取消控制信号。 */ signal => contractClient.POST('/api/v1/chat/proactive', {
+      body: {
+        account_id: input.account_id.trim(),
+        item_id: input.item_id.trim(),
+        ...(sellerID ? { seller_id: sellerID } : {}),
+        request_key: input.request_key.trim(),
+        text: input.text.trim(),
+      },
+      signal,
+    }),
+    { timeoutMs: 65_000, ...options },
+  );
+  return {
+    id: response.id,
+    account_id: response.account_id,
+    item_id: response.item_id,
+    seller_id: response.seller_id,
+    chat_id: response.chat_id,
+    request_key: response.request_key,
+    status: response.status,
+    reused: response.reused,
+    idempotent_replay: response.idempotent_replay,
+    message_key: response.message_key,
+  };
+};
+
+/** 管理员手动解除指定账号的主动开聊风控熔断状态。 */
+export const resetProactiveRiskBlock = async (
+  /** accountId 是需要解除熔断的执行账号标识。 */
+  accountId: string,
+  /** options 是可选的超时与取消控制项。 */
+  options?: RequestControlOptions,
+): Promise<ProactiveRiskBlockResetResult> => {
+  // response 是契约客户端返回的解除熔断统计 DTO。
+  const response = await runContractRequest(
+    /* signal 是本次解除熔断请求的取消控制信号。 */ signal => contractClient.POST('/api/v1/admin/chat/proactive/blocks/{account_id}/reset', {
+      params: { path: { account_id: accountId.trim() } },
+      signal,
+    }),
+    options,
+  );
+  return {
+    account_id: response.account_id,
+    cleared_count: response.cleared_count,
+  };
+};
+
+/** 将主动开聊请求异常解析为脱敏的用户可读提示与恢复动作信息，避免视图层直接依赖共享 HTTP 异常类。 */
+export const parseProactiveError = (
+  /** error 是捕获到的请求异常。 */
+  error: unknown,
+  /** isAdmin 表示当前用户是否具备解除熔断权限。 */
+  isAdmin: boolean,
+): ProactiveFailureState => {
+  if (error instanceof ApiError) {
+    // details 保存统一错误包的可选详情对象。
+    const details = error.details;
+    // chatID 提取建会成功但发信失败时返回的会话标识。
+    const chatID = typeof details?.chat_id === 'string' ? details.chat_id.trim() : '';
+    // rawRetry 读取剩余冷却秒数。
+    const rawRetry = details?.retry_after_seconds;
+    // retryAfterSeconds 仅接受正整数秒数。
+    const retryAfterSeconds = typeof rawRetry === 'number' && Number.isFinite(rawRetry) && rawRetry > 0
+      ? Math.ceil(rawRetry)
+      : 0;
+    // errorKind 提取细分阻断类型。
+    const errorKind = typeof details?.error_kind === 'string' ? details.error_kind.trim() : '';
+    return {
+      message: error.message || '主动开聊失败，请稍后重试',
+      code: error.code,
+      chatID,
+      retryAfterSeconds,
+      errorKind,
+      canResetBlock: isAdmin && error.code === 'chat_proactive_risk_blocked',
+    };
+  }
+  return {
+    message: error instanceof Error ? error.message : '主动开聊失败，请稍后重试',
+    code: '',
+    chatID: '',
+    retryAfterSeconds: 0,
+    errorKind: '',
+    canResetBlock: false,
+  };
+};

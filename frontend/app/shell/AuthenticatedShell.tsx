@@ -168,7 +168,7 @@ export const AppContent: React.FC<AppContentProps> = ({
     switch (activeTab) {
       case 'dashboard': return <Dashboard />;
       case 'accounts': return <AccountList />;
-      case 'chat': return <Chat libraryImageChooser={LibraryImageChooser} />;
+      case 'chat': return <Chat libraryImageChooser={LibraryImageChooser} isAdmin={isAdmin} />;
       case 'orders': return <OrderList libraryImageIDPicker={LibraryImageIDPicker} />;
       case 'sales': return <SalesStats />;
       case 'cards': return <CardList libraryImageChooser={LibraryImageChooser} />;

@@ -37,4 +37,12 @@ func (s *Server) mountVersionedChatTaskRoutes(r chi.Router) {
 		r.Get("/api/v1/account-tasks/{cid}/runs", s.listAccountTaskRuns)
 		r.Post("/api/v1/account-tasks/{cid}/run", s.runAccountTask)
 	})
+	// 管理员专用组：仅允许管理员手动解除指定账号的主动开聊 blocked_risk 熔断。
+	r.Group(func(r chi.Router) {
+		r.Use(s.Auth.Middleware)
+		r.Use(auth.RequireAuth)
+		r.Use(auth.RequireAdmin)
+
+		r.Post("/api/v1/admin/chat/proactive/blocks/{account_id}/reset", s.resetProactiveRiskBlock)
+	})
 }

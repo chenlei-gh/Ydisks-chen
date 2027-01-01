@@ -209,6 +209,14 @@ export default defineConfig({
           if (modulePath.includes('/app/features/accounts/components/AccountAISettingsModal.')) {
             return 'account-ai-settings';
           }
+          // 断线恢复与核对面板仅在运行日志切换页签时使用，拆成独立小写分片以保持 RuntimeLogs 主分片在 20 KiB 预算内。
+          if (
+            modulePath.includes('/app/features/logs/components/RecoveryPanel.') ||
+            modulePath.includes('/app/features/logs/recoveryHooks.') ||
+            modulePath.includes('/app/features/logs/recoveryModels.')
+          ) {
+            return 'logs-recovery-panel';
+          }
           if (!modulePath.includes('/node_modules/')) {
             return undefined;
           }

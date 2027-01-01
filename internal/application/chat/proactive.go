@@ -179,12 +179,27 @@ type ProactiveOutreachStore interface {
 	UpdateStatus(ctx context.Context, id int64, status, chatID, messageKey, errorKind string, nowUnix int64) error
 }
 
+// ProactiveBlockClearer 定义管理员手动解除账号风控熔断的可选最小端口。
+// 保持独立接口以避免破坏未实现该能力的历史测试桩。
+type ProactiveBlockClearer interface {
+	// ClearRiskBlock 仅清除指定账号处于 blocked_risk 状态的记录，返回受影响条数。
+	ClearRiskBlock(ctx context.Context, accountID string, nowUnix int64) (int64, error)
+}
+
+// ProactiveSellerPageReader 定义详情接口遇短暂限流时通过浏览器打开商品页提取卖家 ID 的可选端口。
+type ProactiveSellerPageReader interface {
+	// ReadSellerIDFromItemPage 在隔离浏览器上下文打开商品页并安全提取卖家数字 ID。
+	ReadSellerIDFromItemPage(ctx context.Context, accountID, itemID string) (string, error)
+}
+
 // ProactiveChatConfig 聚合主动开聊所需的可选扩展端口与时钟。
 type ProactiveChatConfig struct {
 	// Store 是主动开聊幂等预留与频控仓储。
 	Store ProactiveOutreachStore
 	// SellerReader 是按需读取商品卖家 ID 的端口。
 	SellerReader SellerItemDetailReader
+	// SellerPageReader 是可选的浏览器商品页卖家 ID 回退读取端口，仅在详情遇短暂限流时触发。
+	SellerPageReader ProactiveSellerPageReader
 	// SelfUserReader 是可选的当前账号平台用户 ID 读取端口，用于禁止联系自己和写入 buyer_user_id。
 	SelfUserReader SelfPlatformUserReader
 	// ExistingSessions 是本地已有会话查重端口。
@@ -309,6 +324,34 @@ func (s *Service) resolveProactiveSellerAndSelf(ctx context.Context, req normali
 		if errors.As(fetchErr, &block) || errors.Is(fetchErr, ErrProactiveRiskBlocked) {
 			if block == nil {
 				block = &ProactiveBlock{Kind: "item_detail_risk_blocked", Seconds: 86400}
+			}
+			// 仅在详情明确返回短暂拥堵限流且装配了浏览器商品页回退时尝试解析卖家 ID。
+			if block.Kind == "detail_busy" && cfg.SellerPageReader != nil {
+				// pageSellerID、pageErr 保存浏览器回退解析商品页卖家 ID 的结果。
+				pageSellerID, pageErr := cfg.SellerPageReader.ReadSellerIDFromItemPage(ctx, req.accountID, req.itemID)
+				if pageErr == nil {
+					sellerID = normalizeGoofishID(pageSellerID)
+					if sellerID != "" {
+						if selfUserID != "" && sellerID == selfUserID {
+							return "", selfUserID, nil, ErrProactiveInvalid
+						}
+						return sellerID, selfUserID, nil, nil
+					}
+				} else {
+					// 回退过程中若遇到真实风控或登录失效，升级为 24 小时 blocked_risk 熔断。
+					var pageBlock *ProactiveBlock
+					if errors.As(pageErr, &pageBlock) || errors.Is(pageErr, ErrProactiveRiskBlocked) {
+						if pageBlock == nil {
+							pageBlock = &ProactiveBlock{Kind: "risk_blocked", Seconds: 86400}
+						}
+						// escalated、saveErr 确认升级熔断已落库。
+						escalated, saveErr := s.recordProactiveRiskBlock(ctx, req.userID, req.accountID, req.itemID, sellerID, req.requestKey, pageBlock.Kind)
+						if saveErr != nil {
+							return "", selfUserID, nil, ErrProactiveUnavailable
+						}
+						return "", selfUserID, &escalated, pageBlock
+					}
+				}
 			}
 			// blocked、saveErr 确认本次阻断已持久化，不在失败时伪造成功记录。
 			blocked, saveErr := s.recordProactiveRiskBlock(ctx, req.userID, req.accountID, req.itemID, sellerID, req.requestKey, block.Kind)
@@ -637,4 +680,27 @@ func withProactiveStatus(record ProactiveOutreachRecord, status, chatID, message
 	}
 	record.ErrorKind = errorKind
 	return record
+}
+
+// ClearProactiveRiskBlock 供管理员显式解除指定账号的 blocked_risk 熔断，保留正常外联与配额记录。
+func (s *Service) ClearProactiveRiskBlock(ctx context.Context, accountID string) (int64, error) {
+	// trimmedAccount 是去除首尾空白后的目标执行账号标识。
+	trimmedAccount := strings.TrimSpace(accountID)
+	if trimmedAccount == "" {
+		return 0, ErrProactiveInvalid
+	}
+	if s == nil || s.proactive == nil || s.proactive.Store == nil {
+		return 0, ErrProactiveUnavailable
+	}
+	// clearer 是支持管理员解除熔断的可选仓储端口；supported 表示当前实现已提供该能力。
+	clearer, supported := s.proactive.Store.(ProactiveBlockClearer)
+	if !supported {
+		return 0, ErrProactiveUnavailable
+	}
+	// statusCtx、cancel 为解除熔断写库提供独立五秒窗口。
+	statusCtx, cancel := outgoingStatusContext(ctx)
+	defer cancel()
+	// nowUnix 是解除熔断操作的时间戳（Unix 秒）。
+	nowUnix := s.proactive.Now().UTC().Unix()
+	return clearer.ClearRiskBlock(statusCtx, trimmedAccount, nowUnix)
 }

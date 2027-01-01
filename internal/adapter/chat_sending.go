@@ -61,10 +61,13 @@ func NewChatSendingApplicationWithBrowser(domainService *domainchat.Service, sto
 	}
 	// sessionCreator 按外部 URL 优先、内置 Playwright 默认开启的策略选择主动开聊破冰实现。
 	sessionCreator := selectProactiveSessionCreator(store, bm)
+	// sellerPageReader 仅在内置 BrowserSessionCreator 启用时注入，避免外部 HTTP 或关闭浏览器时误启动 Playwright。
+	sellerPageReader, _ := sessionCreator.(chatapp.ProactiveSellerPageReader)
 	// 挂载主动开聊底座，确保熔断、频控与会话创建统一收口。
 	service = chatapp.WithProactiveChat(service, chatapp.ProactiveChatConfig{
 		Store:            NewProactiveOutreachRepository(store),
 		SellerReader:     NewChatItemSellerReader(store, clientProvider),
+		SellerPageReader: sellerPageReader,
 		SelfUserReader:   NewChatAccountSelfReader(store),
 		ExistingSessions: NewChatExistingSessionFinder(store),
 		SessionCreator:   sessionCreator,

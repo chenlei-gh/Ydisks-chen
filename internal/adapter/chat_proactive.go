@@ -357,6 +357,14 @@ func (r ProactiveOutreachRepository) UpdateStatus(ctx context.Context, id int64,
 	return r.store.ProactiveChat.UpdateStatus(ctx, id, status, chatID, messageKey, errorKind, nowUnix)
 }
 
+// ClearRiskBlock 仅将指定账号处于 blocked_risk 状态的记录标记为已解除，不影响正常发送与配额记录。
+func (r ProactiveOutreachRepository) ClearRiskBlock(ctx context.Context, accountID string, nowUnix int64) (int64, error) {
+	if r.store == nil || r.store.ProactiveChat == nil {
+		return 0, chatapp.ErrProactiveUnavailable
+	}
+	return r.store.ProactiveChat.ClearRiskBlock(ctx, accountID, nowUnix)
+}
+
 // toProactiveChatAppRecord 将数据库记录转换为非敏感应用层模型。
 func toProactiveChatAppRecord(rec db.ProactiveChatRecord) chatapp.ProactiveOutreachRecord {
 	return chatapp.ProactiveOutreachRecord{
@@ -371,3 +379,4 @@ func toProactiveChatAppRecord(rec db.ProactiveChatRecord) chatapp.ProactiveOutre
 var _ chatapp.SellerItemDetailReader = (*ChatItemSellerReader)(nil)
 var _ chatapp.SelfPlatformUserReader = (*ChatAccountSelfReader)(nil)
 var _ chatapp.ProactiveOutreachStore = ProactiveOutreachRepository{}
+var _ chatapp.ProactiveBlockClearer = ProactiveOutreachRepository{}

@@ -661,3 +661,171 @@ func TestStartProactiveChatMarkerFailureSkipsSendAndPersistsFailed(t *testing.T)
 		t.Fatalf("持久化记录终态错误: %+v", store.last)
 	}
 }
+
+// fakeSellerPageReader 模拟详情接口短暂限流时的浏览器商品页卖家读取器。
+type fakeSellerPageReader struct {
+	// sellerID 是预设解析得到的卖家标识。
+	sellerID string
+	// err 是预设的浏览器解析错误。
+	err error
+	// calls 统计浏览器回退被调用的次数。
+	calls int
+}
+
+// ReadSellerIDFromItemPage 计数并返回预设卖家标识或错误。
+func (f *fakeSellerPageReader) ReadSellerIDFromItemPage(context.Context, string, string) (string, error) {
+	f.calls++
+	return f.sellerID, f.err
+}
+
+// fakeProactiveBlockClearerStore 在 fakeProactiveStore 上实现管理员解除熔断接口。
+type fakeProactiveBlockClearerStore struct {
+	// fakeProactiveStore 提供常规主动开聊仓储能力。
+	*fakeProactiveStore
+	// clearedCount 是预设解除条数。
+	clearedCount int64
+	// clearErr 是预设解除错误。
+	clearErr error
+	// lastClearedAccount 记录最后一次解除熔断的账号标识。
+	lastClearedAccount string
+}
+
+// ClearRiskBlock 记录账号标识并返回预设结果。
+func (s *fakeProactiveBlockClearerStore) ClearRiskBlock(_ context.Context, accountID string, _ int64) (int64, error) {
+	s.lastClearedAccount = accountID
+	return s.clearedCount, s.clearErr
+}
+
+// TestStartProactiveChatDetailBusyFallbackAndEscalate 验证 detail_busy 回退浏览器解析卖家、失败保持短冷却、命中真风控升级 24h 熔断及熔断期间不触发回退。
+func TestStartProactiveChatDetailBusyFallbackAndEscalate(t *testing.T) {
+	// nowFn 固定测试时钟。
+	nowFn := func() time.Time { return time.Unix(1700000000, 0) }
+	// storeOk 模拟正常未熔断仓储。
+	storeOk := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// pageOk 模拟浏览器成功提取带 @goofish 后缀的卖家 ID。
+	pageOk := &fakeSellerPageReader{sellerID: "seller-from-page@goofish"}
+	// svcOk 装配 detail_busy 详情读取器与成功回退页面读取器。
+	svcOk := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{
+			Store:            storeOk,
+			SellerReader:     &fakeSellerReader{err: &ProactiveBlock{Kind: "detail_busy", Seconds: 300}},
+			SellerPageReader: pageOk,
+			ExistingSessions: fakeExistingFinder{},
+			SessionCreator:   &fakeSessionCreator{chatID: "cid-fallback-1"},
+			Now:              nowFn,
+		},
+	)
+	// resOk、errOk 验证回退成功后能继续建会并发送首条消息，且不写入阻断记录。
+	resOk, errOk := svcOk.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-busy-ok", RequestKey: "req-busy-ok", Text: "你好",
+	})
+	if errOk != nil || pageOk.calls != 1 || resOk.Record.SellerID != "seller-from-page" || len(storeOk.riskBlocks) != 0 {
+		t.Fatalf("detail_busy 回退成功应继续开聊: res=%+v err=%v pageCalls=%d blocks=%+v", resOk, errOk, pageOk.calls, storeOk.riskBlocks)
+	}
+
+	// storeFail 模拟回退无结果的仓储。
+	storeFail := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// pageEmpty 模拟浏览器未能提取到卖家 ID。
+	pageEmpty := &fakeSellerPageReader{sellerID: ""}
+	// svcFail 执行回退失败保持短冷却用例。
+	svcFail := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{
+			Store:            storeFail,
+			SellerReader:     &fakeSellerReader{err: &ProactiveBlock{Kind: "detail_busy", Seconds: 300}},
+			SellerPageReader: pageEmpty,
+			ExistingSessions: fakeExistingFinder{},
+			Now:              nowFn,
+		},
+	)
+	// failBlock 用于断言保持 detail_busy 短冷却。
+	var failBlock *ProactiveBlock
+	// failErr 保存回退未拿到卖家时的返回错误。
+	_, failErr := svcFail.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-busy-empty", RequestKey: "req-busy-empty", Text: "你好",
+	})
+	if !errors.As(failErr, &failBlock) || failBlock.Kind != "detail_busy" || failBlock.Seconds != 300 || storeFail.last.ErrorKind != "detail_busy" {
+		t.Fatalf("回退未提取到卖家应保持 detail_busy 短冷却: err=%v last=%+v", failErr, storeFail.last)
+	}
+
+	// storeEscalate 模拟回退遇到真实风控时的仓储。
+	storeEscalate := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// pageRisk 模拟浏览器回退遇到安全验证风控。
+	pageRisk := &fakeSellerPageReader{err: ErrProactiveRiskBlocked}
+	// svcEscalate 执行升级 24h 熔断用例。
+	svcEscalate := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{
+			Store:            storeEscalate,
+			SellerReader:     &fakeSellerReader{err: &ProactiveBlock{Kind: "detail_busy", Seconds: 300}},
+			SellerPageReader: pageRisk,
+			ExistingSessions: fakeExistingFinder{},
+			Now:              nowFn,
+		},
+	)
+	// escBlock 用于断言升级为 86400s 熔断。
+	var escBlock *ProactiveBlock
+	// escErr 保存升级熔断时的返回错误。
+	_, escErr := svcEscalate.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-busy-risk", RequestKey: "req-busy-risk", Text: "你好",
+	})
+	if !errors.As(escErr, &escBlock) || escBlock.Seconds != 86400 || storeEscalate.last.ErrorKind != "risk_blocked" {
+		t.Fatalf("回退遇真实风控应升级为 24h 熔断: err=%v last=%+v", escErr, storeEscalate.last)
+	}
+
+	// storeBlocked 模拟账号已处于熔断窗口。
+	storeBlocked := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}, checkQuotaErr: &ProactiveBlock{Kind: "risk_blocked", Seconds: 600}}
+	// pageBlocked 断言熔断期间绝不调用浏览器回退。
+	pageBlocked := &fakeSellerPageReader{sellerID: "seller-never"}
+	// svcBlocked 执行熔断拦截用例。
+	svcBlocked := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{
+			Store:            storeBlocked,
+			SellerReader:     &fakeSellerReader{err: &ProactiveBlock{Kind: "detail_busy", Seconds: 300}},
+			SellerPageReader: pageBlocked,
+			ExistingSessions: fakeExistingFinder{},
+			Now:              nowFn,
+		},
+	)
+	// blockedErr 保存已熔断时的返回错误。
+	if _, blockedErr := svcBlocked.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-blocked", RequestKey: "req-blocked", Text: "你好",
+	}); !errors.Is(blockedErr, ErrProactiveRiskBlocked) || pageBlocked.calls != 0 {
+		t.Fatalf("已生效熔断期间不应触发浏览器回退: err=%v pageCalls=%d", blockedErr, pageBlocked.calls)
+	}
+}
+
+// TestClearProactiveRiskBlock 验证解除熔断的参数校验、能力缺失检测及正常转发。
+func TestClearProactiveRiskBlock(t *testing.T) {
+	// unavailSvc 未装配支持 ClearRiskBlock 的仓储。
+	unavailSvc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{Store: &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}},
+	)
+	// err 接收仓储未实现解除接口时返回的不可用错误。
+	if _, err := unavailSvc.ClearProactiveRiskBlock(context.Background(), "acc-1"); !errors.Is(err, ErrProactiveUnavailable) {
+		t.Fatalf("未支持解除能力时应返回 ErrProactiveUnavailable，实际: %v", err)
+	}
+
+	// clearerStore 实现 ProactiveBlockClearer。
+	clearerStore := &fakeProactiveBlockClearerStore{
+		fakeProactiveStore: &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}},
+		clearedCount:       2,
+	}
+	// svc 装配可解除熔断的仓储。
+	svc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{Store: clearerStore},
+	)
+	// err 接收空白账号参数触发的无效参数错误。
+	if _, err := svc.ClearProactiveRiskBlock(context.Background(), "   "); !errors.Is(err, ErrProactiveInvalid) {
+		t.Fatalf("空账号应返回 ErrProactiveInvalid，实际: %v", err)
+	}
+	// cleared、err 执行正常解除熔断。
+	cleared, err := svc.ClearProactiveRiskBlock(context.Background(), " acc-reset ")
+	if err != nil || cleared != 2 || clearerStore.lastClearedAccount != "acc-reset" {
+		t.Fatalf("解除熔断转发异常: cleared=%d account=%q err=%v", cleared, clearerStore.lastClearedAccount, err)
+	}
+}

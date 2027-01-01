@@ -43,6 +43,7 @@ Every way to configure the server: command-line flags, environment variables and
 | `PROACTIVE_BROWSER_TIMEOUT_SECONDS` | Total timeout (seconds) for the built-in proactive browser creator; default `40`, valid range `1`–`90` (falls back to default if invalid or out of range). |
 | `PROACTIVE_SESSION_CREATOR_URL` | Optional loopback HTTP URL for the external session creator (`tools/proactive-session-creator`); default empty, restricted to `127.0.0.1` / `localhost`. |
 | `PROACTIVE_SESSION_CREATOR_API_KEY` | Optional secret sent in the `Authorization: Bearer` header when calling the external session creator. |
+| `SELLER_MOBILE_TAKEOVER_ENABLED` | Default off (`false`). When explicitly set to `1`/`true`/`yes`/`on`, seller-side manual messages sent from the mobile app automatically switch the conversation to manual takeover (`auto_reply_mode=manual`). |
 | `RECONNECT_BACKFILL_ENABLED` | Default `true`. Master switch for asynchronous message and order backfill after WebSocket reconnect or wake from sleep. |
 | `RECONNECT_BACKFILL_MESSAGE_ENABLED` | Default `true`. Enables unread buyer message backfill on recovery. |
 | `RECONNECT_BACKFILL_ORDER_ENABLED` | Default `true`. Enables single-page sold-order incremental backfill on recovery. |

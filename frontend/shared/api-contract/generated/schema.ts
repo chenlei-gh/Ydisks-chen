@@ -802,8 +802,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 受频控与幂等保护的主动开聊（优先复用本地已有会话，新建会话待抓包接入） */
+        /** 受频控与幂等保护的主动开聊（优先复用本地已有会话，未命中时走内置 Playwright 或外部 HTTP 会话创建器） */
         post: operations["postApiV1ChatProactive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/chat/proactive/blocks/{account_id}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 管理员手动解除指定账号的主动开聊风控熔断（仅清除 blocked_risk 记录，保留正常外联与配额统计） */
+        post: operations["postApiV1AdminChatProactiveBlocksAccountIdReset"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4789,6 +4806,12 @@ export interface components {
             idempotent_replay: boolean;
             message_key?: string;
             message?: components["schemas"]["ChatMessage"];
+        };
+        ChatProactiveRiskBlockResetResponse: {
+            /** @description 被解除熔断的执行账号标识 */
+            account_id: string;
+            /** @description 本次从 blocked_risk 切换为已解除的记录数 */
+            cleared_count: number;
         };
         BuyerAssistantDTO: {
             /** @description 执行采购跟进的闲鱼账号标识 */
@@ -12435,6 +12458,73 @@ export interface operations {
                 };
             };
             /** @description 主动开聊未启用或新建会话能力尚未接入 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    postApiV1AdminChatProactiveBlocksAccountIdReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 熔断解除结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatProactiveRiskBlockResetResponse"];
+                };
+            };
+            /** @description 账号标识无效 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 未登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 需要管理员权限 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 解除熔断失败 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 主动开聊服务未启用 */
             503: {
                 headers: {
                     [name: string]: unknown;

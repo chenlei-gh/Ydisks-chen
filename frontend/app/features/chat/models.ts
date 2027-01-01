@@ -272,3 +272,65 @@ export interface OperationResponse {
   /** 操作完成后是否需要重新登录。 */
   requires_relogin?: boolean;
 }
+
+/** 主动开聊表单提交参数。 */
+export interface ProactiveChatInput {
+  /** 执行主动开聊的闲鱼账号标识。 */
+  account_id: string;
+  /** 目标闲鱼商品标识。 */
+  item_id: string;
+  /** 可选的目标卖家平台标识；留空时由服务端按需读取。 */
+  seller_id?: string;
+  /** 调用方幂等键，用于防止重复发送首条消息。 */
+  request_key: string;
+  /** 首条问候或询价文本。 */
+  text: string;
+}
+
+/** 主动开聊成功或幂等回放后的 UI 结果模型。 */
+export interface ProactiveChatResult {
+  /** 持久化审计记录主键。 */
+  id: number;
+  /** 执行账号标识。 */
+  account_id: string;
+  /** 目标商品标识。 */
+  item_id: string;
+  /** 目标卖家标识。 */
+  seller_id: string;
+  /** 复用或新建的会话标识。 */
+  chat_id: string;
+  /** 本次请求的幂等键。 */
+  request_key: string;
+  /** 服务端外联记录状态。 */
+  status: string;
+  /** 是否复用了本地已有会话。 */
+  reused: boolean;
+  /** 是否命中既有幂等记录且未再次发信。 */
+  idempotent_replay: boolean;
+  /** 本地外发消息幂等键；未创建消息时为空。 */
+  message_key?: string;
+}
+
+/** 管理员解除主动开聊风控熔断的结果模型。 */
+export interface ProactiveRiskBlockResetResult {
+  /** 被解除熔断的执行账号标识。 */
+  account_id: string;
+  /** 本次从 blocked_risk 切换为已解除的记录条数。 */
+  cleared_count: number;
+}
+
+/** 主动开聊请求失败后展示给用户的结构化诊断信息。 */
+export interface ProactiveFailureState {
+  /** 可展示的错误说明。 */
+  message: string;
+  /** 服务端统一错误码（非 ApiError 时为空）。 */
+  code: string;
+  /** 会话已建立但后续失败时附带的会话标识。 */
+  chatID: string;
+  /** 限流或熔断时的剩余冷却秒数；无时为 0。 */
+  retryAfterSeconds: number;
+  /** 服务端脱敏后的阻断细分原因。 */
+  errorKind: string;
+  /** 当前错误为风控熔断且允许管理员发起解除。 */
+  canResetBlock: boolean;
+}

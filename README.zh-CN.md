@@ -53,8 +53,8 @@ Go 服务端负责扫码登录、Cookie 续期、账号级低频节流的 MTOP �
 | 账号管理 | 多账号启停、扫码登录、资料刷新、在线状态、登录审计、备注管理及独立“自动免拼”开关 |
 | 凭证续期 | Cookie/token 定时续期、WebSocket 凭证更新、冷却与失败停用、风控熔断保护 |
 | 即时消息 | 按账号隔离的在线聊天、会话与历史消息、闲鱼表情、文本/图片收发、官方系统消息识别、关键词回复（多表达式、包含/正则、多商品范围）、默认回复及仅回复一次 |
-| 主动开聊（买家侧） | 默认内置主服务 Playwright 浏览器破冰（复用数据库内已登录账号 Cookie 与隔离上下文，也可切换为可选的回环 HTTP 服务 `tools/proactive-session-creator`）；支持精确匹配「聊一聊」、WebSocket 帧解析提取 `chat_id`、`@goofish` 后缀归一化、禁止联系自己商品、持久化 `account_role=buyer` 与人工接管模式，以及短暂 RGV587 与 24 小时 `blocked_risk` 分级熔断（响应返回剩余冷却秒数） |
-| 卖家 AI 与 `smart_sales` | OpenAI 兼容 API、模型发现、完整连接链路测试、“仅砍价” / “全场景客服” / `smart_sales` 智能销售策略；扩展改价追问意图、跨轮继承 `last_our_offer` 已报价格、统一一口价与关闭自动改价行为、`promise_guard` 报价下限与否定短语拦截，以及卖家手机 App 手动回复上下文纳入与自动人工接管 |
+| 主动开聊（买家侧） | 支持在聊天页“主动开聊”弹窗或通过 `POST /api/v1/chat/proactive` 发起；默认内置主服务 Playwright 浏览器破冰（复用数据库内已登录账号 Cookie 与隔离上下文，也可切换为可选的回环 HTTP 服务 `tools/proactive-session-creator`）。支持精确匹配「聊一聊」与下单页快速失败、`detail_busy` 时浏览器回退提取 `seller_id`、WebSocket 帧解析提取 `chat_id`、`@goofish` 后缀归一化、禁止联系自己商品、持久化 `account_role=buyer` 与人工接管模式、短暂 RGV587 与 24 小时 `blocked_risk` 分级熔断（返回剩余冷却秒数）及管理员接口 `POST /api/v1/admin/chat/proactive/blocks/{account_id}/reset` 手动解除熔断 |
+| 卖家 AI 与 `smart_sales` | OpenAI 兼容 API、模型发现、完整连接链路测试、“仅砍价” / “全场景客服” / `smart_sales` 智能销售策略；扩展改价追问意图、跨轮继承 `last_our_offer` 已报价格、统一一口价与关闭自动改价行为、`promise_guard` 报价下限与否定短语拦截，以及卖家手机 App 手动回复上下文纳入（自动人工接管由 `SELLER_MOBILE_TAKEOVER_ENABLED` 控制，默认关闭） |
 | 买家 AI 采购助手 | 独立的买家侧 AI 采购助手，与卖家自动回复规则严格隔离，尊重 `account_role=buyer` 与手机端人工接管 |
 | 自动化中心 | 拍下未付款自动改价、付款后自动发货、分阶段砍价免拼、评价后赠品、超时未评价提醒、失败任务检查点恢复、`needs_review` 人工处理通知与幂等保护 |
 | 断线重连与休眠唤醒恢复 | WebSocket 心跳墙钟时间跳跃检测（防止休眠后僵尸连接）、异步恢复协调器、未读消息补偿扫描、单页订单增量对账、回复幂等账本及三方言持久化进度（`00084_recovery_state.sql`） |
@@ -260,6 +260,7 @@ DATABASE_URL > -db-url > -db
 | `PROACTIVE_BROWSER_TIMEOUT_SECONDS` | `40` | 内置浏览器破冰总超时预算（有效范围 `1`–`90` 秒） |
 | `PROACTIVE_SESSION_CREATOR_URL` | 空 | 可选外部破冰服务地址（强制仅允许回环地址 `127.0.0.1` / `localhost`） |
 | `PROACTIVE_SESSION_CREATOR_API_KEY` | 空 | 调用外部破冰服务时附带的可选 Bearer API Key |
+| `SELLER_MOBILE_TAKEOVER_ENABLED` | `false` | 仅显式设为 `1`/`true`/`yes`/`on` 时，卖家手机 App 手动回复会自动将该会话切为人工接管 |
 | `RECONNECT_BACKFILL_ENABLED` | `true` | WebSocket 重连/休眠唤醒恢复协调器总开关 |
 | `RECONNECT_BACKFILL_MESSAGE_ENABLED` | `true` | 是否开启未读消息补偿扫描 |
 | `RECONNECT_BACKFILL_ORDER_ENABLED` | `true` | 是否开启单页订单增量补偿 |
@@ -411,7 +412,7 @@ go run ./cmd/server -init-admin -db data/xianyu_data.db -admin-password 'new-pas
 
 ### 账号掉线、主动开聊熔断或需要安全验证
 
-请查看「账号管理」状态、续期日志以及「运行日志 → 恢复与核对」。遇到短暂 `RGV587` 限流只会进入较短冷却；真正的安全验证或会话失效会触发落库的 24 小时 `blocked_risk` 熔断（到期自动恢复，错误响应返回剩余冷却秒数）。请勿在多个实例中同时运行同一账号。
+请查看「账号管理」状态、续期日志以及「运行日志 → 恢复与核对」。遇到短暂 `RGV587` 限流只会进入较短冷却（未传 `seller_id` 时还会回退内置浏览器读取 `seller_id`）；真正的安全验证或会话失效会触发落库的 24 小时 `blocked_risk` 熔断（到期自动恢复，错误响应返回剩余冷却秒数，管理员也可通过 `POST /api/v1/admin/chat/proactive/blocks/{account_id}/reset` 或聊天页弹窗按钮手动解除）。请勿在多个实例中同时运行同一账号。
 
 ### 修改或丢失 `XIANYU_DATA_KEY`
 

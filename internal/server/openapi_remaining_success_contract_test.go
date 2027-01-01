@@ -18,6 +18,7 @@ import (
 	chatapp "xianyu-go/internal/application/chat"
 	itemapp "xianyu-go/internal/application/items"
 	notificationsapp "xianyu-go/internal/application/notifications"
+	recoveryapp "xianyu-go/internal/application/recovery"
 	"xianyu-go/internal/db"
 	"xianyu-go/internal/xianyu/cookierefresh"
 	"xianyu-go/internal/xianyu/mtop"
@@ -45,6 +46,7 @@ func TestOpenAPIRemainingVersionedSuccessResponses(t *testing.T) {
 	t.Run("automation-resolve", testOpenAPIAutomationResolveSuccess)
 	t.Run("notification-test", testOpenAPINotificationChannelTestSuccess)
 	t.Run("account-task-run", testOpenAPIAccountTaskRunSuccess)
+	t.Run("recovery", testOpenAPIRecoverySuccess)
 }
 
 // testOpenAPISessionInitializeSuccess 覆盖首次初始化的真实公开成功响应。
@@ -548,6 +550,13 @@ func testOpenAPIChatSendSuccess(t *testing.T) {
 	proactiveRecorder := httptest.NewRecorder()
 	handler.ServeHTTP(proactiveRecorder, proactiveRequest)
 	assertOpenAPIRecordedSuccessResponse(t, proactiveRequest, proactiveRecorder)
+	// resetProactiveRequest 是管理员解除主动开聊风控熔断的版本化请求。
+	resetProactiveRequest := httptest.NewRequest(http.MethodPost, "/api/v1/admin/chat/proactive/blocks/acc1/reset", nil)
+	resetProactiveRequest.AddCookie(sessionCookie)
+	// resetProactiveRecorder 保存解除熔断成功响应。
+	resetProactiveRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(resetProactiveRecorder, resetProactiveRequest)
+	assertOpenAPIRecordedSuccessResponse(t, resetProactiveRequest, resetProactiveRecorder)
 }
 
 // testOpenAPIItemSyncSuccess 使用本地 MTOP 返回商品列表，验证全量和分页同步响应。
@@ -791,6 +800,36 @@ func testOpenAPIAccountTaskRunSuccess(t *testing.T) {
 	assertOpenAPIRecordedSuccessResponse(t, request, recorder)
 }
 
+// testOpenAPIRecoverySuccess 注入恢复应用端口并验证恢复概览、账本查询、人工核对与手动触发的成功响应契约。
+func testOpenAPIRecoverySuccess(t *testing.T) {
+	// srv、_、cleanup 分别是测试服务、当前场景无需直接访问的存储和资源释放函数。
+	srv, _, cleanup := newTestServer(t)
+	defer cleanup()
+	srv.applications.recovery = contractRecoveryPort{}
+	// handler 是未经包装的真实版本化 Router。
+	handler := srv.Router()
+	// sessionCookie 是管理员认证会话 Cookie。
+	sessionCookie := loginHelper(t, handler)
+	// requests 保存四个恢复接口的成功契约校验请求。
+	requests := []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/api/v1/recovery/overview?account_id=acc1", nil),
+		httptest.NewRequest(http.MethodGet, "/api/v1/recovery/ledger?account_id=acc1&status=attention&limit=20", nil),
+		httptest.NewRequest(http.MethodPost, "/api/v1/recovery/ledger/1/resolve", strings.NewReader(`{"action":"mark_sent"}`)),
+		httptest.NewRequest(http.MethodPost, "/api/v1/recovery/accounts/acc1/trigger", nil),
+	}
+	// request 逐条经真实 Router 执行并核对 OpenAPI 成功响应结构。
+	for _, request := range requests {
+		if request.Method == http.MethodPost && request.Body != nil {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		request.AddCookie(sessionCookie)
+		// recorder 保存当前恢复请求的真实响应。
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		assertOpenAPIRecordedSuccessResponse(t, request, recorder)
+	}
+}
+
 // contractChatPort 是只返回确定性消息的聊天 HTTP 应用端口。
 type contractChatPort struct{}
 
@@ -819,6 +858,11 @@ func (contractChatPort) StartProactiveChat(context.Context, chatapp.StartProacti
 		Reused:  true,
 		Message: &chatapp.Message{AccountID: "acc1", ChatID: "chat", MessageKey: "contract-proactive", Direction: "outgoing", MessageType: "text", Content: "hello", Status: "sent"},
 	}, nil
+}
+
+// ClearProactiveRiskBlock 返回确定性解除条数，供管理员解除熔断成功响应契约校验使用。
+func (contractChatPort) ClearProactiveRiskBlock(context.Context, string) (int64, error) {
+	return 1, nil
 }
 
 // ListChatItems 返回确定性商品页，供 OpenAPI 成功响应验证使用。
@@ -983,4 +1027,83 @@ func (contractAccountTasksPort) ListRuns(context.Context, string, int) ([]automa
 // Run 返回包含一个成功动作的任务摘要。
 func (contractAccountTasksPort) Run(context.Context, string, string) (automationapp.TaskSummary, error) {
 	return automationapp.TaskSummary{TaskType: automationapp.TaskAutoRate, Success: 1}, nil
+}
+
+// contractRecoveryPort 是只返回确定性非敏感夹具数据的恢复后台端口替身。
+type contractRecoveryPort struct{}
+
+// GetOverview 返回确定性的单账号恢复概览与汇总统计，供 OpenAPI 成功契约校验使用。
+func (contractRecoveryPort) GetOverview(context.Context, recoveryapp.Caller, string) (recoveryapp.OverviewResult, error) {
+	return recoveryapp.OverviewResult{
+		Accounts: []recoveryapp.AccountOverview{{
+			AccountID:                   "acc1",
+			Remark:                      "契约账号",
+			LastWSHealthyAtUnix:         1700000000,
+			LastMessageReconciledAtUnix: 1700000010,
+			LastOrderReconciledAtUnix:   1700000020,
+			LastRecoveryAtUnix:          1700000030,
+			LastRecoveryStatus:          "ok",
+			LastRecoveryReason:          "completed",
+			LastMessageCursor:           12,
+			LastOrderCursor:             "cursor-1",
+			UpdatedAtUnix:               1700000030,
+			NeedsReviewCount:            1,
+			FailedCount:                 0,
+		}},
+		Summary: recoveryapp.LedgerSummary{
+			Sent:        1,
+			NeedsReview: 1,
+			Total:       2,
+		},
+		SchedulerEnabled: true,
+	}, nil
+}
+
+// ListLedgerEntries 返回确定性的单条待核对账本记录，供 OpenAPI 成功契约校验使用。
+func (contractRecoveryPort) ListLedgerEntries(context.Context, recoveryapp.Caller, recoveryapp.LedgerFilter) ([]recoveryapp.LedgerEntry, error) {
+	return []recoveryapp.LedgerEntry{{
+		ID:              1,
+		AccountID:       "acc1",
+		ChatID:          "chat-contract",
+		MessageKey:      "msg-contract",
+		ItemID:          "item-contract",
+		SenderID:        "buyer-contract",
+		MessageSentAtMs: 1700000000000,
+		Source:          "ws",
+		Status:          recoveryapp.LedgerStatusUncertain,
+		BatchKey:        "batch-1",
+		AttemptCount:    1,
+		ErrorKind:       "send_timeout",
+		CreatedAtUnix:   1700000000,
+		UpdatedAtUnix:   1700000030,
+	}}, nil
+}
+
+// ResolveLedgerEntry 返回人工核对为已发送后的账本记录，供 OpenAPI 成功契约校验使用。
+func (contractRecoveryPort) ResolveLedgerEntry(context.Context, recoveryapp.Caller, int64, string) (recoveryapp.LedgerEntry, error) {
+	return recoveryapp.LedgerEntry{
+		ID:              1,
+		AccountID:       "acc1",
+		ChatID:          "chat-contract",
+		MessageKey:      "msg-contract",
+		ItemID:          "item-contract",
+		SenderID:        "buyer-contract",
+		MessageSentAtMs: 1700000000000,
+		Source:          "ws",
+		Status:          recoveryapp.LedgerStatusSent,
+		BatchKey:        "batch-1",
+		AttemptCount:    1,
+		ErrorKind:       "manual_sent",
+		CreatedAtUnix:   1700000000,
+		UpdatedAtUnix:   1700000040,
+	}, nil
+}
+
+// TriggerAccountRecovery 返回确定性的已调度状态，供 OpenAPI 成功契约校验使用。
+func (contractRecoveryPort) TriggerAccountRecovery(context.Context, recoveryapp.Caller, string) (recoveryapp.TriggerResult, error) {
+	return recoveryapp.TriggerResult{
+		AccountID:         "acc1",
+		Status:            recoveryapp.TriggerStatusScheduled,
+		RetryAfterSeconds: 0,
+	}, nil
 }

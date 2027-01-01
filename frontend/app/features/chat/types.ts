@@ -4,6 +4,8 @@ import type { LibraryImageChooserComponent } from '../../../shared/ui/imageSourc
 export interface ChatProps {
   /** libraryImageChooser 是应用壳按需注入的图片库选择器；缺省时聊天页不显示图片库入口。 */
   libraryImageChooser?: LibraryImageChooserComponent;
+  /** isAdmin 表示当前登录用户是否具备管理员权限，用于控制主动开聊解除熔断等管理动作。 */
+  isAdmin?: boolean;
 }
 
 import type { AccountDetail,ChatMessage,ChatSession } from './api';

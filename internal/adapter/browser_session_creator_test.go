@@ -294,3 +294,63 @@ func TestSelectProactiveSessionCreatorPriority(t *testing.T) {
 		t.Fatalf("expected nil without fallback for invalid external URL, got %T", invalidExternal)
 	}
 }
+
+// fakeProactiveSellerBrowserOpener 在基础破冰执行器上补充商品页卖家解析能力。
+type fakeProactiveSellerBrowserOpener struct {
+	// fakeProactiveBrowserOpener 提供常规会话创建模拟能力。
+	fakeProactiveBrowserOpener
+	// sellerID 是预设解析得到的卖家标识。
+	sellerID string
+	// sellerErr 是预设的解析错误。
+	sellerErr error
+	// sellerCalls 统计卖家解析调用次数。
+	sellerCalls atomic.Int32
+}
+
+// ExtractProactiveSellerID 记录调用并返回预设卖家标识或错误。
+func (f *fakeProactiveSellerBrowserOpener) ExtractProactiveSellerID(_ context.Context, req browser.ProactiveSessionRequest) (string, error) {
+	f.sellerCalls.Add(1)
+	f.lastReq = req
+	if f.sellerErr != nil {
+		return "", f.sellerErr
+	}
+	return f.sellerID, nil
+}
+
+// TestBrowserSessionCreatorReadSellerIDFromItemPage 验证浏览器回退读取卖家 ID 的归一化、能力缺失与风控映射。
+func TestBrowserSessionCreatorReadSellerIDFromItemPage(t *testing.T) {
+	// unsupportedCreator 注入不含卖家解析接口的 opener。
+	unsupportedCreator := &BrowserSessionCreator{
+		cookies: fakeProactiveCookieLoader{creds: proactiveAccountCookies{header: "fake=1"}},
+		opener:  &fakeProactiveBrowserOpener{},
+	}
+	// err 接收不支持卖家页面解析时返回的不可用错误。
+	if _, err := unsupportedCreator.ReadSellerIDFromItemPage(context.Background(), "acc-1", "item-1"); !errors.Is(err, ErrBrowserSessionUnavailable) {
+		t.Fatalf("不支持页面卖家解析时应返回 ErrBrowserSessionUnavailable，实际: %v", err)
+	}
+
+	// opener 模拟成功返回带 @goofish 后缀的卖家 ID。
+	opener := &fakeProactiveSellerBrowserOpener{sellerID: "123456789@goofish"}
+	// creator 是装配完整解析能力的创建器。
+	creator := &BrowserSessionCreator{
+		cookies: fakeProactiveCookieLoader{creds: proactiveAccountCookies{header: "fake=1"}},
+		opener:  opener,
+	}
+	// sellerID、err 验证成功归一化结果。
+	sellerID, err := creator.ReadSellerIDFromItemPage(context.Background(), "acc-1", "item-1")
+	if err != nil || sellerID != "123456789" || opener.sellerCalls.Load() != 1 || opener.lastReq.ItemID != "item-1" {
+		t.Fatalf("ReadSellerIDFromItemPage 结果异常: sellerID=%q err=%v calls=%d", sellerID, err, opener.sellerCalls.Load())
+	}
+
+	// riskOpener 模拟打开商品页命中安全验证风控。
+	riskOpener := &fakeProactiveSellerBrowserOpener{sellerErr: browser.ErrProactiveRiskBlocked}
+	// riskCreator 验证风控错误透传并包装为熔断错误。
+	riskCreator := &BrowserSessionCreator{
+		cookies: fakeProactiveCookieLoader{creds: proactiveAccountCookies{header: "fake=1"}},
+		opener:  riskOpener,
+	}
+	// riskErr 接收浏览器打开商品页命中安全验证后包装的熔断错误。
+	if _, riskErr := riskCreator.ReadSellerIDFromItemPage(context.Background(), "acc-1", "item-1"); !errors.Is(riskErr, chatapp.ErrProactiveRiskBlocked) {
+		t.Fatalf("回退命中风控应包装 ErrProactiveRiskBlocked，实际: %v", riskErr)
+	}
+}

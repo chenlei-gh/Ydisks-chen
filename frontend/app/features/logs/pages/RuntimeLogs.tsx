@@ -15,7 +15,7 @@ import {
 } from '../models';
 import type { RuntimeLogEntry,RuntimeLogLevel,RuntimeLogSource } from '../types';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
-import { RecoveryPanel } from './RecoveryPanel';
+import { RecoveryPanel } from '../components/RecoveryPanel';
 
 /** RuntimeLogsTab 表示运行日志页面顶部可切换的页签标识。 */
 type RuntimeLogsTab = 'logs' | 'recovery';

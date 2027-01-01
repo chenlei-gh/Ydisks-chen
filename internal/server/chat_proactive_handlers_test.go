@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -147,4 +148,121 @@ func TestProactiveChatHandlerResponsesAndErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// proactiveRiskResetHandlerPort 模拟支持管理员解除熔断的聊天应用端口。
+type proactiveRiskResetHandlerPort struct {
+// contractChatPort 提供无关聊天端口默认实现。
+contractChatPort
+// clearedCount 是预设返回解除条数。
+clearedCount int64
+// err 是预设返回错误。
+err error
+// lastAccount 记录收到的账号标识。
+lastAccount string
+}
+
+// ClearProactiveRiskBlock 记录账号标识并返回预设解除条数或错误。
+func (port *proactiveRiskResetHandlerPort) ClearProactiveRiskBlock(_ context.Context, accountID string) (int64, error) {
+port.lastAccount = accountID
+return port.clearedCount, port.err
+}
+
+// TestResetProactiveRiskBlockHandler 验证管理员解除熔断的鉴权、参数校验、响应体与错误映射。
+func TestResetProactiveRiskBlockHandler(t *testing.T) {
+// server、store、cleanup 创建独立测试服务与 SQLite 存储。
+server, store, cleanup := newTestServer(t)
+defer cleanup()
+// handler 是完整路由器。
+handler := server.Router()
+// adminCookie 是管理员会话 Cookie。
+adminCookie := loginHelper(t, handler)
+// _, createErr 创建普通非管理员用户。
+if _, createErr := store.Users.Create(context.Background(), "member-reset", "member-reset@example.invalid", "pw123456"); createErr != nil {
+	t.Fatalf("创建普通用户失败: %v", createErr)
+}
+// loginReq 登录普通用户获取会话 Cookie。
+loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"member-reset","password":"pw123456"}`))
+// loginRec 记录登录响应。
+loginRec := httptest.NewRecorder()
+handler.ServeHTTP(loginRec, loginReq)
+// memberCookie 是普通用户会话 Cookie。
+memberCookie := loginRec.Result().Cookies()[0]
+
+// unauthReq 验证未登录返回 401。
+unauthReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/chat/proactive/blocks/acc1/reset", nil)
+// unauthRec 记录未登录响应。
+unauthRec := httptest.NewRecorder()
+handler.ServeHTTP(unauthRec, unauthReq)
+if unauthRec.Code != http.StatusUnauthorized {
+	t.Fatalf("未登录应返回 401，got %d", unauthRec.Code)
+}
+
+// forbiddenReq 验证普通用户返回 403。
+forbiddenReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/chat/proactive/blocks/acc1/reset", nil)
+forbiddenReq.AddCookie(memberCookie)
+// forbiddenRec 记录普通用户响应。
+forbiddenRec := httptest.NewRecorder()
+handler.ServeHTTP(forbiddenRec, forbiddenReq)
+if forbiddenRec.Code != http.StatusForbidden {
+	t.Fatalf("非管理员应返回 403，got %d", forbiddenRec.Code)
+}
+
+	server.applications.chat = nil
+	// unavailReq 验证未装配支持解除能力的应用时返回 503。
+	unavailReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/chat/proactive/blocks/acc1/reset", nil)
+unavailReq.AddCookie(adminCookie)
+// unavailRec 记录 503 响应。
+unavailRec := httptest.NewRecorder()
+handler.ServeHTTP(unavailRec, unavailReq)
+if unavailRec.Code != http.StatusServiceUnavailable {
+	t.Fatalf("服务未装配时应返回 503，got %d", unavailRec.Code)
+}
+
+// port 是注入成功结果的测试端口。
+port := &proactiveRiskResetHandlerPort{clearedCount: 3}
+server.applications.chat = port
+// okReq 验证管理员调用成功返回 200 与具名 JSON 响应。
+okReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/chat/proactive/blocks/acc1/reset", nil)
+okReq.AddCookie(adminCookie)
+// okRec 记录成功响应。
+okRec := httptest.NewRecorder()
+handler.ServeHTTP(okRec, okReq)
+if okRec.Code != http.StatusOK || port.lastAccount != "acc1" {
+	t.Fatalf("管理员解除熔断失败: status=%d account=%q body=%s", okRec.Code, port.lastAccount, okRec.Body.String())
+}
+	// okBody 保存反序列化后的响应字段。
+	var okBody resetProactiveRiskBlockResponse
+	// err 接收成功响应体的 JSON 解码错误。
+	if err := json.Unmarshal(okRec.Body.Bytes(), &okBody); err != nil || okBody.AccountID != "acc1" || okBody.ClearedCount != 3 {
+		t.Fatalf("解除熔断响应体不符合预期: body=%+v err=%v", okBody, err)
+	}
+
+// errCases 覆盖参数错误、服务不可用与内部错误映射。
+errCases := []struct {
+	// name 是用例名称。
+	name string
+	// err 是端口返回错误。
+	err error
+	// wantStatus 是期望 HTTP 状态码。
+	wantStatus int
+}{
+	{name: "invalid", err: chatapp.ErrProactiveInvalid, wantStatus: http.StatusBadRequest},
+	{name: "unavailable", err: chatapp.ErrProactiveUnavailable, wantStatus: http.StatusServiceUnavailable},
+	{name: "internal", err: errors.New("db down"), wantStatus: http.StatusInternalServerError},
+}
+for _ /* tc 是当前错误映射场景。 */, tc := range errCases {
+	t.Run(tc.name, func(t *testing.T) {
+		port.err = tc.err
+		// errReq 构造测试请求。
+		errReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/chat/proactive/blocks/acc1/reset", nil)
+		errReq.AddCookie(adminCookie)
+		// errRec 记录响应状态码。
+		errRec := httptest.NewRecorder()
+		handler.ServeHTTP(errRec, errReq)
+		if errRec.Code != tc.wantStatus {
+			t.Fatalf("%s: got=%d want=%d body=%s", tc.name, errRec.Code, tc.wantStatus, errRec.Body.String())
+		}
+	})
+}
 }

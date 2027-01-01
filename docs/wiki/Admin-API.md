@@ -14,6 +14,7 @@ These endpoints have **no console page**. They are meant for operators and scrip
 | `/api/v1/admin/notifications/outbox/uncertain` | GET | Notifications of all users quarantined as *uncertain*, newest `uncertain_at` first: `total` and `items` with `id`, `channel_id`, `owner_user_id`, `event_type`, `attempt_count`, `uncertain_at` (Unix seconds), `has_error`. Neither the message body nor the error text is exposed. Optional `limit` (not declared in `api/openapi.yaml`), default 50; a value below 1 or above 100 is treated as 20. |
 | `/api/v1/notifications/outbox/uncertain` | GET | Same list, callable by any logged-in user, restricted to the caller's own channels and without `owner_user_id`; `limit` defaults to 20, same range rule. |
 | `/api/v1/admin/password` | POST | Change the current administrator's password. Body: `current_password`, `new_password` (at least 8 characters, otherwise 400); a wrong current password returns 401. On success the session cookie is cleared and the response carries `requires_relogin: true`, so log in again. (The console uses `/api/v1/session/password` and `/api/v1/session/credentials`.) |
+| `/api/v1/admin/chat/proactive/blocks/{account_id}/reset` | POST | Clear active `blocked_risk` proactive-outreach circuit-breaker records for the specified account (does not modify normal outreach records) and return `account_id` and `cleared_count`. Records a redacted audit log with no credentials. |
 
 ## Recovery and proactive-outreach endpoints (authenticated users)
 
@@ -25,7 +26,7 @@ These endpoints require login (not admin-only) and enforce account ownership:
 | `/api/v1/recovery/ledger` | GET | List inbound reply idempotency ledger entries; supports filtering by `status`. |
 | `/api/v1/recovery/ledger/{entry_id}/resolve` | POST | Manually resolve a non-terminal ledger entry with `{"action": "mark_sent" \| "mark_skipped" \| "allow_retry"}`. |
 | `/api/v1/recovery/accounts/{account_id}/trigger` | POST | Manually trigger one recovery backfill scan for the specified account. |
-| `/api/v1/chat/proactive` | POST | Start proactive outreach (`account_id`, `item_id`, optional `seller_id`, `request_key`, `text`). Returns 429 with remaining cooldown seconds when a circuit breaker is active. No standalone proactive-breaker reset endpoint exists in the current build; breakers expire automatically (`POST /api/v1/resale/managed-reprice/circuits/{cookie_id}/reset` resets only the resale managed-reprice breaker). |
+| `/api/v1/chat/proactive` | POST | Start proactive outreach (`account_id`, `item_id`, optional `seller_id`, `request_key`, `text`). Returns 429 with remaining cooldown seconds when a circuit breaker is active. Also available in the Chat page ("主动开聊" modal); administrators can manually clear `blocked_risk` breakers via `POST /api/v1/admin/chat/proactive/blocks/{account_id}/reset` (`POST /api/v1/resale/managed-reprice/circuits/{cookie_id}/reset` resets only the resale managed-reprice breaker). |
 | `/api/v1/chat/buyer-assistant` | GET / PUT | Read or update the standalone buyer-side AI procurement assistant for a buyer conversation. |
 
 Notes:

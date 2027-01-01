@@ -115,6 +115,9 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   // account-ai-settings 是账号 AI 设置弹窗的独立静态分片，只追加该 key，AccountList 不改变 71 KiB 既有预算。
   // 本批生产构建实测 12356 字节，14 KiB 预算保留 1980 字节余量；AccountList 主分片实测下降至 61.77 KiB。
   'account-ai-settings': 14 * 1024,
+  // logs-recovery-panel 是从 RuntimeLogs 拆出的断线恢复与核对面板独立静态分片；RuntimeLogs 预算保持 20 KiB 不变（实测 8.95 kB）。
+  // 本次生产构建实测 20.73 kB，22 KiB 预算保留少量余量。
+  'logs-recovery-panel': 22 * 1024,
 };
 
 describe('frontend production bundle boundary', /* 当前回调验证生产入口包体和页面分片。 */ () => {
