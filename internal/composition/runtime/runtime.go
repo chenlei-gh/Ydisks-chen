@@ -8,6 +8,7 @@ import (
 	"xianyu-go/internal/adapter"
 	"xianyu-go/internal/application/lifecycle"
 	orderapp "xianyu-go/internal/application/orders"
+	recoveryapp "xianyu-go/internal/application/recovery"
 	"xianyu-go/internal/auth"
 	"xianyu-go/internal/automation"
 	"xianyu-go/internal/browser"
@@ -188,6 +189,8 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 	sessionRecovery := adapter.NewSessionRecoveryHandler(infrastructure.Logger, func(ctx context.Context, accountID string) bool {
 		return services != nil && services.RecoverExpiredCredential(ctx, accountID)
 	})
+	// recoveryService 构造恢复进度展示、人工核对与手动触发的可选应用服务。
+	recoveryService := buildRecoveryAdminService(infrastructure, recoveryCoordinator)
 	// services、buildErr 分别是完成装配的应用服务集合及其构造错误。
 	services, buildErr := composition.New(composition.Dependencies{
 		OrderDependencies: orderDependencies, AccountDependencies: accountDependencies, ItemDependencies: itemDependencies, ResaleDependencies: resaleDependencies,
@@ -197,6 +200,7 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 		MTopClient: platformDependencies.MTOPClient, LongLoginClient: platformDependencies.LongLoginClient, QRLogin: platformDependencies.QRLoginService(),
 		UpdateRunningCookie: updateRunningCookie, SessionRecovery: sessionRecovery, LifecycleContext: lifecycleCoordinator.Context,
 		ReadinessDependencies: readinessDependencies,
+		RecoveryService:       recoveryService,
 	})
 	if buildErr != nil {
 		return Runtime{}, fmt.Errorf("构造应用服务集合失败: %w", buildErr)
@@ -258,4 +262,22 @@ func buildRecoveryCoordinator(infrastructure RuntimeInfrastructure, runtimeBundl
 	})
 	runtimeBundle.Adapter.SetRecoveryCoordinator(coordinator)
 	return coordinator
+}
+
+// buildRecoveryAdminService 装配恢复后台展示与人工核对应用服务；仓储未就绪时安全降级为 nil。
+func buildRecoveryAdminService(infrastructure RuntimeInfrastructure, coordinator *adapter.RecoveryCoordinator) *recoveryapp.Service {
+	if infrastructure.Store == nil || infrastructure.Store.Recovery == nil {
+		return nil
+	}
+	// storeAdapter 将数据库恢复仓储投影为最小应用端口。
+	storeAdapter := adapter.NewRecoveryAdminStoreAdapter(infrastructure.Store.Recovery)
+	// service 构造应用服务实例。
+	service, err := recoveryapp.NewService(storeAdapter, coordinator)
+	if err != nil {
+		if infrastructure.Logger != nil {
+			infrastructure.Logger.Warn("恢复后台应用服务装配失败，已降级关闭", "err", err)
+		}
+		return nil
+	}
+	return service
 }

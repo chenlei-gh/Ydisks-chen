@@ -15,6 +15,10 @@ import {
 } from '../models';
 import type { RuntimeLogEntry,RuntimeLogLevel,RuntimeLogSource } from '../types';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
+import { RecoveryPanel } from './RecoveryPanel';
+
+/** RuntimeLogsTab 表示运行日志页面顶部可切换的页签标识。 */
+type RuntimeLogsTab = 'logs' | 'recovery';
 
 /** RuntimeLogRowProps 描述单条运行日志行的渲染输入。 */
 interface RuntimeLogRowProps {
@@ -81,10 +85,12 @@ const RuntimeLogRow: React.FC<RuntimeLogRowProps> = ({ entry }) => {
   );
 };
 
-/** RuntimeLogs 渲染管理员运行日志页面：过滤、暂停、清屏与增量日志流。 */
+/** RuntimeLogs 渲染管理员运行日志页面：过滤、暂停、清屏、增量日志流与恢复核对页签。 */
 const RuntimeLogs: React.FC = () => {
-  // runtimeLogs 是运行日志 Hook 暴露的状态与操作。
-  const runtimeLogs = useRuntimeLogs();
+  // [activeTab, setActiveTab] 保存当前激活页签；默认展示运行日志。
+  const [activeTab, setActiveTab] = useState<RuntimeLogsTab>('logs');
+  // runtimeLogs 是运行日志 Hook 暴露的状态与操作；仅在日志页签激活时轮询。
+  const runtimeLogs = useRuntimeLogs({ enabled: activeTab === 'logs' });
   // [followLatest, setFollowLatest] 保存是否自动滚动到最新日志。
   const [followLatest, setFollowLatest] = useState(true);
   // listRef 指向日志列表容器，用于跟随最新日志时滚动到底部。
@@ -104,35 +110,67 @@ const RuntimeLogs: React.FC = () => {
 
   return (
     <div className="min-w-0 space-y-8 animate-fade-in">
-      <PageHeader title="运行日志" description="查看内部接口、闲鱼接口与后台子系统的最近运行日志">
-        <div className="flex items-center gap-2">
-          {runtimeLogs.loading && <span className="text-xs font-bold text-slate-400" role="status">加载中</span>}
-          <button
-            type="button"
-            onClick={/* togglePause 切换自动轮询的暂停状态。 */ () => runtimeLogs.setPaused(!runtimeLogs.paused)}
-            className="flex items-center gap-2 rounded-xl bg-gray-100 px-4 py-2 font-bold text-gray-700 transition-colors hover:bg-gray-200"
-          >
-            {runtimeLogs.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-            {runtimeLogs.paused ? '继续' : '暂停'}
-          </button>
-          <button
-            type="button"
-            onClick={/* reloadLogs 从零游标重新加载当前过滤条件下的日志。 */ () => runtimeLogs.reload()}
-            className="flex items-center gap-2 rounded-xl bg-gray-100 px-4 py-2 font-bold text-gray-700 transition-colors hover:bg-gray-200"
-          >
-            <RefreshCw className="h-4 w-4" />
-            刷新
-          </button>
-          <button
-            type="button"
-            onClick={/* clearLogs 清空当前展示的日志，游标保持不变。 */ () => runtimeLogs.clear()}
-            className="flex items-center gap-2 rounded-xl bg-gray-100 px-4 py-2 font-bold text-gray-700 transition-colors hover:bg-red-50 hover:text-red-600"
-          >
-            <Trash2 className="h-4 w-4" />
-            清屏
-          </button>
-        </div>
+      <PageHeader title="运行日志" description="查看内部接口、闲鱼接口、后台子系统运行日志与断线恢复核对状态">
+        {activeTab === 'logs' && (
+          <div className="flex items-center gap-2">
+            {runtimeLogs.loading && <span className="text-xs font-bold text-slate-400" role="status">加载中</span>}
+            <button
+              type="button"
+              onClick={/* togglePause 切换自动轮询的暂停状态。 */ () => runtimeLogs.setPaused(!runtimeLogs.paused)}
+              className="flex items-center gap-2 rounded-xl bg-gray-100 px-4 py-2 font-bold text-gray-700 transition-colors hover:bg-gray-200"
+            >
+              {runtimeLogs.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+              {runtimeLogs.paused ? '继续' : '暂停'}
+            </button>
+            <button
+              type="button"
+              onClick={/* reloadLogs 从零游标重新加载当前过滤条件下的日志。 */ () => runtimeLogs.reload()}
+              className="flex items-center gap-2 rounded-xl bg-gray-100 px-4 py-2 font-bold text-gray-700 transition-colors hover:bg-gray-200"
+            >
+              <RefreshCw className="h-4 w-4" />
+              刷新
+            </button>
+            <button
+              type="button"
+              onClick={/* clearLogs 清空当前展示的日志，游标保持不变。 */ () => runtimeLogs.clear()}
+              className="flex items-center gap-2 rounded-xl bg-gray-100 px-4 py-2 font-bold text-gray-700 transition-colors hover:bg-red-50 hover:text-red-600"
+            >
+              <Trash2 className="h-4 w-4" />
+              清屏
+            </button>
+          </div>
+        )}
       </PageHeader>
+
+      <div className="inline-flex rounded-xl bg-gray-100 p-1" role="tablist" aria-label="日志与恢复视图切换">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'logs'}
+          onClick={/* switchToLogs 切换回运行日志实时流页签。 */ () => setActiveTab('logs')}
+          className={`rounded-lg px-4 py-2 text-sm font-bold transition-colors ${
+            activeTab === 'logs' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          运行日志
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'recovery'}
+          onClick={/* switchToRecovery 切换到断线恢复与人工核对页签。 */ () => setActiveTab('recovery')}
+          className={`rounded-lg px-4 py-2 text-sm font-bold transition-colors ${
+            activeTab === 'recovery' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          恢复与核对
+        </button>
+      </div>
+
+      {activeTab === 'recovery' ? (
+        <RecoveryPanel active />
+      ) : (
+        <>
 
       <div className="ios-card rounded-xl bg-white p-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
@@ -217,6 +255,8 @@ const RuntimeLogs: React.FC = () => {
           </ul>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };

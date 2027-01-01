@@ -27,6 +27,7 @@ import (
 	notificationsapp "xianyu-go/internal/application/notifications"
 	orderapp "xianyu-go/internal/application/orders"
 	readinessapp "xianyu-go/internal/application/readiness"
+	recoveryapp "xianyu-go/internal/application/recovery"
 	resaleapp "xianyu-go/internal/application/resale"
 	settingsapp "xianyu-go/internal/application/settings"
 	"xianyu-go/internal/automation"
@@ -144,6 +145,8 @@ type Services struct {
 	runtimeLogs *logsapp.Service
 	// readiness 是开卖就绪自检与店铺话术草拟应用服务；nil 表示自检能力未装配，快照与草拟端点落固定文案。
 	readiness *readinessapp.Service
+	// recovery 是恢复进度展示、异常账本核对与手动触发应用服务；nil 表示未装配。
+	recovery *recoveryapp.Service
 	// resaleAssistance 是转卖辅助能力（验货视觉预填、面单 OCR、行情去噪校准、三档定价建议）聚合；
 	// nil 表示四个能力都未接入，四个端点各自返回「能力未接入」。
 	resaleAssistance *ResaleAssistanceServices
@@ -216,6 +219,8 @@ type Dependencies struct {
 	LifecycleContext func() context.Context
 	// ReadinessDependencies 创建开卖就绪自检与草拟用例的持久化适配器；nil 表示自检能力未接入。
 	ReadinessDependencies *adapter.ReadinessDependencies
+	// RecoveryService 是可选的恢复进度展示与人工核对应用服务；nil 表示未接入。
+	RecoveryService *recoveryapp.Service
 }
 
 // settingsRuntimeTransport 将账号运行时控制投影给设置用例，并确保启用或 Cookie 重启永远使用进程生命周期 Context。
@@ -416,6 +421,8 @@ type TransportPorts struct {
 	ResaleManagedReprice ResaleManagedRepricePort
 	// ResaleBriefTransportPorts 聚合每日简报与进阶只读模型窄端口；未装配时为 nil。
 	ResaleBriefTransportPorts
+	// Recovery 是恢复进度展示与人工核对窄端口；用接口承接避免 typed-nil。
+	Recovery RecoveryPort
 }
 
 // ResaleReconcilePort 是组合层向 transport 投影的自动成交与退款对账窄端口，与 server.ResaleReconcilePort 结构化兼容。
@@ -511,6 +518,11 @@ func (services *Services) TransportPorts() TransportPorts {
 	if services.resaleManagedReprice != nil {
 		resaleManagedRepricePort = services.resaleManagedReprice
 	}
+	// recoveryPort 是显式判 nil 后再装入接口的恢复后台端口，杜绝 typed-nil。
+	var recoveryPort RecoveryPort
+	if services.recovery != nil {
+		recoveryPort = services.recovery
+	}
 	return TransportPorts{
 		Orders: services.orders, OrderRefreshJobs: services.orderRefreshJobs, ItemSinglePublish: services.itemSinglePublish,
 		ItemBatchPreview: services.itemBatchPreview, ItemBatchManagement: services.itemBatchManagement,
@@ -527,6 +539,7 @@ func (services *Services) TransportPorts() TransportPorts {
 		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale, KnowledgeResync: knowledgeResyncPort,
 		Readiness: readinessPort, ResaleAssistance: resaleAssistancePort,
 		ResaleReconcile: resaleReconcilePort, DraftPricingSummary: draftPricingSummaryPort, ResaleStaleAdvice: resaleStaleAdvicePort, ResaleManagedReprice: resaleManagedRepricePort, ResaleBriefTransportPorts: services.resaleBriefPorts,
+		Recovery: recoveryPort,
 	}
 }
 
@@ -649,6 +662,7 @@ func New(dependencies Dependencies) (*Services, error) {
 	buildResaleManagedRepriceServices(dependencies, services) // 装配滞销调价/换题参谋与白名单托管降价（可选降级，不阻断启动）
 	// 装配每日经营简报与进阶只读模型（可选降级，不阻断启动）。
 	buildResaleDailyBriefServices(dependencies, services)
+	services.recovery = dependencies.RecoveryService
 	return services, nil
 }
 

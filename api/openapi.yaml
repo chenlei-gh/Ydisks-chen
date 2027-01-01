@@ -8430,6 +8430,208 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/recovery/overview":
+    get:
+      operationId: getRecoveryOverview
+      summary: getRecoveryOverview
+      parameters:
+        - name: account_id
+          in: query
+          required: false
+          description: 可选账号标识筛选条件
+          schema:
+            type: string
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryOverviewResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/recovery/ledger":
+    get:
+      operationId: listRecoveryLedger
+      summary: listRecoveryLedger
+      parameters:
+        - name: account_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [attention, all, pending, processing, sending, sent, skipped, superseded, failed, uncertain, needs_review]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryLedgerListResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/recovery/ledger/{entry_id}/resolve":
+    post:
+      operationId: resolveRecoveryLedgerEntry
+      summary: resolveRecoveryLedgerEntry
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryLedgerResolveRequest'
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryLedgerEntryResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/recovery/accounts/{account_id}/trigger":
+    post:
+      operationId: triggerAccountRecovery
+      summary: triggerAccountRecovery
+      parameters:
+        - name: account_id
+          in: path
+          required: true
+          schema:
+            type: string
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryTriggerResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   "/api/v1/notifications/accounts/{cid}/bindings":
     get:
       operationId: getApiV1NotificationsAccountsBycidBindings
@@ -13775,6 +13977,123 @@ components:
           minimum: 0
         capacity:
           type: integer
+    RecoveryAccountOverview:
+      type: object
+      required:
+        - account_id
+        - remark
+        - last_ws_healthy_at_unix
+        - last_message_reconciled_at_unix
+        - last_order_reconciled_at_unix
+        - last_recovery_at_unix
+        - last_recovery_status
+        - last_recovery_reason
+        - last_message_cursor
+        - last_order_cursor
+        - updated_at_unix
+        - needs_review_count
+        - failed_count
+      properties:
+        account_id: {type: string}
+        remark: {type: string}
+        last_ws_healthy_at_unix: {type: integer, format: int64}
+        last_message_reconciled_at_unix: {type: integer, format: int64}
+        last_order_reconciled_at_unix: {type: integer, format: int64}
+        last_recovery_at_unix: {type: integer, format: int64}
+        last_recovery_status: {type: string}
+        last_recovery_reason: {type: string}
+        last_message_cursor: {type: integer, format: int64}
+        last_order_cursor: {type: string}
+        updated_at_unix: {type: integer, format: int64}
+        needs_review_count: {type: integer, format: int64}
+        failed_count: {type: integer, format: int64}
+    RecoveryLedgerSummary:
+      type: object
+      required: [pending, processing, sending, sent, skipped, superseded, failed, uncertain, needs_review, total]
+      properties:
+        pending: {type: integer, format: int64}
+        processing: {type: integer, format: int64}
+        sending: {type: integer, format: int64}
+        sent: {type: integer, format: int64}
+        skipped: {type: integer, format: int64}
+        superseded: {type: integer, format: int64}
+        failed: {type: integer, format: int64}
+        uncertain: {type: integer, format: int64}
+        needs_review: {type: integer, format: int64}
+        total: {type: integer, format: int64}
+    RecoveryOverviewResponse:
+      type: object
+      required: [accounts, summary, scheduler_enabled]
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecoveryAccountOverview'
+        summary:
+          $ref: '#/components/schemas/RecoveryLedgerSummary'
+        scheduler_enabled: {type: boolean}
+    RecoveryLedgerEntry:
+      type: object
+      required:
+        - id
+        - account_id
+        - chat_id
+        - message_key
+        - item_id
+        - sender_id
+        - message_sent_at_ms
+        - source
+        - status
+        - batch_key
+        - attempt_count
+        - error_kind
+        - created_at_unix
+        - updated_at_unix
+      properties:
+        id: {type: integer, format: int64}
+        account_id: {type: string}
+        chat_id: {type: string}
+        message_key: {type: string}
+        item_id: {type: string}
+        sender_id: {type: string}
+        message_sent_at_ms: {type: integer, format: int64}
+        source: {type: string}
+        status: {type: string}
+        batch_key: {type: string}
+        attempt_count: {type: integer}
+        error_kind: {type: string}
+        created_at_unix: {type: integer, format: int64}
+        updated_at_unix: {type: integer, format: int64}
+    RecoveryLedgerListResponse:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecoveryLedgerEntry'
+    RecoveryLedgerResolveRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [mark_sent, mark_skipped, allow_retry]
+    RecoveryLedgerEntryResponse:
+      type: object
+      required: [entry]
+      properties:
+        entry:
+          $ref: '#/components/schemas/RecoveryLedgerEntry'
+    RecoveryTriggerResponse:
+      type: object
+      required: [account_id, status, retry_after_seconds]
+      properties:
+        account_id: {type: string}
+        status:
+          type: string
+          enum: [scheduled, running, cooldown, disabled]
+        retry_after_seconds: {type: integer, format: int64}
     LibraryImage:
       type: object
       required: [id, filename, content_type, size_bytes, created_at]

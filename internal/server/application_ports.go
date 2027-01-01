@@ -546,6 +546,8 @@ type ApplicationPorts struct {
 	resaleDailyBrief ResaleDailyBriefPort
 	// resaleAdvancedModels 是进阶只读观察模型用例；可选，未装配时对应端点返回 500。
 	resaleAdvancedModels ResaleAdvancedModelsPort
+	// recovery 是恢复进度展示、账本人工核对与手动触发用例；可选，未装配时对应端点返回 503。
+	recovery RecoveryPort
 }
 
 // ApplicationPortsInput 是组合根向 HTTP transport 交付的完整应用 Port 快照。
@@ -617,6 +619,8 @@ type ApplicationPortsInput struct {
 	ResaleDailyBrief ResaleDailyBriefPort
 	// ResaleAdvancedModels 是进阶只读观察模型用例；允许为 nil，不进 validate 的必需列表。
 	ResaleAdvancedModels ResaleAdvancedModelsPort
+	// Recovery 是恢复进度与人工核对用例；允许为 nil，不进 validate 的必需列表。
+	Recovery RecoveryPort
 }
 
 // NewApplicationPorts 将组合根已经验证的用例依赖冻结为 Server 私有快照。
@@ -644,6 +648,7 @@ func NewApplicationPorts(input ApplicationPortsInput) *ApplicationPorts {
 		resaleManagedReprice: input.ResaleManagedReprice,
 		resaleDailyBrief:     input.ResaleDailyBrief,
 		resaleAdvancedModels: input.ResaleAdvancedModels,
+		recovery:             input.Recovery,
 	}
 }
 

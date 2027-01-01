@@ -218,6 +218,74 @@ func (c *RecoveryCoordinator) Schedule(cookieID, reason string) bool {
 	return true
 }
 
+// IsEnabled 返回恢复协调器当前是否已启用且未关闭。
+func (c *RecoveryCoordinator) IsEnabled() bool {
+	if c == nil || !c.deps.Config.Enabled {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && c.started && c.lifecycleCtx != nil && c.lifecycleCtx.Err() == nil
+}
+
+// ScheduleManual 按防重入和冷却规则触发单账号手动恢复扫描，返回状态分类与冷却剩余秒数。
+func (c *RecoveryCoordinator) ScheduleManual(cookieID string) (string, int64) {
+	if c == nil || !c.deps.Config.Enabled {
+		return "disabled", 0
+	}
+	// normalizedID 去除账号标识首尾空白。
+	normalizedID := strings.TrimSpace(cookieID)
+	if normalizedID == "" {
+		return "disabled", 0
+	}
+	c.mu.Lock()
+	if c.closed || !c.started || c.lifecycleCtx == nil || c.lifecycleCtx.Err() != nil {
+		c.mu.Unlock()
+		return "disabled", 0
+	}
+	// slot 保存账号级并发与冷却状态。
+	slot, exists := c.slots[normalizedID]
+	if !exists {
+		slot = &recoveryAccountSlot{}
+		c.slots[normalizedID] = slot
+	}
+	if slot.running {
+		slot.pending = true
+		slot.lastReason = "manual"
+		c.mu.Unlock()
+		return "running", 0
+	}
+	// currentTime 记录当前判断时刻。
+	currentTime := c.now()
+	if c.deps.Config.Cooldown > 0 && !slot.lastStartedAt.IsZero() {
+		// elapsed 是距上次启动已经过的时间。
+		elapsed := currentTime.Sub(slot.lastStartedAt)
+		if elapsed < c.deps.Config.Cooldown {
+			// remaining 是剩余冷却时长（向上取整为秒）。
+			remaining := c.deps.Config.Cooldown - elapsed
+			// retryAfterSeconds 是返回给接口的剩余秒数。
+			retryAfterSeconds := int64((remaining + time.Second - 1) / time.Second)
+			if retryAfterSeconds < 1 {
+				retryAfterSeconds = 1
+			}
+			c.mu.Unlock()
+			c.logger.Debug("手动恢复扫描处于冷却期，跳过本次触发", "account", normalizedID, "retry_after_seconds", retryAfterSeconds)
+			return "cooldown", retryAfterSeconds
+		}
+	}
+	slot.running = true
+	slot.pending = false
+	slot.lastStartedAt = currentTime
+	slot.lastReason = "manual"
+	// runCtx 是受进程生命周期控制的上下文。
+	runCtx := c.lifecycleCtx
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go c.runLoop(runCtx, normalizedID, "manual")
+	return "scheduled", 0
+}
+
 // runLoop 在单个账号上执行恢复任务，并在完成后按 pending 标记和冷却窗口决定是否合并补跑一次。
 func (c *RecoveryCoordinator) runLoop(ctx context.Context, cookieID, initialReason string) {
 	defer c.wg.Done()

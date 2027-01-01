@@ -2528,6 +2528,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/recovery/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** getRecoveryOverview */
+        get: operations["getRecoveryOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recovery/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** listRecoveryLedger */
+        get: operations["listRecoveryLedger"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recovery/ledger/{entry_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** resolveRecoveryLedgerEntry */
+        post: operations["resolveRecoveryLedgerEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recovery/accounts/{account_id}/trigger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** triggerAccountRecovery */
+        post: operations["triggerAccountRecovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notifications/accounts/{cid}/bindings": {
         parameters: {
             query?: never;
@@ -5170,6 +5238,93 @@ export interface components {
             /** Format: int64 */
             dropped: number;
             capacity: number;
+        };
+        RecoveryAccountOverview: {
+            account_id: string;
+            remark: string;
+            /** Format: int64 */
+            last_ws_healthy_at_unix: number;
+            /** Format: int64 */
+            last_message_reconciled_at_unix: number;
+            /** Format: int64 */
+            last_order_reconciled_at_unix: number;
+            /** Format: int64 */
+            last_recovery_at_unix: number;
+            last_recovery_status: string;
+            last_recovery_reason: string;
+            /** Format: int64 */
+            last_message_cursor: number;
+            last_order_cursor: string;
+            /** Format: int64 */
+            updated_at_unix: number;
+            /** Format: int64 */
+            needs_review_count: number;
+            /** Format: int64 */
+            failed_count: number;
+        };
+        RecoveryLedgerSummary: {
+            /** Format: int64 */
+            pending: number;
+            /** Format: int64 */
+            processing: number;
+            /** Format: int64 */
+            sending: number;
+            /** Format: int64 */
+            sent: number;
+            /** Format: int64 */
+            skipped: number;
+            /** Format: int64 */
+            superseded: number;
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            uncertain: number;
+            /** Format: int64 */
+            needs_review: number;
+            /** Format: int64 */
+            total: number;
+        };
+        RecoveryOverviewResponse: {
+            accounts: components["schemas"]["RecoveryAccountOverview"][];
+            summary: components["schemas"]["RecoveryLedgerSummary"];
+            scheduler_enabled: boolean;
+        };
+        RecoveryLedgerEntry: {
+            /** Format: int64 */
+            id: number;
+            account_id: string;
+            chat_id: string;
+            message_key: string;
+            item_id: string;
+            sender_id: string;
+            /** Format: int64 */
+            message_sent_at_ms: number;
+            source: string;
+            status: string;
+            batch_key: string;
+            attempt_count: number;
+            error_kind: string;
+            /** Format: int64 */
+            created_at_unix: number;
+            /** Format: int64 */
+            updated_at_unix: number;
+        };
+        RecoveryLedgerListResponse: {
+            entries: components["schemas"]["RecoveryLedgerEntry"][];
+        };
+        RecoveryLedgerResolveRequest: {
+            /** @enum {string} */
+            action: "mark_sent" | "mark_skipped" | "allow_retry";
+        };
+        RecoveryLedgerEntryResponse: {
+            entry: components["schemas"]["RecoveryLedgerEntry"];
+        };
+        RecoveryTriggerResponse: {
+            account_id: string;
+            /** @enum {string} */
+            status: "scheduled" | "running" | "cooldown" | "disabled";
+            /** Format: int64 */
+            retry_after_seconds: number;
         };
         LibraryImage: {
             /** Format: int64 */
@@ -20184,6 +20339,263 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getRecoveryOverview: {
+        parameters: {
+            query?: {
+                /** @description 可选账号标识筛选条件 */
+                account_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryOverviewResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listRecoveryLedger: {
+        parameters: {
+            query?: {
+                account_id?: string;
+                status?: "attention" | "all" | "pending" | "processing" | "sending" | "sent" | "skipped" | "superseded" | "failed" | "uncertain" | "needs_review";
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryLedgerListResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    resolveRecoveryLedgerEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecoveryLedgerResolveRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryLedgerEntryResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    triggerAccountRecovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryTriggerResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
