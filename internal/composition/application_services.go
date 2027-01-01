@@ -321,6 +321,16 @@ func (services *Services) RefreshRuntimeAccount(ctx context.Context, accountID s
 	return refreshErr
 }
 
+// RefreshRuntimeAccountFirstPage 在账号重连或休眠恢复后仅同步最新一页已售订单（不做缺失订单软删除）。
+func (services *Services) RefreshRuntimeAccountFirstPage(ctx context.Context, accountID string) error {
+	if services == nil || services.orders == nil || services.orders.Refresh == nil {
+		return errors.New("订单运行时同步服务未初始化")
+	}
+	// refreshErr 保存单页增量订单同步失败原因；不向 HTTP 暴露内部细节。
+	_, refreshErr := services.orders.Refresh.RefreshRuntimeAccountFirstPage(ctx, accountID)
+	return refreshErr
+}
+
 // RecoverExpiredCredential 将已确认的会话失效转交给账号运行时恢复。
 func (services *Services) RecoverExpiredCredential(ctx context.Context, accountID string) bool {
 	return services != nil && services.accountRuntime != nil && services.accountRuntime.RecoverExpiredCredential(ctx, accountID)

@@ -101,7 +101,9 @@ type Store struct {
 	ProactiveChat *ProactiveChatOutreach
 	// BuyerAssistant 保存买家侧 AI 采购助手的按会话配置、预算安全阀参数与跟进状态。
 	BuyerAssistant *BuyerAssistantStore
-	AccountTasks   *AccountTaskStore
+	// Recovery 保存账号级断线/休眠恢复进度与入站消息业务处理账本。
+	Recovery     *RecoveryStore
+	AccountTasks *AccountTaskStore
 	Admin          *AdminQueries
 	Analytics      *AnalyticsQueries
 
@@ -196,6 +198,7 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		Chats:                   &ChatStore{DB: db, Dialect: dialect},
 		ProactiveChat:           &ProactiveChatOutreach{DB: db, Dialect: dialect},
 		BuyerAssistant:          &BuyerAssistantStore{DB: db, Dialect: dialect},
+		Recovery:                &RecoveryStore{DB: db, Dialect: dialect},
 		AccountTasks:            &AccountTaskStore{DB: db, Dialect: dialect},
 		Admin:                   &AdminQueries{DB: db},
 		Analytics:               &AnalyticsQueries{DB: db},

@@ -81,19 +81,18 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 	}
 	// automationScheduler、renewalScheduler 分别负责自动化延迟任务和凭证续期扫描。
 	automationScheduler := automation.NewScheduler(runtimeBundle.Automation)
+	// recoveryCoordinator 统一负责账号断线重连/休眠唤醒后的消息与单页订单增量补偿。
+	recoveryCoordinator := buildRecoveryCoordinator(infrastructure, runtimeBundle, automationScheduler, func(ctx context.Context, accountID string) error {
+		if services == nil {
+			return fmt.Errorf("订单运行时同步服务尚未完成装配")
+		}
+		return services.RefreshRuntimeAccountFirstPage(ctx, accountID)
+	})
 	// renewalScheduler 负责账号凭证的定期续期，其运行与停止由生命周期协调器统一拥有。
 	renewalScheduler := renewal.NewScheduler(infrastructure.Store, runtimeBundle.Manager, runtimeBundle.Adapter, infrastructure.Logger, runtimeBundle.Notifier)
-	// component 是按依赖顺序登记的基础后台组件，协调器负责后续取消和等待。
-	for _, component := range []lifecycle.NamedComponent{
-		{Name: "notifier", Component: lifecycle.FuncComponent{StartFunc: func(ctx context.Context) error { runtimeBundle.Notifier.Start(ctx); return nil }, CloseFunc: runtimeBundle.Notifier.WaitContext}},
-		{Name: "account-manager", Component: lifecycle.FuncComponent{StartFunc: runtimeBundle.Manager.StartAll, CloseFunc: runtimeBundle.Manager.StopAllContext}},
-		{Name: "automation-scheduler", Component: lifecycle.FuncComponent{StartFunc: func(ctx context.Context) error { go automationScheduler.Run(ctx); return nil }, CloseFunc: automationScheduler.WaitContext}},
-		{Name: "renewal-scheduler", Component: lifecycle.FuncComponent{StartFunc: func(ctx context.Context) error { go renewalScheduler.Run(ctx); return nil }, CloseFunc: renewalScheduler.StopContext}},
-	} {
-		// addErr 是当前后台组件登记失败原因。
-		if addErr := lifecycleCoordinator.Add(component); addErr != nil {
-			return Runtime{}, fmt.Errorf("登记生命周期组件 %q 失败: %w", component.Name, addErr)
-		}
+	// registerErr 按依赖顺序登记基础后台组件，协调器负责后续取消和等待。
+	if registerErr := registerBaseLifecycleComponents(lifecycleCoordinator, runtimeBundle, recoveryCoordinator, automationScheduler, renewalScheduler); registerErr != nil {
+		return Runtime{}, registerErr
 	}
 	// orderDependencies、orderErr 分别是订单应用服务的仓储适配器及其构造错误。
 	orderDependencies, orderErr := adapter.NewOrderDependencies(infrastructure.Store)
@@ -223,4 +222,40 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 		}
 	}
 	return Runtime{HTTPServer: httpServer, Lifecycle: lifecycleCoordinator}, nil
+}
+
+// registerBaseLifecycleComponents 按启动依赖顺序登记基础后台组件，使协调器逆序优雅关闭。
+func registerBaseLifecycleComponents(coordinator *lifecycle.Coordinator, runtimeBundle *adapter.RuntimeBundle, recoveryCoordinator *adapter.RecoveryCoordinator, automationScheduler *automation.Scheduler, renewalScheduler *renewal.Scheduler) error {
+	// component 是待登记的后台组件项。
+	for _, component := range []lifecycle.NamedComponent{
+		{Name: "notifier", Component: lifecycle.FuncComponent{StartFunc: func(ctx context.Context) error { runtimeBundle.Notifier.Start(ctx); return nil }, CloseFunc: runtimeBundle.Notifier.WaitContext}},
+		{Name: "recovery-coordinator", Component: lifecycle.FuncComponent{StartFunc: recoveryCoordinator.Start, CloseFunc: recoveryCoordinator.CloseContext}},
+		{Name: "account-manager", Component: lifecycle.FuncComponent{StartFunc: runtimeBundle.Manager.StartAll, CloseFunc: runtimeBundle.Manager.StopAllContext}},
+		{Name: "automation-scheduler", Component: lifecycle.FuncComponent{StartFunc: func(ctx context.Context) error { go automationScheduler.Run(ctx); return nil }, CloseFunc: automationScheduler.WaitContext}},
+		{Name: "renewal-scheduler", Component: lifecycle.FuncComponent{StartFunc: func(ctx context.Context) error { go renewalScheduler.Run(ctx); return nil }, CloseFunc: renewalScheduler.StopContext}},
+	} {
+		// addErr 是当前后台组件登记失败原因。
+		if addErr := coordinator.Add(component); addErr != nil {
+			return fmt.Errorf("登记生命周期组件 %q 失败: %w", component.Name, addErr)
+		}
+	}
+	return nil
+}
+
+// buildRecoveryCoordinator 装配断线重连/休眠唤醒恢复协调器并绑定到事件适配器。
+func buildRecoveryCoordinator(infrastructure RuntimeInfrastructure, runtimeBundle *adapter.RuntimeBundle, automationScheduler *automation.Scheduler, syncFirstPage adapter.RecoveryOrderSyncFunc) *adapter.RecoveryCoordinator {
+	// coordinator 是统一协调账号消息与单页订单补偿的运行时组件。
+	coordinator := adapter.NewRecoveryCoordinator(adapter.RecoveryCoordinatorDependencies{
+		Config:              adapter.LoadRecoveryConfigFromEnv(),
+		Store:               infrastructure.Store.Recovery,
+		Roles:               infrastructure.Store.Chats,
+		History:             runtimeBundle.Chat,
+		Lookup:              adapter.NewAccountManagerRecoveryLookup(runtimeBundle.Manager),
+		SyncOrdersFirstPage: syncFirstPage,
+		WakeAutomation:      automationScheduler.TriggerRecoveryScan,
+		Notifier:            runtimeBundle.Notifier,
+		Logger:              infrastructure.Logger,
+	})
+	runtimeBundle.Adapter.SetRecoveryCoordinator(coordinator)
+	return coordinator
 }

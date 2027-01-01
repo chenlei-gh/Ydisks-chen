@@ -142,6 +142,10 @@ type ReplyService struct {
 	reversePricer AIReversePricer
 	// beginTask 由账号生命周期提供，用于登记旁路任务并获取随账号停止取消的运行上下文与完成回调。
 	beginTask func() (context.Context, func(), bool)
+	// replyLedger 可选：入站消息业务处理持久化账本；为空时保留既有无账本行为以兼容旧测试。
+	replyLedger ReplyLedgerStore
+	// connReady 可选：返回账号当前 WebSocket 连接是否可用于补偿发送；为空时不拦截。
+	connReady func() bool
 }
 
 // NewReplyService 构造。
@@ -170,22 +174,39 @@ func newReplyService(cookieID string, store *db.Store, delivery ReplyDelivery, a
 // Handle 收到一条聊天消息：先尝试商品首次回复，再按四级优先级回复。
 // 由 Account 在防抖后调用。返回是否产生了回复。
 func (r *ReplyService) Handle(ctx context.Context, m ChatMessage) error {
-	// 商品首次回复失败只记录日志，不得阻断买家本条消息的正常回复链路。
-	r.handleItemGreeting(ctx, m)
+	return r.HandleWithSource(ctx, m, ReplySourceWS)
+}
+
+// HandleWithSource 统一承载实时 WebSocket 推送与重连/休眠补偿两条入口，共享同一持久化账本原子领取与发送前复核。
+func (r *ReplyService) HandleWithSource(ctx context.Context, m ChatMessage, source string) error {
+	// ledger、proceed、claimErr 尝试原子领取本批消息的回复处理权。
+	ledger, proceed, claimErr := r.claimLedgerBatch(ctx, m, source)
+	if claimErr != nil {
+		return claimErr
+	}
+	if !proceed {
+		return nil
+	}
+	// 仅在实时 WebSocket 消息到达时触发商品首次回复，避免重连补偿重复发欢迎语。
+	if ledger.source != ReplySourceBackfill {
+		r.handleItemGreeting(ctx, m)
+	}
 	// res 用于本次流程后续判断的响应
 	res := r.resolve(ctx, m)
 	if res == nil {
+		r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSkipped, "no_rule")
 		r.logger.DebugContext(ctx, "自动回复未命中任何规则，不回复")
 		return nil
 	}
 	if res.Skip {
+		r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSkipped, "empty_rule")
 		r.logger.DebugContext(ctx, "自动回复命中空回复规则，不发送", "reply_source", res.Source)
 		return nil
 	}
 	// started 是投递开始时刻，用于输出一条消息一行的回复决策摘要耗时。
 	started := time.Now()
 	// err 是本次回复投递失败的原因，非空时不输出成功摘要。
-	if err := r.deliver(ctx, m, res); err != nil {
+	if err := r.deliverWithLedger(ctx, m, res, ledger); err != nil {
 		return err
 	}
 	r.logger.InfoContext(ctx, "自动回复已发送", "reply_source", res.Source, "duration", time.Since(started).Round(time.Millisecond))
@@ -228,20 +249,29 @@ func (r *ReplyService) handleItemGreeting(ctx context.Context, m ChatMessage) {
 // deliver 发送一条已解析的回复：图片优先，文本随后。ReplyOnce 回复使用持久化分段状态，
 // 失败时只重试尚未成功的部分。
 func (r *ReplyService) deliver(ctx context.Context, m ChatMessage, res *ReplyResult) error {
+	return r.deliverWithLedger(ctx, m, res, replyLedgerContext{})
+}
+
+// deliverWithLedger 在执行投递时同步推进账本状态机，确保发送前复核与终态收口一致。
+func (r *ReplyService) deliverWithLedger(ctx context.Context, m ChatMessage, res *ReplyResult, ledger replyLedgerContext) error {
 	if r.delivery == nil {
+		r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSkipped, "no_delivery")
 		return nil
 	}
 	// 自动回复必须在最终投递前从持久化会话行领取资格；没有 chat_id 时不存在可切换的会话级人工模式。
 	if r.store == nil || r.store.Chats == nil {
+		r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSkipped, "no_chat_store")
 		return nil
 	}
 	if strings.TrimSpace(m.ChatID) != "" {
 		// claimed 和 claimErr 决定当前自动回复能否通过持久化人工接管闸门。
 		claimed, claimErr := r.store.Chats.ClaimAutoReply(ctx, r.cookieID, m.ChatID)
 		if claimErr != nil {
+			r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusFailed, "claim_chat_failed")
 			return fmt.Errorf("领取会话自动回复资格: %w", claimErr)
 		}
 		if !claimed {
+			r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSkipped, "manual_takeover")
 			r.logger.DebugContext(ctx, "会话已由人工接管，跳过自动回复", "chat_id", m.ChatID)
 			return nil
 		}
@@ -255,13 +285,15 @@ func (r *ReplyService) deliver(ctx context.Context, m ChatMessage, res *ReplyRes
 		var err error
 		record, claimed, err = r.records(res).ClaimRecord(ctx, r.cookieID, m.ChatID, res.Text != "", res.hasImage())
 		if err != nil {
+			r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusFailed, "claim_once_failed")
 			return fmt.Errorf("领取%s回复发送任务: %w", res.Source, err)
 		}
 		if !claimed {
+			r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSkipped, "already_replied")
 			return nil
 		}
 	}
-	return r.handleWithDelivery(ctx, m, res, record)
+	return r.handleWithDeliveryAndLedger(ctx, m, res, record, ledger)
 }
 
 // records 返回回复使用的一次性投递记录仓储；未指定时为账号默认回复记录。
@@ -274,6 +306,41 @@ func (r *ReplyService) records(res *ReplyResult) onceRecordStore {
 
 // handleWithDelivery 把完整回复交给聊天应用，并把其分段结果同步到 reply_once 状态。
 func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, res *ReplyResult, record db.DefaultReplyRecord) error {
+	return r.handleWithDeliveryAndLedger(ctx, m, res, record, replyLedgerContext{})
+}
+
+// dispatchVerifiedReply 在具备会话锁内复核能力时于锁内复核并推进 sending，否则在发送前串行执行一次相同复核。
+func (r *ReplyService) dispatchVerifiedReply(ctx context.Context, m ChatMessage, res *ReplyResult, message ReplyMessage, ledger replyLedgerContext) (ReplySendResult, error) {
+	// verifiedDelivery 保存投递端可选的会话锁内复核能力。
+	verifiedDelivery, canVerify := r.delivery.(VerifiedReplyDelivery)
+	// needLockGate 判断当前纯文字 AI 或账本回复是否应走会话锁内复核入口。
+	needLockGate := canVerify && (res.Source == aiReplySource || ledger.active()) && strings.TrimSpace(message.Text) != "" && message.ImageURL == "" && message.LibraryImageID == 0 && m.ChatID != "" && r.store != nil && r.store.Chats != nil
+	if needLockGate {
+		// verifyReplyGate 是会话锁内的复核回调：复核人工接管、新己方回复、新买家消息与补偿连接状态并推进 sending。
+		verifyReplyGate := func(vctx context.Context) error {
+			// gateErr 保存发送前四重复核结果。
+			if gateErr := r.verifyBeforeReplySend(vctx, m, ledger); gateErr != nil {
+				return gateErr
+			}
+			return r.markLedgerBatchSending(vctx, ledger)
+		}
+		return verifiedDelivery.SendVerifiedReply(ctx, message, verifyReplyGate)
+	}
+	if ledger.active() {
+		// gateErr 保存非锁内复核路径的发送前拦截原因或持久化推进错误。
+		if gateErr := r.verifyBeforeReplySend(ctx, m, ledger); gateErr != nil {
+			return ReplySendResult{}, gateErr
+		}
+		// markErr 保存推进账本为 sending 时的写入错误。
+		if markErr := r.markLedgerBatchSending(ctx, ledger); markErr != nil {
+			return ReplySendResult{}, markErr
+		}
+	}
+	return r.delivery.SendReply(ctx, message)
+}
+
+// handleWithDeliveryAndLedger 在调用平台发送前执行四重复核与 sending 标记，并在结束后收口账本状态。
+func (r *ReplyService) handleWithDeliveryAndLedger(ctx context.Context, m ChatMessage, res *ReplyResult, record db.DefaultReplyRecord, ledger replyLedgerContext) error {
 	// sendText、sendQuote 是本次真正交给聊天应用的可见文字与可执行报价；
 	// 只用局部变量保存，不改写调用方传入的 res，避免与复用同一结果指针的调用方产生别名副作用。
 	sendText, sendQuote := res.Text, res.AutoPriceQuote
@@ -297,32 +364,11 @@ func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, re
 		message.Text = ""
 	}
 	if strings.TrimSpace(message.Text) == "" && strings.TrimSpace(message.ImageURL) == "" && message.LibraryImageID == 0 {
+		r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSkipped, "empty_message")
 		return nil
 	}
-	// sent、sendErr 保存消息页面完整发送入口返回的分段确认和错误。
-	var sent ReplySendResult
-	// sendErr 保存消息投递或锁内复核返回的发送错误。
-	var sendErr error
-	// verifiedDelivery 保存投递端可选的会话锁内复核能力；canVerify 表示该能力是否存在。
-	verifiedDelivery, canVerify := r.delivery.(VerifiedReplyDelivery)
-	// 纯 AI 文字回复且会话维度齐全时，在会话锁内最终复核人工接管状态，避免模型生成期间人工切换被越过。
-	if canVerify && res.Source == aiReplySource && strings.TrimSpace(message.Text) != "" && message.ImageURL == "" && message.LibraryImageID == 0 && m.ChatID != "" && r.store != nil && r.store.Chats != nil {
-		// verifyReplyGate 是会话锁内的只读复核回调：不修改会话行，仅在人工接管时返回取消哨兵。
-		verifyReplyGate := func(vctx context.Context) error {
-			// allowed 和 verifyErr 保存数据库中当前 auto_reply_mode 复核结果。
-			allowed, verifyErr := r.store.Chats.IsAutoReplyAllowed(vctx, r.cookieID, m.ChatID)
-			if verifyErr != nil {
-				return verifyErr
-			}
-			if !allowed {
-				return errReplyGateClosed
-			}
-			return nil
-		}
-		sent, sendErr = verifiedDelivery.SendVerifiedReply(ctx, message, verifyReplyGate)
-	} else {
-		sent, sendErr = r.delivery.SendReply(ctx, message)
-	}
+	// sent、sendErr 保存消息投递确认结果与发送或复核拦截错误。
+	sent, sendErr := r.dispatchVerifiedReply(ctx, m, res, message, ledger)
 	if sent.ImageSent && !record.ImageSent && res.ReplyOnce && m.ChatID != "" {
 		// markErr 保存图片分段状态持久化结果。
 		if markErr := r.records(res).MarkPartSent(ctx, r.cookieID, m.ChatID, "image"); markErr != nil {
@@ -339,20 +385,34 @@ func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, re
 	}
 	if sendErr != nil {
 		if errors.Is(sendErr, errReplyGateClosed) {
+			r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSkipped, "manual_takeover")
 			r.logger.DebugContext(ctx, "会话已切换人工接管，取消本次 AI 自动回复", "chat_id", m.ChatID)
 			return nil
 		}
+		if errors.Is(sendErr, errReplySuperseded) {
+			r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSuperseded, "superseded")
+			r.logger.DebugContext(ctx, "发送前检测到更新的消息或人工回复，取消过期批次", "chat_id", m.ChatID)
+			return nil
+		}
+		if errors.Is(sendErr, errReplyConnUnavailable) {
+			r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusFailed, "conn_unavailable")
+			r.logger.DebugContext(ctx, "补偿发送前 WebSocket 连接已断开，留待下次重连", "chat_id", m.ChatID)
+			return sendErr
+		}
 		r.logger.ErrorContext(ctx, "通过聊天应用发送回复失败", "err", sendErr)
 		if sent.Uncertain {
+			r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusUncertain, classifyLedgerErrorKind(sendErr))
 			r.markReplyUncertain(ctx, res, m, sendErr)
 			return sendErr
 		}
+		r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusFailed, classifyLedgerErrorKind(sendErr))
 		// persistErr 保存确定未发送状态写入错误。
 		if persistErr := r.markReplyFailure(ctx, res, m, sendErr); persistErr != nil {
 			return errors.Join(sendErr, persistErr)
 		}
 		return sendErr
 	}
+	r.finishLedgerBatch(ctx, ledger, db.ReplyLedgerStatusSent, "")
 	// 平台已确认文字发送成功后才落库对话历史与销售记忆；
 	// 落库失败只记错误日志不向上返回可重试错误，避免对买家重复发送第二条消息。
 	if sent.TextSent {

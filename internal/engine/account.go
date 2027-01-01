@@ -383,6 +383,10 @@ func New(cfg Config) *Account {
 			a.reply = NewReplyService(cfg.CookieID, cfg.Store, cfg.ReplyDelivery, nil, aiReplier, logger)
 			a.reply.reversePricer = cfg.AIReversePricer
 			a.reply.beginTask = a.lifecycle.beginTask
+			if cfg.Store.Recovery != nil {
+				a.reply.replyLedger = cfg.Store.Recovery
+			}
+			a.reply.connReady = a.AutomationReady
 		}
 		if buyerAssistant == nil && cfg.Store.BuyerAssistant != nil && cfg.ReplyDelivery != nil {
 			// delivery 是自动回复发送端口的窄核验文字发送能力；ok 表示当前实现支持在会话锁内复核后发送。

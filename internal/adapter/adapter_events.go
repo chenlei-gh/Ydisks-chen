@@ -568,9 +568,13 @@ func (a *Adapter) OnCredentialUpdated(ctx context.Context, cookieID string) {
 	a.wakeCredentialBlockedAutomation(ctx, cookieID)
 }
 
-// OnTransportReady 在 WS 注册完成后立即唤醒发送前明确未执行的任务。
+// OnTransportReady 在 WS 注册完成后立即唤醒发送前明确未执行的任务，并异步调度断线恢复补偿。
 func (a *Adapter) OnTransportReady(ctx context.Context, cookieID string) {
 	a.wakeCredentialBlockedAutomation(ctx, cookieID)
+	// coordinator 是组合根装配的可选恢复协调器，未装配时保持空操作。
+	if coordinator := a.recoveryCoordinator(); coordinator != nil {
+		coordinator.Schedule(cookieID, "transport_ready")
+	}
 }
 
 // OnInitialTransportReady 在单个账号运行实例首次 WebSocket 注册完成后同步订单快照。

@@ -91,6 +91,30 @@ type Adapter struct {
 	passwordResults map[string]*passwordRenewalResult
 	// sellerMobileTakeover 控制卖家手机人工消息是否自动把会话切到人工接管；它只在构造期读取环境变量，运行中不可变。
 	sellerMobileTakeover bool
+	// recoveryMu 仅保护可选的断线重连恢复协调器指针；不在持锁时调用 Schedule 或做 I/O。
+	recoveryMu sync.RWMutex
+	// recovery 是组合根在账号管理器启动前装配的统一断线恢复协调器。
+	recovery *RecoveryCoordinator
+}
+
+// SetRecoveryCoordinator 绑定可选的断线重连恢复协调器；仅在进程启动前由组合根调用。
+func (a *Adapter) SetRecoveryCoordinator(coordinator *RecoveryCoordinator) {
+	if a == nil {
+		return
+	}
+	a.recoveryMu.Lock()
+	a.recovery = coordinator
+	a.recoveryMu.Unlock()
+}
+
+// recoveryCoordinator 安全读取已装配的恢复协调器引用。
+func (a *Adapter) recoveryCoordinator() *RecoveryCoordinator {
+	if a == nil {
+		return nil
+	}
+	a.recoveryMu.RLock()
+	defer a.recoveryMu.RUnlock()
+	return a.recovery
 }
 
 // passwordRenewalResult 是同账号并发续期调用共享的完成信号与最终成功状态。

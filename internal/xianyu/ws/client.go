@@ -80,6 +80,13 @@ type Conn struct {
 	syncRerun bool
 	// bg 登记同步恢复 goroutine，Close 负责 Wait。
 	bg sync.WaitGroup
+
+	// nowFunc 是可选的墙钟采样函数，仅用于离线测试注入可控时间；为空时使用 time.Now。
+	nowFunc func() time.Time
+	// suspendThreshold 是可选的休眠跳跃阈值，仅用于测试或显式配置覆盖；零值读取 WS_SUSPEND_THRESHOLD_SECONDS。
+	suspendThreshold time.Duration
+	// onClockRollback 是可选的时间大幅回拨回调；只上报事件分类，不得推进恢复进度或阻塞心跳。
+	onClockRollback func(delta time.Duration)
 }
 
 // incomingFrame 用于本次流程后续判断的incomingFrame
@@ -660,51 +667,6 @@ func (c *Conn) recordParsedIncoming(data []byte, parsed map[string]any) {
 		parsedJSON = string(normalized)
 	}
 	recorder("in", string(data), parsedJSON, "json", "")
-}
-
-// HeartbeatLoop 对齐官网：注册后以固定 15 秒节拍发送 /!，即使上一请求仍在
-// 等待也不推迟下一次；任一请求失败或 30 秒无响应即结束连接。官网只以
-// Promise 是否 reject 判断心跳，不因已收到的非 200 响应主动断线。
-// HeartbeatLoop 封装HeartbeatLoop业务协调。
-func (c *Conn) HeartbeatLoop(ctx context.Context, interval time.Duration) error {
-	c.ensureReadPump()
-	// heartbeatCtx、cancel 用于本次流程后续判断的heartbeatCtx、cancel
-	heartbeatCtx, cancel := context.WithCancel(ctx)
-	// heartbeatWG 登记本循环启动的心跳请求 goroutine；defer 后进先出，返回前先 cancel 再 Wait，保证不遗留。
-	var heartbeatWG sync.WaitGroup
-	defer heartbeatWG.Wait()
-	defer cancel()
-	// ticker 用于本次流程后续判断的ticker
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	// heartbeatErr 用于本次流程后续判断的heartbeatErr
-	heartbeatErr := make(chan error, 1)
-	for {
-		select {
-		case <-heartbeatCtx.Done():
-			return heartbeatCtx.Err()
-		case <-c.readDone:
-			return c.connectionReadError()
-		case // err 用于本次流程后续判断的err
-		err := <-heartbeatErr:
-			_ = c.Close()
-			return fmt.Errorf("心跳响应失败: %w", err)
-		case <-ticker.C:
-			heartbeatWG.Add(1)
-			go func() {
-				defer heartbeatWG.Done()
-				// err 用于本次流程后续判断的err
-				_, err := c.request(heartbeatCtx, "/!", map[string]any{}, nil, heartbeatResponseTimeout)
-				if err == nil || heartbeatCtx.Err() != nil {
-					return
-				}
-				select {
-				case heartbeatErr <- err:
-				default:
-				}
-			}()
-		}
-	}
 }
 
 // ReceiveLoop 消费 readPump 分发的 Push。响应帧永远不会进入这里，因此不会被

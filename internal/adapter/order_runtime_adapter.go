@@ -165,6 +165,14 @@ func (adapter OrderRuntimeAdapter) FetchSoldOrders(ctx context.Context, detail *
 	return adapter.runtime.FetchSoldOrders(ctx, detail)
 }
 
+// FetchSoldOrdersFirstPage 仅拉取最新一页已售订单（pageSize=30）供断线重连后的增量补偿，并强制标记为不完整快照。
+func (adapter OrderRuntimeAdapter) FetchSoldOrdersFirstPage(ctx context.Context, detail *orderapp.PlatformRuntimeData) (orderapp.RefreshSoldFetchResult, error) {
+	if adapter.runtime == nil {
+		return orderapp.RefreshSoldFetchResult{}, errors.New("订单运行时未初始化")
+	}
+	return adapter.runtime.FetchSoldOrdersFirstPage(ctx, detail)
+}
+
 // FetchSoldOrdersPaged 调用平台已售订单接口并逐页交给 onPage 提交，使取消或超时不丢失已完成页。
 func (adapter OrderRuntimeAdapter) FetchSoldOrdersPaged(ctx context.Context, detail *orderapp.PlatformRuntimeData, onPage orderapp.RefreshSoldPageHandler) (orderapp.RefreshSoldFetchResult, error) {
 	if adapter.runtime == nil {
