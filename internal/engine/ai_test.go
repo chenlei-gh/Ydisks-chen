@@ -330,14 +330,14 @@ func TestAIReply_SuccessReturnsContent(t *testing.T) {
 	ctx := context.Background()
 	// srv 用于本次流程后续判断的srv
 	srv := mockOpenAIServer(t, 0, "你好，在的哦")
-	s.DB.ExecContext(ctx, `INSERT INTO ai_reply_settings (cookie_id, ai_enabled, custom_prompts) VALUES ('cid', 1, '')`)
+	s.DB.ExecContext(ctx, `INSERT INTO ai_reply_settings (cookie_id, ai_enabled, ai_mode, custom_prompts) VALUES ('cid', 1, 'full_service', '')`)
 	s.Settings.Set(ctx, "ai_api_key", "sk-test")
 	s.Settings.Set(ctx, "ai_api_url", srv.URL)
 
 	// a 用于本次流程后续判断的a
 	a := NewAIReplier("cid", s, nil)
 	// res、err 用于本次流程后续判断的res、err
-	res, err := a.Reply(ctx, chatMsg("最低多少钱", "item1", "chat1"))
+	res, err := a.Reply(ctx, chatMsg("在吗", "item1", "chat1"))
 	if err != nil {
 		t.Fatalf("成功调用不应报错: %v", err)
 	}
@@ -626,8 +626,8 @@ func TestAIReplyTracksBargainRoundsAndBlocksUnsafePrice(t *testing.T) {
 	// srv 用于本次流程后续判断的srv
 	srv := mockOpenAIServer(t, 0, "可以，80 元成交")
 	s.DB.ExecContext(ctx, `INSERT INTO ai_reply_settings
-		(cookie_id,ai_enabled,max_discount_percent,max_discount_amount,max_bargain_rounds,custom_prompts)
-		VALUES ('cid',1,10,20,1,'')`)
+		(cookie_id,ai_enabled,auto_adjust_price_enabled,max_discount_percent,max_discount_amount,max_bargain_rounds,custom_prompts)
+		VALUES ('cid',1,1,10,20,1,'')`)
 	s.DB.ExecContext(ctx, `INSERT INTO item_info
 		(cookie_id,item_id,item_title,item_price,item_description) VALUES ('cid','item1','商品','100','描述')`)
 	s.Settings.Set(ctx, "ai_api_key", "sk-test")

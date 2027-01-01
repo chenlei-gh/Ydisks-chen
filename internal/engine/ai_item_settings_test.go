@@ -153,8 +153,8 @@ func TestAIReplyItemEnabledWithoutAccountConfigUsesBargainOnlyDefaults(t *testin
 	if !strings.Contains(body, "含原装电池，不含存储卡") || !strings.Contains(body, "item_context") {
 		t.Fatalf("商品专属资料必须随提示词发送: %s", body)
 	}
-	if !strings.Contains(body, "不可覆盖的价格安全规则") {
-		t.Fatalf("砍价消息必须带价格安全规则: %s", body)
+	if !strings.Contains(body, "价格调整需人工确认") {
+		t.Fatalf("砍价消息在未开启自动改价时必须带人工确认价格指令: %s", body)
 	}
 }
 
@@ -279,11 +279,11 @@ func TestAIReplyPriceSafetyRules(t *testing.T) {
 		wantQuoteCents int64
 	}{
 		{"正文越界且允许改价则提案为最低价", "行，50 元给你。", true, false, "90.00 元", 9000},
-		{"正文越界但不允许改价则无提案", "行，50 元给你。", false, false, "90.00 元", 0},
+		{"正文越界但不允许改价则统一转人工确认", "行，50 元给你。", false, false, "改价需要人工确认", 0},
 		{"结构化报价越界即使正文合法也被拦截", "可以，90 元成交。 [[AUTO_PRICE:50.00]]", true, false, "90.00 元", 9000},
 		{"结构化报价高于原价被拦截", "可以，90 元成交。 [[AUTO_PRICE:120.00]]", true, false, "90.00 元", 9000},
 		{"合法报价按模型价生成提案", "可以，95 元成交。 [[AUTO_PRICE:95.00]]", true, false, "95 元", 9500},
-		{"合法报价但不允许改价则无提案", "可以，95 元成交。 [[AUTO_PRICE:95.00]]", false, false, "95 元", 0},
+		{"合法报价但不允许改价则统一转人工确认", "可以，95 元成交。 [[AUTO_PRICE:95.00]]", false, false, "改价需要人工确认", 0},
 		{"报价等于原价不生成改价提案", "原价 100 元，不能再少了。 [[AUTO_PRICE:100.00]]", true, false, "100 元", 0},
 		{"模型回复为空不发送", "   ", true, true, "", 0},
 	}

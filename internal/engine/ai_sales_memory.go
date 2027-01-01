@@ -212,9 +212,11 @@ func parseSalesModelPayload(content string) (salesModelPayload, bool) {
 func (a *AIReplierImpl) aiExchangeCommit(m ChatMessage, defaultBargainCount int, defaultIsBargain bool, extra func(context.Context, string, *AIPriceQuoteProposal) error) func(context.Context, string, *AIPriceQuoteProposal) error {
 	return func(ctx context.Context, deliveredText string, quote *AIPriceQuoteProposal) error {
 		// exchangeErr 保存对话历史落库错误；即便失败也继续尝试更新销售记忆，避免两边状态不一致扩大。
+		// deliveredText 由投递层在发送前安全阀改写并经平台确认后传入，这里必须原样落库以保证历史与买家所见一致；
+		// 否则在「非价格承诺改写导致 sendQuote 被清空但保留报价句」的场景下，二次扫描会误把已发出的报价句改写掉。
 		var exchangeErr error
 		if m.ChatID != "" && m.ItemID != "" {
-			exchangeErr = a.persistAIExchange(ctx, m, deliveredText, quote != nil, defaultBargainCount, defaultIsBargain)
+			exchangeErr = a.persistDeliveredAIExchange(ctx, m, deliveredText, defaultBargainCount, defaultIsBargain)
 		}
 		// extraErr 保存会话销售记忆更新错误；只记录日志、不触发上层重发。
 		var extraErr error

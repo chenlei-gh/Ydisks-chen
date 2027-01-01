@@ -11,15 +11,15 @@ import (
 // 而不是模型原文。历史若记原文，模型会在后续轮次读到自己从未发出的承诺，并据此认为已经让过价而继续让价。
 func TestPersistAIExchangeStoresGuardedText(t *testing.T) {
 	// replier、ctx 是模型固定返回「可以便宜」承诺话术的砍价回复器及其上下文；
-	// 账号关闭自动改价，因此该承诺无授权报价豁免，必须被改写。
+	// 账号关闭自动改价，因此 Reply 阶段统一转人工确认，persistAIExchange 仍负责对直接传入的原文做安全阀兜底。
 	replier, ctx := setupBargainAI(t, "可以便宜一点，95 元吧。", false)
-	// result 是本次回复结果；ReplyResult.Text 必须保持模型原文不动，只有落库文本被改写。
+	// result 是本次回复结果；关闭自动改价时 Reply 不得返回未经授权的「可以便宜」承诺。
 	result, err := replier.Reply(ctx, chatMsg("能便宜点吗", "item-b", "chat-persist-guard"))
 	if err != nil || result == nil {
 		t.Fatalf("回复必须成功：result=%+v err=%v", result, err)
 	}
-	if !strings.Contains(result.Text, "可以便宜") {
-		t.Fatalf("返回给上层的文本必须保持模型原文，实际=%q", result.Text)
+	if strings.Contains(result.Text, "可以便宜") || !strings.Contains(result.Text, "改价需要人工确认") {
+		t.Fatalf("关闭自动改价时 Reply 应统一转人工确认且不含承诺词，实际=%q", result.Text)
 	}
 	// 未经平台确认发送成功前，历史表必须保持为空，避免模型读到自己从未发出的承诺。
 	beforeSend, beforeErr := replier.store.AIReply.ConversationHistory(ctx, "cid", "chat-persist-guard", "item-b", 10)
@@ -29,13 +29,15 @@ func TestPersistAIExchangeStoresGuardedText(t *testing.T) {
 	if result.aiCommit == nil {
 		t.Fatal("回复结果必须携带发送成功后的提交回调")
 	}
-	// sent 是 reply.go 发送前对同一原文跑安全阀后实际发给买家的可见文字。
-	sent, sentHits := applyPromiseGuard(result.Text, result.AutoPriceQuote != nil)
+	// rawReply 是直接传入 persistAIExchange 的未改写承诺原文；sent 是预期改写后的安全文本。
+	rawReply := "可以便宜一点，95 元吧。"
+	// sent 是改写后的安全文本，sentHits 是命中的承诺类别列表。
+	sent, sentHits := applyPromiseGuard(rawReply, false)
 	if len(sentHits) == 0 {
 		t.Fatalf("模型原文应命中价格类承诺，实际命中=%v", sentHits)
 	}
-	// commitErr 保存平台确认发送后提交已改写安全文本到历史记录的结果。
-	commitErr := result.aiCommit(ctx, sent, result.AutoPriceQuote)
+	// commitErr 验证 persistAIExchange 内部幂等安全阀仍会把未改写原文替换为安全话术落库。
+	commitErr := replier.persistAIExchange(ctx, chatMsg("能便宜点吗", "item-b", "chat-persist-guard"), rawReply, false, 1, true)
 	if commitErr != nil {
 		t.Fatalf("发送成功后提交历史失败：%v", commitErr)
 	}

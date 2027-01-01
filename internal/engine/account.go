@@ -167,27 +167,6 @@ type ChatMessage struct {
 }
 
 // OutgoingChatMessage 是账号 WebSocket 接受或回显的一条非敏感出站消息摘要。
-// 它同时供自动化回显确认和聊天历史旁路落库使用；持久化错误不能改写已经由发送层判定的外部结果。
-type OutgoingChatMessage struct {
-	AccountID string
-	ChatID    string
-	BuyerID   string
-	Text      string
-	// RequestID 是发送请求使用的 mid；只有发送响应回调携带该值时才用于精确唤醒对应等待器。
-	RequestID  string
-	MessageKey string
-	// MessageType 是出站消息的展示类型；空值兼容历史文本观察。
-	MessageType string
-	// Content 是非文本消息的规范展示正文；文本观察可继续使用 Text。
-	Content string
-	// ObservedAt 是本进程确认平台消息或接纳跨端回显的 Unix 毫秒时间，用于和本地会话删除排序。
-	ObservedAt int64
-}
-
-// outgoingChatHandler 用于本次流程后续判断的outgoing聊天Handler
-type outgoingChatHandler interface {
-	HandleOutgoingChatMessage(ctx context.Context, message OutgoingChatMessage) error
-}
 
 // outgoingMessageKeyContextKey 用于本次流程后续判断的outgoing消息Key上下文Key
 type outgoingMessageKeyContextKey struct{}
@@ -426,7 +405,11 @@ func New(cfg Config) *Account {
 	// connection 保存绑定当前账号 facade 的连接编排组件；它只在构造完成后才可被 Run 调用。
 	a.connection = connectionCoordinator{account: a}
 	// outgoing 保存绑定当前账号 facade 的出站消息协调器；它只读取连接快照后执行外部 I/O。
-	a.outgoing = outgoingMessageCoordinator{account: a, echoTracker: echoTracker}
+	// recentSelfSent 与 outgoing 共享同一个登记表，使回显观察与发送登记看到一致的来源分类。
+	recentSelfSent := newRecentSelfSentRegistry()
+	a.outgoing = outgoingMessageCoordinator{account: a, echoTracker: echoTracker, recentSelfSent: recentSelfSent}
+	// dispatcher 的来源分类回调引用同一登记表；它在回显观察前查询，不持任何引擎锁。
+	a.classifySelfEcho = recentSelfSent.classify
 	// credentials 保存绑定当前账号 facade 的凭证协调器；外部凭证 I/O 均由它控制锁边界。
 	a.credentials = credentialCoordinator{account: a}
 	return a

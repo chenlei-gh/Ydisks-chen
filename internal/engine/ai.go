@@ -133,7 +133,17 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 		return nil, fmt.Errorf("读取 AI 对话历史失败: %w", err)
 	}
 	history = boundAIConversationHistory(history, m.Text)
-	if isBargain {
+	// floorCents 在复述和新报价间共享同一次成本读取。
+	floorCents := int64(0)
+	if itemPrice > 0 && cfg.AutoAdjustPriceEnabled {
+		floorCents, _ = a.costFloorCents(ctx, m.ItemID)
+	}
+	// settled、planErr 优先核对已发报价和当前改价权限，避免重复生成让价任务。
+	settled, planErr := a.sellerPricePlan(ctx, m, cfg, itemPrice, floorCents, isBargain)
+	if planErr != nil {
+		return nil, planErr
+	}
+	if isBargain && !priceFollowUp.MatchString(m.Text) {
 		bargainCount++
 	}
 	// withinBargainLimit 用于本次流程后续判断的withinBargain上限
@@ -141,7 +151,7 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 	// strategyEnabled 表示本轮是否走三段式议价；只在确实进入议价轮时读取开关，
 	// 非议价消息保持零额外读取，开关关闭时下方既有话术与价格安全路径逐字节不变。
 	strategyEnabled := false
-	if isBargain {
+	if isBargain && settled.Action == "" {
 		strategyEnabled = a.bargainStrategyEnabled(ctx)
 	}
 	if strategyEnabled {
@@ -150,11 +160,7 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 		intent := a.extractBuyerIntent(withIntentBudget(ctx), m, aiCfg, cfg, 0)
 		// discountMinimum 是仅按账号折扣上限算出的原始最低价；超过砍价轮次时等于商品标价。
 		discountMinimum := minimumAllowedPrice(itemPrice, cfg.MaxDiscountPercent, cfg.MaxDiscountAmount, withinBargainLimit)
-		// floorCents 是该上架商品关联采购单冻结的成本底价（整数分）；0 表示底价不生效。
-		floorCents := int64(0)
-		if itemPrice > 0 {
-			floorCents, _ = a.costFloorCents(ctx, m.ItemID)
-		}
+
 		// outcome 是规划器对动作、可见价格与可执行报价的确定性裁决；授权价与底价都不进入任何提示词区域。
 		outcome := planBargainReply(intent, itemPrice, discountMinimum, floorCents, bargainCount, cfg)
 		return &ReplyResult{Text: outcome.Text, AutoPriceQuote: outcome.Quote, aiCommit: a.aiExchangeCommit(m, bargainCount, true, nil)}, nil
@@ -165,7 +171,9 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 		cfg.MaxDiscountPercent, cfg.MaxDiscountAmount, cfg.MaxBargainRounds, bargainCount, cfg.AutoAdjustPriceEnabled,
 		aiMode, isBargainMessage,
 	)
-	if !withinBargainLimit {
+	if settled.Action != "" {
+		systemPrompt = strings.TrimSuffix(buildSystemPrompt(cfg.CustomPrompts, itemTitle, itemPrice, itemDesc, itemSettings.Context, itemSettings.SyncedContext, 0, 0, 0, 0, false, "full_service", false), fullServiceCommitmentRule) + "\n" + priceDirective(settled) + "只回答其余商品问题，价格结论由系统补充。"
+	} else if !withinBargainLimit {
 		systemPrompt += "\n当前买家已经超过最大砍价轮次。不得继续降价，只能礼貌说明价格不再优惠。"
 	}
 
@@ -181,47 +189,14 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 	}
 	// reply 用于本次流程后续判断的回复
 	reply, markerPrice, markerOK := extractExecutableOffer(strings.TrimSpace(resp.Choices[0].Message.Content))
+	if settled.Action != "" {
+		return &ReplyResult{Text: settledSellerText(reply, settled, isBargain), aiCommit: a.aiExchangeCommit(m, bargainCount, isBargain, nil)}, nil
+	}
 	if reply == "" {
 		return nil, nil
 	}
-	// quote 是仅在商家开启真实改价且模型结构化报价通过校验时返回的执行提案。
-	var quote *AIPriceQuoteProposal
-	if isBargain {
-		// discountMinimum 是仅按账号折扣上限算出的原始最低价；超过砍价轮次时等于商品标价。
-		discountMinimum := minimumAllowedPrice(itemPrice, cfg.MaxDiscountPercent, cfg.MaxDiscountAmount, withinBargainLimit)
-		// floorCents 是该上架商品关联采购单冻结的成本底价（整数分）；floorFound 为假时底价不生效。
-		// 商品标价读取失败时保持底价不生效，避免为标价未知的商品开启原本关闭的报价扫描。
-		// floorCents、floorFound 保存底价端口的读取结果。
-		floorCents, floorFound := int64(0), false
-		if itemPrice > 0 {
-			floorCents, floorFound = a.costFloorCents(ctx, m.ItemID)
-		}
-		// minimumPrice 是本轮议价的最终下界，取折扣最低价与成本底价中较大者，保证报价不跌破成本。
-		// 底价以整数分保存，仅在参与下界比较时换算为元，避免底价在提示词或日志中出现。
-		minimumPrice := discountMinimum
-		if floorFound {
-			minimumPrice = math.Max(discountMinimum, float64(floorCents)/100)
-		}
-		// markerUnsafe 表示结构化报价突破最低价或高于商品标价，必须和正文越界同样拦截。
-		markerUnsafe := markerOK && (markerPrice+0.0001 < minimumPrice || markerPrice > itemPrice+0.0001)
-		if // offered、unsafe 用于本次流程后续判断的offered、unsafe
-		offered, unsafe := unsafeOfferedPrice(reply, minimumPrice); unsafe || markerUnsafe {
-			if markerUnsafe {
-				offered = markerPrice
-			}
-			a.logger.Warn("AI 报价低于允许最低价，使用安全回复", "offered", offered, "minimum", minimumPrice)
-			if minimumPrice >= itemPrice || !withinBargainLimit {
-				reply = "抱歉，当前价格已经是最低价，暂时不能再优惠了。"
-			} else {
-				reply = fmt.Sprintf("可以优惠的最低价格是 %.2f 元，低于这个价格暂时无法成交。", minimumPrice)
-				if cfg.AutoAdjustPriceEnabled {
-					quote = &AIPriceQuoteProposal{PriceCents: priceToCents(minimumPrice)}
-				}
-			}
-		} else if cfg.AutoAdjustPriceEnabled && markerOK && markerPrice > 0 && markerPrice+0.0001 < itemPrice && replyContainsOfferedPrice(reply, markerPrice) {
-			quote = &AIPriceQuoteProposal{PriceCents: priceToCents(markerPrice)}
-		}
-	}
+	// reply、quote 是完成最低价下界与未授权商品价拦截后的最终回复与可执行报价提案。
+	reply, quote := a.finalizeStandardReply(reply, markerPrice, markerOK, itemPrice, floorCents, withinBargainLimit, isBargain, cfg)
 	return &ReplyResult{Text: reply, AutoPriceQuote: quote, aiCommit: a.aiExchangeCommit(m, bargainCount, isBargain, nil)}, nil
 }
 
@@ -233,11 +208,6 @@ func (a *AIReplierImpl) persistAIExchange(ctx context.Context, m ChatMessage, re
 	if m.ChatID == "" || m.ItemID == "" {
 		return nil
 	}
-	// intent 是本轮买家消息记入历史的意图类别，仅区分成交价议价与普通咨询。
-	intent := "chat"
-	if isBargain {
-		intent = "bargain"
-	}
 	// persisted 是承诺安全阀改写后的最终可见文字；未命中任何承诺时等于 reply 原文。
 	// guardHits 是本次命中的承诺类别，仅用于判定是否发生改写，不写入历史也不进入任何对外报文。
 	persisted, guardHits := applyPromiseGuard(reply, quoteAuthorized)
@@ -245,9 +215,24 @@ func (a *AIReplierImpl) persistAIExchange(ctx context.Context, m ChatMessage, re
 		a.logger.Warn("AI 回复命中承诺安全阀，历史按改写后文本落库", "chat_id", m.ChatID, "item_id", m.ItemID, "categories", guardHits)
 	}
 	// err 保存写入对话历史失败的原因；失败必须上抛，由上层降级到默认回复而不是静默丢弃本轮历史。
+	return a.persistDeliveredAIExchange(ctx, m, persisted, bargainCount, isBargain)
+}
+
+// persistDeliveredAIExchange 把平台已经确认发出的回复文本原样写入对话历史，不再二次改写。
+// ctx 是独立超时的持久化上下文；m 是聚合后的买家消息；deliveredText 是平台确认发出的可见文字。
+func (a *AIReplierImpl) persistDeliveredAIExchange(ctx context.Context, m ChatMessage, deliveredText string, bargainCount int, isBargain bool) error {
+	if m.ChatID == "" || m.ItemID == "" {
+		return nil
+	}
+	// intent 是本轮买家消息记入历史的意图类别，仅区分成交价议价与普通咨询。
+	intent := "chat"
+	if isBargain {
+		intent = "bargain"
+	}
+	// err 保存写入对话历史失败的原因；失败必须上抛，由上层降级到默认回复而不是静默丢弃本轮历史。
 	if err := a.store.AIReply.AddConversationExchange(ctx, a.cookieID, m.ChatID, m.SenderUserID, m.ItemID,
 		db.AIConversationMessage{Role: "user", Content: m.Text, Intent: intent, BargainCount: bargainCount},
-		db.AIConversationMessage{Role: "assistant", Content: persisted, Intent: "reply", BargainCount: bargainCount},
+		db.AIConversationMessage{Role: "assistant", Content: deliveredText, Intent: "reply", BargainCount: bargainCount},
 	); err != nil {
 		return fmt.Errorf("保存 AI 对话失败: %w", err)
 	}
@@ -617,7 +602,7 @@ func isBargainMessageText(content string) bool {
 	if normalized == "" {
 		return false
 	}
-	if strongBargainMessageRe.MatchString(normalized) {
+	if strongBargainMessageRe.MatchString(normalized) || priceFollowUp.MatchString(normalized) {
 		return true
 	}
 	if serviceAmountMessageRe.MatchString(normalized) {

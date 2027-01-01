@@ -22,6 +22,9 @@ type outgoingMessageCoordinator struct {
 	echoTracker *outgoingEchoTracker
 	// echoWaitTimeout 是测试可覆盖的回显确认预算；生产默认使用固定的有限等待时间。
 	echoWaitTimeout time.Duration
+	// recentSelfSent 登记本进程刚刚发出的出站文本，供回显观察区分本进程消息与卖家手机人工消息。
+	// 它与 echoTracker 相互独立：echoTracker 只服务自动化回显确认，recentSelfSent 只服务来源分类。
+	recentSelfSent *recentSelfSentRegistry
 }
 
 // sendText 使用当前已注册 WebSocket 发送文本，并在平台接受后通知可选的聊天旁路。
@@ -51,19 +54,32 @@ func (c *outgoingMessageCoordinator) sendText(ctx context.Context, chatID, toUse
 	if echoWaiter != nil {
 		sendCtx = ws.WithOutgoingRequestID(sendCtx, requestID)
 	}
+	// origin 按发送上下文把本次消息归类为本进程自动化或本进程普通发送；只有这两类才登记到近期发送表。
+	origin := OutgoingOriginLocal
+	if wantsOutgoingEchoConfirmation(ctx) {
+		origin = OutgoingOriginAutomation
+	}
+	// selfSentToken 必须在 WebSocket 写入前登记：平台回显可能在发送调用返回前到达并被分发器分类，
+	// 登记滞后会把自动化回显误判为卖家手机人工消息。登记只做内存操作，不持任何引擎锁。
+	selfSentToken := c.registerRecentSelfSent(chatID, origin, text)
 	// err 是平台文本发送失败原因；此时调用方按是否确定未发送决定重试或人工核对。
 	if err := conn.SendText(sendCtx, myID, chatID, toUserID, text); err != nil {
 		// classified 保存按平台结果分类后的发送错误，供回显保护策略判断。
 		classified := classifyPlatformSendError(err)
 		if errors.Is(classified, automation.ErrMessageNotSent) {
 			echoWaiter.cancelWithoutLateProtection()
+			// 只有平台明确拒绝写入才撤销登记：消息确定不会到达，也不可能有回显，保留只会污染后续同文分类。
+			c.discardRecentSelfSent(chatID, text, selfSentToken)
 		} else {
 			echoWaiter.cancel()
+			// 写入结果不确定时必须保留登记：消息可能已被平台分发，其迟到回显仍需被判为本进程消息（只写摘要），
+			// 否则会被误判为卖家手机人工消息而把发卡原文写入 AI 上下文。登记会在保留窗口后自动过期。
 		}
 		return classified
 	}
 	// err 是自身回显确认失败原因；失败时必须把发送结果交给上层人工核对。
 	if err := c.confirmOutgoingEcho(ctx, echoWaiter, chatID); err != nil {
+		// 回显未确认不等于未发送：WebSocket 写入已成功，迟到回显可能稍后到达，因此保留登记防止原文误传；由保留窗口负责回收。
 		return err
 	}
 	// observer、ok 是可选出站旁路观察器及其接口匹配结果；旁路失败不能改变平台发送成功结果。
@@ -73,6 +89,7 @@ func (c *outgoingMessageCoordinator) sendText(ctx context.Context, chatID, toUse
 		// err 是旁路持久化或广播失败原因，仅记录脱敏告警。
 		if err := observer.HandleOutgoingChatMessage(ctx, OutgoingChatMessage{
 			AccountID: a.CookieID, ChatID: chatID, BuyerID: toUserID, Text: text, MessageKey: key, ObservedAt: time.Now().UTC().UnixMilli(),
+			Origin: origin, DirectObservation: true,
 		}); err != nil {
 			a.logger.Warn("保存出站聊天旁路失败", "account", a.CookieID, "chat_id", chatID, "err", err)
 		}
@@ -233,6 +250,24 @@ func classifyPlatformSendError(err error) error {
 		return fmt.Errorf("%w: %w", automation.ErrMessageNotSent, err)
 	}
 	return err
+}
+
+// registerRecentSelfSent 在 WebSocket 写入前把文本登记到本进程近期发送表，供回显观察判定来源。
+// chatID 和 text 构成回显匹配键；origin 是本次发送的来源分类。返回登记 token 供失败时撤销；登记只做内存操作，不执行 I/O。
+func (c *outgoingMessageCoordinator) registerRecentSelfSent(chatID, origin, text string) uint64 {
+	if c == nil || c.recentSelfSent == nil {
+		return 0
+	}
+	return c.recentSelfSent.record(chatID, origin, text)
+}
+
+// discardRecentSelfSent 在发送失败或回显确认失败后按 token 精确撤销一条登记，避免幽灵记录污染后续来源分类。
+// token 为零表示未曾登记；撤销只做内存操作，不执行 I/O。
+func (c *outgoingMessageCoordinator) discardRecentSelfSent(chatID, text string, token uint64) {
+	if c == nil || c.recentSelfSent == nil {
+		return
+	}
+	c.recentSelfSent.discard(chatID, text, token)
 }
 
 // currentSenderState 返回可用 WebSocket 与账号 unb 身份快照；持锁范围只覆盖快照读取。

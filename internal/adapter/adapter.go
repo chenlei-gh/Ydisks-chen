@@ -89,6 +89,8 @@ type Adapter struct {
 	passwordResultMu sync.Mutex
 	// passwordResults 保存正在执行的协议续期结果，后到调用方可等待同一账号的结果。
 	passwordResults map[string]*passwordRenewalResult
+	// sellerMobileTakeover 控制卖家手机人工消息是否自动把会话切到人工接管；它只在构造期读取环境变量，运行中不可变。
+	sellerMobileTakeover bool
 }
 
 // passwordRenewalResult 是同账号并发续期调用共享的完成信号与最终成功状态。
@@ -132,16 +134,17 @@ func newAdapter(store *db.Store, bm *browser.Manager, logger *slog.Logger, order
 		orderDetails = NewOrderDetailCoordinator(logger)
 	}
 	return &Adapter{
-		store:               store,
-		browser:             browserManagerOrNil(bm),
-		logger:              logger,
-		credentialWake:      newCredentialWakeService(store),
-		cooldown:            renewal.GlobalCooldown,
-		captchaReq:          mtop.NewClient(),
-		orderMTop:           mtop.NewClient(),
-		orderDetails:        orderDetails,
-		passwordCoordinator: accountapp.NewCredentialRefreshCoordinator(),
-		passwordResults:     make(map[string]*passwordRenewalResult),
+		store:                store,
+		browser:              browserManagerOrNil(bm),
+		logger:               logger,
+		credentialWake:       newCredentialWakeService(store),
+		cooldown:             renewal.GlobalCooldown,
+		captchaReq:           mtop.NewClient(),
+		orderMTop:            mtop.NewClient(),
+		orderDetails:         orderDetails,
+		passwordCoordinator:  accountapp.NewCredentialRefreshCoordinator(),
+		passwordResults:      make(map[string]*passwordRenewalResult),
+		sellerMobileTakeover: SellerMobileTakeoverEnabledFromEnv(),
 	}
 }
 

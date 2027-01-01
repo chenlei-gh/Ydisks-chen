@@ -442,6 +442,8 @@ func extractOwnWebSocketEcho(decrypted map[string]any, accountID, cookieStr stri
 		MessageKey:  extractMessageID(decrypted),
 		MessageType: messageType,
 		Content:     content,
+		// PlatformCreatedAt 保留平台记录的消息创建时间，供调度器区分实时回显与历史回放；解析失败时为零。
+		PlatformCreatedAt: extractPlatformMessageCreatedAtMillis(m1),
 	}
 }
 

@@ -10,6 +10,7 @@ package engine
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -46,7 +47,7 @@ const (
 // 固定窗口会把「这个不贵，可以便宜点」里隔着逗号的「不」误当成对「可以便宜」的否定，从而漏放真实承诺；
 // 后缀匹配则只会豁免「不能便宜」「不支持退货」「无法开发票」这类否定词紧贴承诺词的拒绝表述。
 var promiseDenySuffixes = []string{
-	"无法", "没法", "不能", "不会", "没有", "不予", "暂不", "概不", "谢绝",
+	"暂不支持", "不支持", "无法", "没法", "不能", "不会", "没有", "不予", "暂不", "概不", "谢绝",
 	"不", "没", "无", "别", "勿", "非",
 }
 
@@ -67,12 +68,32 @@ type promiseRule struct {
 	safeReply string
 }
 
+// sellerPriceCuePattern 匹配卖家主动给出成交价或最低价的明确措辞，不匹配普通标价、售价描述。
+const sellerPriceCuePattern = `(?:给您|给你|让到|降到|优惠到|便宜到|最低(?:价格|价)?)`
+
+// sellerPriceNumberPattern 匹配非负十进制金额文本；精确到分的校验由 parseQuotedPriceCents 完成。
+const sellerPriceNumberPattern = `\d+(?:\.\d+)?`
+
+// explicitSellerPriceRe 匹配带金额的明确让价表达。
+// 裸数字仅在句末或标点前生效，且必须紧邻让价措辞，因此「给您7天」「最低7天发货」不会成为价格命中。
+var explicitSellerPriceRe = regexp.MustCompile(sellerPriceCuePattern + `\s*(?:按|算|是|为|到)?\s*(?:[¥￥]\s*` + sellerPriceNumberPattern + `(?:\s*(?:元|块))?|` + sellerPriceNumberPattern + `\s*(?:元|块)|` + sellerPriceNumberPattern + `(?:$|[\s，,。.！？；!?]))`)
+
+// quotedProductPriceRe 提取三类报价：货币符号前缀、元/块后缀，以及给您/让到/最低等措辞后的裸数字。
+// 三个捕获组依次对应三类金额的数字部分；服务费用是否排除由金额两侧上下文决定，不能按整句跳过。
+var quotedProductPriceRe = regexp.MustCompile(`(?:[¥￥]\s*(` + sellerPriceNumberPattern + `)|(` + sellerPriceNumberPattern + `)\s*(?:元|块)|` + sellerPriceCuePattern + `\s*(?:按|算|是|为|到)?\s*(?:[¥￥]\s*)?(` + sellerPriceNumberPattern + `)(?:\s*(?:元|块))?)`)
+
 // promiseRules 是承诺安全阀的完整规则表；顺序即优先级，一句内命中多条时取第一条未豁免规则的安全话术。
-// 价格类只匹配明确的让价动词短语，因此「已经是最便宜的了」这类维持价格的表述不会被误判为让价承诺。
+// 价格类只匹配明确的让价动词或带金额的让价措辞，因此普通公开标价和「已经是最便宜的了」不会被误判。
 var promiseRules = []promiseRule{
 	{
 		category:      promiseCategoryPrice,
 		pattern:       regexp.MustCompile(`可以便宜|能便宜|给你便宜|便宜点|便宜些|可以优惠|能优惠|给你优惠|优惠点|少点|少一些|减点|减一些|降价|打折|让价|抹零|少算|算便宜`),
+		exemptByQuote: true,
+		safeReply:     "价格方面我需要确认后回复您。",
+	},
+	{
+		category:      promiseCategoryPrice,
+		pattern:       explicitSellerPriceRe,
 		exemptByQuote: true,
 		safeReply:     "价格方面我需要确认后回复您。",
 	},
@@ -180,6 +201,160 @@ func hasPromiseDenySuffix(prefix string) bool {
 	// suffix 是当前待匹配的否定词后缀。
 	for _, suffix := range promiseDenySuffixes {
 		if strings.HasSuffix(prefix, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// servicePricePrefixRe 判断数字前是否紧邻运费、服务费等服务费用措辞。
+// 匹配不跨过数字或句读，避免同句其他位置出现「运费」时误豁免商品报价。
+var servicePricePrefixRe = regexp.MustCompile(`(?:运费|邮费|快递费|配送费|物流费|服务费|手续费|安装费|补运费|运费补差|偏远地区补差|偏远补差)[^\d，,。.！？；!?\n]{0,8}[¥￥]?\s*$`)
+
+// servicePriceSuffixRe 判断数字及可选元/块后缀后是否直接跟服务费用名称，例如「10元运费」。
+var servicePriceSuffixRe = regexp.MustCompile(`^\s*(?:元|块)?\s*(?:的)?\s*(?:运费|邮费|快递费|配送费|物流费|服务费|手续费|安装费)`)
+
+// bareSellerPriceNonPriceRe 匹配裸数字后的时长、数量、折扣等非价格单位，防止「给您7天」被当成报价。
+var bareSellerPriceNonPriceRe = regexp.MustCompile(`^(?:天|日|小时|分钟|分|秒|周|星期|个月|月|年|号|折|成|人|件|个|台|部|单|次|条|张|本|公里|千克|克|斤|米|cm|kg|ml|%|％)`)
+
+// productPriceAmount 表示一个脱离服务费用上下文的商品报价候选。
+type productPriceAmount struct {
+	// cents 是 exact 为 true 时换算出的非负整数分金额。
+	cents int64
+	// exact 表示文本能否无损换算到分；带非零亚分位或溢出的报价不能视为与任何授权价相等。
+	exact bool
+}
+
+// parseQuotedPriceCents 把非负十进制元金额精确换算为整数分。
+// literal 是正则已提取的数字文本；返回值 exact=false 表示存在非零亚分位、格式异常或 int64 溢出。
+func parseQuotedPriceCents(literal string) (cents int64, exact bool) {
+	// wholeText、fractionText 分别是元和小数部分；hasFraction 表示原文是否含小数点。
+	wholeText, fractionText, hasFraction := strings.Cut(literal, ".")
+	// wholeYuan 是金额的整元部分；parseErr 拒绝空值、非数字和超出 int64 的输入。
+	wholeYuan, parseErr := strconv.ParseInt(wholeText, 10, 64)
+	if parseErr != nil || wholeYuan < 0 {
+		return 0, false
+	}
+	// fractionCents 是最多两位小数对应的分值，额外小数位只有在全部为零时才保持精确。
+	fractionCents := int64(0)
+	if hasFraction {
+		if fractionText == "" || strings.Contains(fractionText, ".") || strings.TrimLeft(fractionText, "0123456789") != "" {
+			return 0, false
+		}
+		if len(fractionText) > 2 && strings.Trim(fractionText[2:], "0") != "" {
+			return 0, false
+		}
+		fractionCents = int64(fractionText[0]-'0') * 10
+		if len(fractionText) > 1 {
+			fractionCents += int64(fractionText[1] - '0')
+		}
+	}
+	// maxCents 是 int64 能表达的最大分值，用于在乘一百之前拒绝溢出。
+	maxCents := int64(^uint64(0) >> 1)
+	if wholeYuan > (maxCents-fractionCents)/100 {
+		return 0, false
+	}
+	return wholeYuan*100 + fractionCents, true
+}
+
+// quotedPriceNumberIsWhole 判断捕获数字没有被截断为更长数字的一部分，也不带正负号。
+// text 是完整回复；start、end 是数字捕获组的半开字节区间。
+func quotedPriceNumberIsWhole(text string, start, end int) bool {
+	if start > 0 {
+		// previous 是数字前的相邻字节，只拦截会改变数值语义的 ASCII 符号。
+		previous := text[start-1]
+		if previous == '.' || previous == '-' || previous == '+' || previous >= '0' && previous <= '9' {
+			return false
+		}
+	}
+	if end < len(text) {
+		// next 是数字后的相邻字节；小数点或数字说明当前捕获不是完整金额。
+		next := text[end]
+		if next == '.' || next >= '0' && next <= '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// bareSellerPriceHasBoundary 判断给您/让到/最低等措辞后的裸数字确实在表达金额。
+// end 是裸数字匹配的结束字节偏移；时长、数量、折扣和计量单位不属于价格。
+func bareSellerPriceHasBoundary(text string, end int) bool {
+	// remainder 是裸数字之后忽略空白的首段文本，用于识别「7天」「8折」等非价格表达。
+	remainder := strings.TrimLeft(text[end:], " \t\r\n")
+	return remainder == "" || !bareSellerPriceNonPriceRe.MatchString(remainder)
+}
+
+// isServiceQuotedPrice 判断金额是否专属于运费、服务费等服务项目。
+// start 是数字起始偏移，end 是整个金额匹配的结束偏移；只检查紧邻上下文，不读取其它句子。
+func isServiceQuotedPrice(text string, start, end int) bool {
+	return servicePricePrefixRe.MatchString(text[:start]) || servicePriceSuffixRe.MatchString(text[end:])
+}
+
+// extractProductPriceAmounts 提取全部非服务商品报价，同时保留无法精确换算的候选以支持失败关闭。
+// text 是待核验回复；返回顺序与原文金额顺序一致，运费等同句混入金额不参与后续比较。
+func extractProductPriceAmounts(text string) []productPriceAmount {
+	// amounts 保存按原文顺序发现的商品报价候选。
+	var amounts []productPriceAmount
+	// match 保存一个金额整体及三个备选数字捕获组的字节下标。
+	for _, match := range quotedProductPriceRe.FindAllStringSubmatchIndex(text, -1) {
+		// numberStart、numberEnd 定位实际数字；numberGroup 标记三类报价中实际命中的捕获组。
+		numberStart, numberEnd, numberGroup := -1, -1, 0
+		// group 是当前检查的数字捕获组序号，范围固定为 1 到 3。
+		for group := 1; group <= 3; group++ {
+			if match[group*2] >= 0 {
+				numberStart, numberEnd, numberGroup = match[group*2], match[group*2+1], group
+				break
+			}
+		}
+		if numberStart < 0 {
+			continue
+		}
+		// matchedText 是包含让价措辞、货币符号或单位的完整金额文本。
+		matchedText := text[match[0]:match[1]]
+		if numberGroup == 3 && !strings.ContainsAny(matchedText, "元块¥￥") && !bareSellerPriceHasBoundary(text, match[1]) {
+			continue
+		}
+		if isServiceQuotedPrice(text, numberStart, match[1]) {
+			continue
+		}
+		if !quotedPriceNumberIsWhole(text, numberStart, numberEnd) {
+			amounts = append(amounts, productPriceAmount{exact: false})
+			continue
+		}
+		// cents、exact 是当前数字文本的整数分结果及精确换算状态。
+		cents, exact := parseQuotedPriceCents(text[numberStart:numberEnd])
+		amounts = append(amounts, productPriceAmount{cents: cents, exact: exact})
+	}
+	return amounts
+}
+
+// priceMismatch 判断卖家回复是否含有既不等于公开标价、也不等于正授权价的商品报价。
+// text 是待发送文本；listCents 是公开标价（分）；authorizedCents 是本轮授权成交价（分），0 表示无授权。
+// 任一非服务报价不相等或无法精确到分即返回 true；无商品报价及只有服务费用时返回 false。
+func priceMismatch(text string, listCents, authorizedCents int64) bool {
+	// amount 是当前待核验的商品报价，服务费用已在提取阶段排除。
+	for _, amount := range extractProductPriceAmounts(text) {
+		if !amount.exact {
+			return true
+		}
+		if amount.cents == listCents || authorizedCents > 0 && amount.cents == authorizedCents {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// containsProductPrice 精确判断文本是否包含指定商品分值，不把运费等服务金额或亚分位四舍五入计入。
+// text 是待检查回复；cents 是目标商品价格（分），负数直接返回 false。
+func containsProductPrice(text string, cents int64) bool {
+	if cents < 0 {
+		return false
+	}
+	// amount 是当前商品报价候选，只有精确到分且分值相等才接受。
+	for _, amount := range extractProductPriceAmounts(text) {
+		if amount.exact && amount.cents == cents {
 			return true
 		}
 	}

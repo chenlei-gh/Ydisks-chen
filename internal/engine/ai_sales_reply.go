@@ -111,6 +111,8 @@ func buildSmartSalesPrompt(cfg *db.AIReplySettings, itemSettings db.ItemAISettin
 		prompt += "本轮不属于成交价议价：请正常解答买家关于商品、成色、规格、发货等问题并自然推进成交；可以引用公开标价，但不得主动承诺优惠或给出低于公开标价的商品价格。\n"
 	} else {
 		switch plan.Action {
+		case bargainActionMaintain:
+			prompt += priceDirective(plan) + "只回答其余商品问题，价格结论由系统补充。\n"
 		case bargainActionAccept:
 			prompt += "本轮动作已确定为 accept（接受买家出价）。授权成交价是 " + formatCentsYuan(plan.TargetCents) + " 元。请在 reply 的自然语句中明确引用该价格（格式如 " + formatCentsYuan(plan.TargetCents) + " 元）并顺势引导拍付，不要输出其它新的商品价格。\n"
 		case bargainActionCounter:
@@ -284,7 +286,7 @@ func (a *AIReplierImpl) replySmartSales(ctx context.Context, m ChatMessage, item
 	isBargain := isBargainMessageText(m.Text) || buyerOfferCents > 0
 	// bargainRound 是本轮计入裁决的议价轮次序号（未议价时保持历史轮次不变）。
 	bargainRound := bargainCount
-	if isBargain {
+	if isBargain && !priceFollowUp.MatchString(m.Text) {
 		bargainRound++
 	}
 	// commitment 结合本地未付款订单核验给出可信承诺强度，杜绝口头编造「已拍下」套取深折扣。
@@ -306,8 +308,15 @@ func (a *AIReplierImpl) replySmartSales(ctx context.Context, m ChatMessage, item
 	// hasPlan 表示本轮具备有效标价且属于议价，进入确定性规划器裁决。
 	hasPlan := isBargain && itemPrice > 0
 	// plan 是本轮规划器裁决结果；非议价时保持零值并以 hasPlan=false 区分。
-	var plan bargainPlan
-	if hasPlan {
+	plan, planErr := a.sellerPricePlan(ctx, m, cfg, itemPrice, floorCents, isBargain)
+	if planErr != nil {
+		return nil, planErr
+	}
+	// settled 表示权限或历史成交价已经决定价格口径，模型不得重新议价。
+	settled := plan.Action != ""
+	if settled {
+		hasPlan = true
+	} else if hasPlan {
 		plan = planBargain(bargainPlanInput{
 			ListPriceCents:       priceToCents(itemPrice),
 			DiscountMinimumCents: priceToCents(discountMinimum),
@@ -321,7 +330,13 @@ func (a *AIReplierImpl) replySmartSales(ctx context.Context, m ChatMessage, item
 	}
 
 	// systemPrompt 只包含公开标价、历史已发生报价、本轮授权目标价（如有）与安全表达规则，绝不泄露内部下界。
-	systemPrompt := buildSmartSalesPrompt(cfg, itemSettings, itemTitle, itemPrice, itemDesc, oldState, hasOldState, plan, hasPlan, commitment)
+	promptState := oldState
+	promptState.LastOurOfferCents = 0
+	if plan.Action == bargainActionMaintain {
+		promptState.LastOurOfferCents = plan.TargetCents
+	}
+	// systemPrompt 不将已过期或被订单领取的金额作为本轮有效记忆。
+	systemPrompt := buildSmartSalesPrompt(cfg, itemSettings, itemTitle, itemPrice, itemDesc, promptState, hasOldState, plan, hasPlan, commitment)
 	// taskType 传空串沿用 text/vision 自动判定，与既有记账口径一致。
 	resp, err := a.requestAICompletion(ctx, m, aiCfg, history, systemPrompt, cfg.MaxCompletionTokens, cfg, "", false)
 	if err != nil {
@@ -343,6 +358,9 @@ func (a *AIReplierImpl) replySmartSales(ctx context.Context, m ChatMessage, item
 	}
 	// finalText 与 quote 经后置安全阀裁决，保证报价、正文和承诺边界三者一致。
 	finalText, quote := guardSmartSalesReply(payload.Reply, plan.Action, hasPlan, plan, itemPrice, safetyFloorYuan)
+	if settled {
+		finalText, quote = settledSellerText(payload.Reply, plan, isBargain), nil
+	}
 	if strings.TrimSpace(finalText) == "" {
 		finalText = smartSalesFallbackFor(plan.Action, hasPlan)
 	}

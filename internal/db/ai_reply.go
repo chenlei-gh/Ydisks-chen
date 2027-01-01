@@ -125,19 +125,23 @@ func (a *AIReply) ReversePricingEnabled(ctx context.Context, cookieID string) (b
 // 交由人工处理或后续事件重新评估；只有真正决定执行时才允许走 ClaimPendingQuote 原子绑定订单。
 // 过期报价通过 expires_at>=? 过滤，因此本方法看到的有效集合与 ClaimPendingQuote 先失效再选择的集合相同。
 func (a *AIReply) LatestPendingQuoteID(ctx context.Context, cookieID, chatID, buyerID, itemID string, now int64) (int64, error) {
-	// quoteID 保存查询到的最新有效报价主键；零表示该会话当前没有可消费的报价。
-	var quoteID int64
-	// err 保存报价查询错误；查询无行不是错误，由调用方按「无报价」处理。
-	err := a.DB.QueryRowContext(ctx, `SELECT id FROM ai_bargain_quotes
+	// id、err 与对话复述共用相同的有效期和身份过滤条件。
+	id, _, err := a.PendingQuoteFacts(ctx, cookieID, chatID, buyerID, itemID, now)
+	return id, err
+}
+
+// PendingQuoteFacts 按账号、会话、买家与商品读取 now（Unix 秒）仍可领取的报价主键与整数分金额；无记录返回双零，不续期。
+func (a *AIReply) PendingQuoteFacts(ctx context.Context, cookieID, chatID, buyerID, itemID string, now int64) (int64, int64, error) {
+	// quoteID 和 cents 来自同一行，避免报价替换时拼接不同版本。
+	var quoteID, cents int64
+	// err 区分无有效报价和查询失败，后者不得当作首次议价。
+	err := a.DB.QueryRowContext(ctx, `SELECT id,price_cents FROM ai_bargain_quotes
 		WHERE cookie_id=? AND chat_id=? AND buyer_id=? AND item_id=? AND status='pending' AND expires_at>=?
-		ORDER BY id DESC LIMIT 1`, cookieID, chatID, buyerID, itemID, now).Scan(&quoteID)
+		ORDER BY id DESC LIMIT 1`, cookieID, chatID, buyerID, itemID, now).Scan(&quoteID, &cents)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return 0, 0, nil
 	}
-	if err != nil {
-		return 0, err
-	}
-	return quoteID, nil
+	return quoteID, cents, err
 }
 
 // Get 取某账号 AI 回复配置。

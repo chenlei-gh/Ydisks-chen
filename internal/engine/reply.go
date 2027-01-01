@@ -355,6 +355,9 @@ func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, re
 	}
 	// 平台已确认文字发送成功后才落库对话历史与销售记忆；
 	// 落库失败只记错误日志不向上返回可重试错误，避免对买家重复发送第二条消息。
+	if sent.TextSent {
+		r.recordDefaultReplyContext(ctx, m, res.Source, sendText)
+	}
 	if sent.TextSent && res.aiCommit != nil {
 		// persistCtx 与 cancel 使落库不受发送后上下文取消影响，同时受固定超时上限约束。
 		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replyRecordPersistTimeout)
@@ -385,6 +388,20 @@ func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, re
 		}
 	}
 	return nil
+}
+
+// recordDefaultReplyContext 在默认兜底回复确认发出后把正文追加到 AI 对话历史，失败只记录日志不触发重发。
+func (r *ReplyService) recordDefaultReplyContext(ctx context.Context, m ChatMessage, source, sendText string) {
+	if source != "默认" || r.store == nil || r.store.AIReply == nil || m.ChatID == "" || m.SenderUserID == "" || m.ItemID == "" {
+		return
+	}
+	// recordCtx、cancel 仅为已确认的兜底消息追加上下文，不因历史失败重发。
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replyRecordPersistTimeout)
+	defer cancel()
+	// recordErr 只影响对话历史，不改变平台已确认的发送状态。
+	if recordErr := r.store.AIReply.AddConversation(recordCtx, r.cookieID, m.ChatID, m.SenderUserID, m.ItemID, db.AIConversationMessage{Role: "assistant", Content: sendText, Intent: "default_reply"}); recordErr != nil {
+		r.logger.WarnContext(ctx, "默认回复已发送但未能追加对话历史")
+	}
 }
 
 // markReplyFailure 持久化确定未发送的默认回复失败状态，并反馈状态写入错误。

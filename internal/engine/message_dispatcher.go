@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,6 +46,9 @@ type messageDispatcher struct {
 	beginTask func() (context.Context, func(), bool)
 	// recordMessage 更新账号最近收消息时间。
 	recordMessage func(time.Time)
+	// classifySelfEcho 把一条自身回显归类为本进程 local/automation 或 external；nil 时一律视为 external。
+	// 它由 Account 在构造期绑定到 outgoing 共享的登记表，只做内存查询，不执行 I/O。
+	classifySelfEcho func(chatID, text string) string
 }
 
 // messageDispatcherConfig 描述消息分发组件所需的窄依赖。
@@ -210,6 +214,9 @@ func (d *messageDispatcher) handleMessageContext(ctx context.Context, decrypted 
 	// ownEcho 保存当前账号从官方客户端发出后回显的消息；它必须实时落库，但绝不能进入自动回复防抖链。
 	if ownEcho := extractOwnWebSocketEcho(decrypted, d.cookieID, d.currentCookie()); ownEcho != nil {
 		ownEcho.ObservedAt = observedAt
+		// 来源分类必须在任何旁路之前完成：命中本进程近期发送则为 local/automation，否则为 external（卖家手机等外部客户端）。
+		// 分类只查询内存登记表，不持引擎锁，不执行 I/O，避免与发送路径的死锁。
+		ownEcho.Origin = d.classifyOwnEcho(ownEcho)
 		// observeOutgoing 先于业务旁路执行，确保等待中的自动化发送不受数据库写入延迟影响。
 		d.observeOutgoing(*ownEcho)
 		if d.buyerAssistant != nil {
@@ -238,6 +245,35 @@ func (d *messageDispatcher) handleMessageContext(ctx context.Context, decrypted 
 		}
 		d.scheduleDebouncedReply(*chat)
 	}
+}
+
+// ownEchoHistoryReplayWindow 限定自身回显被视为“实时新消息”的平台创建时间窗口。
+// 平台记录的创建时间早于当前时间超过该窗口时，视为重连或同步重复到达的历史回显，不得触发上下文写入或接管。
+const ownEchoHistoryReplayWindow = 2 * time.Minute
+
+// classifyOwnEcho 返回自身回显的来源分类；未注入分类回调或非文本回显时按 external 兼容处理。
+// ownEcho 是已解析的自身回显；图片和商品卡片没有可靠的本进程登记，统一归为 external，由下游按类型决定是否处理。
+// 平台创建时间早于当前时间超过 ownEchoHistoryReplayWindow 的回显统一归为 history_replay，优先级高于其他分类。
+func (d *messageDispatcher) classifyOwnEcho(ownEcho *OutgoingChatMessage) string {
+	if d == nil || ownEcho == nil {
+		return OutgoingOriginExternal
+	}
+	// 平台创建时间存在且明显过旧时直接判为历史回放，避免重连后重放的旧消息被误当成卖家手机新消息。
+	if ownEcho.PlatformCreatedAt > 0 && time.Now().UnixMilli()-ownEcho.PlatformCreatedAt > ownEchoHistoryReplayWindow.Milliseconds() {
+		return OutgoingOriginHistoryReplay
+	}
+	if d.classifySelfEcho == nil {
+		return OutgoingOriginExternal
+	}
+	// msgType 为空时兼容历史纯文本回显。
+	msgType := strings.TrimSpace(ownEcho.MessageType)
+	if msgType == "" {
+		msgType = "text"
+	}
+	if msgType != "text" {
+		return OutgoingOriginExternal
+	}
+	return d.classifySelfEcho(ownEcho.ChatID, outgoingEchoContent(*ownEcho))
 }
 
 // markAndCheckDedup 提取消息 ID，检查有效期内是否已经处理。

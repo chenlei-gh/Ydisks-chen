@@ -215,7 +215,7 @@ func guardSmartSalesReply(candidate string, action bargainAction, hasPlan bool, 
 		}
 		// guarded 只替换退款、包邮等非价格违规承诺句；价格类让价词因已获授权而保留，保住多问题回答。
 		guarded, _ := applyPromiseGuard(cleaned, true)
-		if strings.TrimSpace(guarded) != "" && replyContainsOfferedPrice(guarded, targetYuan) && !hasUnsafeNonServicePrice(guarded, safetyFloorYuan) {
+		if strings.TrimSpace(guarded) != "" && containsProductPrice(guarded, plan.TargetCents) && !priceMismatch(guarded, priceToCents(itemPrice), plan.TargetCents) && !hasUnsafeNonServicePrice(guarded, safetyFloorYuan) {
 			return guarded, &AIPriceQuoteProposal{PriceCents: plan.TargetCents}
 		}
 		// 模型未按授权价表达或混入越界低价时，宁可回退干净报价模板也不让文字与改价提案不一致。
@@ -224,9 +224,16 @@ func guardSmartSalesReply(candidate string, action bargainAction, hasPlan bool, 
 	if cleaned == "" {
 		return smartSalesFallbackFor(action, hasPlan), nil
 	}
+	// hold/decline 场景下若模型原文已混入越界或未经授权的商品价，直接回退该动作专属话术，
+	// 避免先经 applyPromiseGuard 改写成通用的「价格方面我需要确认后回复您」。
+	if hasPlan && (action == bargainActionHold || action == bargainActionDecline) {
+		if priceMismatch(cleaned, priceToCents(itemPrice), 0) || hasUnsafeNonServicePrice(cleaned, safetyFloorYuan) {
+			return smartSalesFallbackFor(action, hasPlan), nil
+		}
+	}
 	// guarded 在无报价授权下扫描全部承诺规则，让价词与售后承诺句都会被替换为安全话术。
 	guarded, _ := applyPromiseGuard(cleaned, false)
-	if strings.TrimSpace(guarded) == "" || hasUnsafeNonServicePrice(guarded, safetyFloorYuan) {
+	if strings.TrimSpace(guarded) == "" || priceMismatch(guarded, priceToCents(itemPrice), 0) || hasUnsafeNonServicePrice(guarded, safetyFloorYuan) {
 		return smartSalesFallbackFor(action, hasPlan), nil
 	}
 	// 仅议价但未授权报价的动作额外拦截「最低价/底价/低于此价无法成交」及提示词内部规则泄露。
