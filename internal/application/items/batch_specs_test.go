@@ -356,4 +356,9 @@ func TestNormalizePostageModeAcceptsAllPublishModes(t *testing.T) {
 			t.Fatalf("%s 应通过校验: err=%v errors=%v", mode, rowsErr, rows[0].Errors)
 		}
 	}
+	// defaultRow 验证表格导入留空邮费模式时默认归一化为无需邮寄 none。
+	defaultRow := service.parseRow(context.Background(), BatchPreviewInput{UserID: 1, DefaultCookieID: "acc"}, 0, map[string]any{"title": "电子资料", "price": "10.00", "images": "a.png"})
+	if defaultRow.PostageMode != "none" || len(defaultRow.Errors) != 0 {
+		t.Fatalf("表格导入留空邮费模式应默认为 none: mode=%q errors=%v", defaultRow.PostageMode, defaultRow.Errors)
+	}
 }

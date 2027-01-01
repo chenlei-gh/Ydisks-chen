@@ -255,7 +255,7 @@ func (service *BatchPreviewService) parseRow(ctx context.Context, input BatchPre
 		row.Description = row.Title
 	}
 	if row.PostageMode == "" {
-		row.PostageMode = "free"
+		row.PostageMode = "none"
 	}
 	row.PostageMode = normalizePostageMode(row.PostageMode)
 	row.Quantity = parseIntDefault(firstString(fields, "quantity", "库存", "数量"), 1)

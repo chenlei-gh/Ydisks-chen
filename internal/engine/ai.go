@@ -176,6 +176,11 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 	} else if !withinBargainLimit {
 		systemPrompt += "\n当前买家已经超过最大砍价轮次。不得继续降价，只能礼貌说明价格不再优惠。"
 	}
+	// digitalItem 标记当前商品是否为明确电子/虚拟交付商品；为真时追加交付边界并在发送前执行地址/快递硬拦截。
+	digitalItem := isDigitalDeliveryItem(itemTitle, itemDesc, itemSettings.Context)
+	if digitalItem {
+		systemPrompt += digitalDeliveryRule
+	}
 
 	// resp 保存模型响应；err 保存模型调用或用量记录流程的错误；cfg 同时提供预算配置。
 	// taskType 传空串表示沿用现有的 text/vision 自动判定（附图即 vision），与接入意图提取之前完全一致。
@@ -190,13 +195,29 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 	// reply 用于本次流程后续判断的回复
 	reply, markerPrice, markerOK := extractExecutableOffer(strings.TrimSpace(resp.Choices[0].Message.Content))
 	if settled.Action != "" {
-		return &ReplyResult{Text: settledSellerText(reply, settled, isBargain), aiCommit: a.aiExchangeCommit(m, bargainCount, isBargain, nil)}, nil
+		// finalSettled 是已衔接历史报价并经过虚拟交付边界核验的最终回复文本。
+		finalSettled := settledSellerText(reply, settled, isBargain)
+		if digitalItem {
+			// guardedSettled 与 digitalHit 记录虚拟交付安全阀改写结果。
+			if guardedSettled, digitalHit := guardDigitalDeliveryReply(finalSettled); digitalHit {
+				a.logger.Warn("电子商品 AI 回复命中交付安全阀并已改写", "chat_id", m.ChatID, "item_id", m.ItemID)
+				finalSettled = guardedSettled
+			}
+		}
+		return &ReplyResult{Text: finalSettled, aiCommit: a.aiExchangeCommit(m, bargainCount, isBargain, nil)}, nil
 	}
 	if reply == "" {
 		return nil, nil
 	}
 	// reply、quote 是完成最低价下界与未授权商品价拦截后的最终回复与可执行报价提案。
 	reply, quote := a.finalizeStandardReply(reply, markerPrice, markerOK, itemPrice, floorCents, withinBargainLimit, isBargain, cfg)
+	if digitalItem {
+		// guardedReply 与 digitalHit 记录虚拟交付安全阀改写结果。
+		if guardedReply, digitalHit := guardDigitalDeliveryReply(reply); digitalHit {
+			a.logger.Warn("电子商品 AI 回复命中交付安全阀并已改写", "chat_id", m.ChatID, "item_id", m.ItemID)
+			reply = guardedReply
+		}
+	}
 	return &ReplyResult{Text: reply, AutoPriceQuote: quote, aiCommit: a.aiExchangeCommit(m, bargainCount, isBargain, nil)}, nil
 }
 

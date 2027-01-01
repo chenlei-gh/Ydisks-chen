@@ -558,7 +558,7 @@ func (r automationRunCoordinator) executeRunActionLoop(ctx context.Context, task
 			}
 			return sent + n, false, fmt.Errorf("%w: %v", errAutomationNeedsReview, err)
 		}
-		r.audit.record(ctx, task, auditEvent{eventType: auditEventActionSucceeded, status: db.AuditStatusSuccess, ruleID: ruleID, runID: run.ID, actionType: action.ActionType, summary: summarizeAction(action, actionResult)})
+		r.recordActionOutcome(ctx, task, ruleID, run.ID, action, actionResult)
 		sent += n
 		if proofChanged {
 			deliveryProof = nextProof
@@ -570,6 +570,27 @@ func (r automationRunCoordinator) executeRunActionLoop(ctx context.Context, task
 	// 放行过幂等状态动作的运行同样必须收口为人工核对：消息动作的送达结果仍未被确认；没有待收口状态时原样返回。
 	finalSent, finalErr := r.settlePendingUncertainty(ctx, run, pendingUncertainty, sent, nil)
 	return finalSent, false, finalErr
+}
+
+// recordActionOutcome 按动作实际执行结果记录跳过或成功审计事件，避免未调用外部接口的动作被记为成功。
+// ctx 用于日志上下文传递；task、ruleID、runID 标识所属自动化任务与运行；action 与 actionResult 描述动作定义与执行结果。
+func (r automationRunCoordinator) recordActionOutcome(ctx context.Context, task Task, ruleID int64, runID int64, action db.AutomationAction, actionResult actionExecutionResult) {
+	if actionResult.skipped {
+		r.audit.record(ctx, task, auditEvent{
+			eventType:  auditEventSkipped,
+			status:     db.AuditStatusSkipped,
+			ruleID:     ruleID,
+			runID:      runID,
+			actionType: action.ActionType,
+			summary:    "跳过" + summarizeAction(action, actionResult),
+			reason:     actionResult.skipReason,
+		})
+		if r.logger != nil {
+			r.logger.InfoContext(ctx, "跳过自动化动作", "action_type", action.ActionType, "reason", actionResult.skipReason)
+		}
+		return
+	}
+	r.audit.record(ctx, task, auditEvent{eventType: auditEventActionSucceeded, status: db.AuditStatusSuccess, ruleID: ruleID, runID: runID, actionType: action.ActionType, summary: summarizeAction(action, actionResult)})
 }
 
 // settlePendingUncertainty 把放行后的待收口状态落库为人工核对，并返回应对外报告的数量与错误。

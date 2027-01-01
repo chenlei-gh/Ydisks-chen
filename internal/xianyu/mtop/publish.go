@@ -695,30 +695,6 @@ func setBrowserHeaders(req *http.Request, cookiesStr string) {
 	req.Header.Set("cookie", cookiesStr)
 }
 
-// postageDTO 封装postageDTO业务协调。
-func postageDTO(req PublishItemRequest) map[string]any {
-	// out 用于本次流程后续判断的out
-	out := map[string]any{"canFreeShipping": false, "supportFreight": false, "onlyTakeSelf": false}
-	switch req.PostageMode {
-	case "free", "":
-		out["canFreeShipping"] = true
-		out["supportFreight"] = true
-	case "distance":
-		out["supportFreight"] = true
-		out["templateId"] = "-100"
-	case "fixed":
-		out["supportFreight"] = true
-		out["postPriceInCent"] = strconv.FormatInt(req.PostageCents, 10)
-		out["templateId"] = "0"
-	case "none":
-		out["templateId"] = "0"
-	default:
-		out["canFreeShipping"] = true
-		out["supportFreight"] = true
-	}
-	return out
-}
-
 // classifyPublishError 封装classify发布错误业务协调。
 func classifyPublishError(ret []string, decoded map[string]any) error {
 	// bodyBytes 用于本次流程后续判断的请求体Bytes

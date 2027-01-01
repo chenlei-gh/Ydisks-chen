@@ -92,6 +92,10 @@ type shipmentDeliveryProof struct {
 type actionExecutionResult struct {
 	// sent 是本动作已明确完成的外部结果数量。
 	sent int
+	// skipped 表示本动作因账号开关等前置条件未执行外部调用；与真实成功区分，避免审计误报。
+	skipped bool
+	// skipReason 是跳过本动作的非敏感说明，供审计日志与排查使用。
+	skipReason string
 	// proof 是本动作成功投递的发货凭证。
 	proof shipmentDeliveryProof
 	// reviewProof 是结果不确定但可能已经投递的凭证，供人工核对使用。
@@ -130,7 +134,7 @@ func (e *automationActionExecutor) executeAction(ctx context.Context, task Task,
 func (e *automationActionExecutor) executeActionWithProof(ctx context.Context, task Task, action db.AutomationAction, proof shipmentDeliveryProof) (actionExecutionResult, error) {
 	switch action.ActionType {
 	case ActionConfirmShipment:
-		return actionExecutionResult{}, e.confirmShipmentWithProof(ctx, task, proof)
+		return e.confirmShipmentWithProofResult(ctx, task, proof)
 	case ActionAdjustPrice:
 		// sent、err 保存订单改价动作的结果数量和错误。
 		sent, err := e.adjustOrderPrice(ctx, task, action)
@@ -170,31 +174,41 @@ func (e *automationActionExecutor) confirmShipment(ctx context.Context, task Tas
 
 // confirmShipmentWithProof 使用已成功投递的凭证确认订单发货；会话恢复重试沿用同一份短暂凭证。
 func (e *automationActionExecutor) confirmShipmentWithProof(ctx context.Context, task Task, proof shipmentDeliveryProof) error {
+	// err 保存确认发货调用错误；本兼容入口仅向旧调用方暴露错误语义。
+	_, err := e.confirmShipmentWithProofResult(ctx, task, proof)
+	return err
+}
+
+// confirmShipmentWithProofResult 使用已成功投递的凭证确认订单发货，并明确区分「已执行成功」与「开关关闭而跳过」。
+func (e *automationActionExecutor) confirmShipmentWithProofResult(ctx context.Context, task Task, proof shipmentDeliveryProof) (actionExecutionResult, error) {
 	// executionErr 在平台副作用前拒绝已取消或失去数据库执行权的旧动作。
 	if executionErr := checkRunExecution(ctx); executionErr != nil {
-		return fmt.Errorf("%w: %w", ErrMessageNotSent, executionErr)
+		return actionExecutionResult{}, fmt.Errorf("%w: %w", ErrMessageNotSent, executionErr)
 	}
 
 	if task.OrderID == "" {
-		return fmt.Errorf("确认发货缺少订单ID")
+		return actionExecutionResult{}, fmt.Errorf("确认发货缺少订单ID")
 	}
 	// enabled 表示账号是否打开自动确认发货（转已发货）设置；readErr 表示读取该账号设置时的数据库错误。
 	enabled, readErr := e.store.Cookies.GetAutoConsign(ctx, task.AccountID)
 	if readErr != nil {
-		return fmt.Errorf("读取自动确认发货设置: %w", readErr)
+		return actionExecutionResult{}, fmt.Errorf("读取自动确认发货设置: %w", readErr)
 	}
 	if !enabled && !task.ForceConfirmShipment {
-		return nil
+		return actionExecutionResult{
+			skipped:    true,
+			skipReason: "账号未开启自动确认发货，已跳过平台确认发货；平台订单仍待发货，如需标记已发货请前往订单页使用「仅修改闲鱼发货状态」",
+		}, nil
 	}
 	// 人工「完整发货」通过 ForceConfirmShipment 明确绕过门禁；自动确认发货必须先通过发货单号门禁。
 	// 门禁只能放在这里：confirmShipmentAttempt 内部存在凭证恢复递归，放进去会被重试路径重复执行。
 	if !task.ForceConfirmShipment {
 		// gateErr 保存发货单号门禁的拦下结果；非空表示本次确认发货确定未执行。
 		if gateErr := e.ensurePhysicalOrderHasTrackingNo(ctx, task); gateErr != nil {
-			return gateErr
+			return actionExecutionResult{}, gateErr
 		}
 	}
-	return e.confirmShipmentAttempt(ctx, task, proof, true)
+	return actionExecutionResult{}, e.confirmShipmentAttempt(ctx, task, proof, true)
 }
 
 // confirmShipmentAttempt 使用凭证快照调用 Consign，并以指纹条件写回 Cookie；远端成功但订单事实落库失败时创建可重试补偿记录。

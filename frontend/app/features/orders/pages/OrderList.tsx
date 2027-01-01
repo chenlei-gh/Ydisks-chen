@@ -446,7 +446,7 @@ const OrderList: React.FC<OrderListProps> = ({ libraryImageIDPicker: LibraryImag
                     <div className="font-bold text-gray-900 text-sm">仅修改闲鱼发货状态</div>
                     <div className="text-xs text-gray-500 mt-1 leading-relaxed">
                       不实际扣除或发送卡券，仅在闲鱼平台将订单标记为"已发货"。
-                      适用于已经给客户发过货、只是忘记在闲鱼修改状态的情况。
+                      若已通过聊天发送资料/链接、仅平台仍待发货，请选择此项（避免重复发送）。
                     </div>
                   </div>
                 </div>
@@ -607,7 +607,10 @@ const OrderList: React.FC<OrderListProps> = ({ libraryImageIDPicker: LibraryImag
                 />
               </div>
 
-              {/* 物流两项是实物发货单号门禁的人工录入入口：待发货订单登记单号后，自动确认发货才允许执行。 */}
+              {/* 物流两项仅用于转卖实物订单的人工记录；电子/虚拟商品无需填写收货地址和快递单号。 */}
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                电子/虚拟商品无需填写收货地址和快递单号。转卖实物订单登记单号仅作本地记录，当前暂未接入实物物流发货接口，请前往闲鱼端手动发货。
+              </p>
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-bold text-gray-700 mb-2">快递单号</label>

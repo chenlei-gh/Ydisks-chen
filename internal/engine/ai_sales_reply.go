@@ -337,6 +337,11 @@ func (a *AIReplierImpl) replySmartSales(ctx context.Context, m ChatMessage, item
 	}
 	// systemPrompt 不将已过期或被订单领取的金额作为本轮有效记忆。
 	systemPrompt := buildSmartSalesPrompt(cfg, itemSettings, itemTitle, itemPrice, itemDesc, promptState, hasOldState, plan, hasPlan, commitment)
+	// digitalItem 标记当前商品是否为明确电子/虚拟交付商品；为真时追加交付边界并在发送前执行地址/快递硬拦截。
+	digitalItem := isDigitalDeliveryItem(itemTitle, itemDesc, itemSettings.Context)
+	if digitalItem {
+		systemPrompt += digitalDeliveryRule
+	}
 	// taskType 传空串沿用 text/vision 自动判定，与既有记账口径一致。
 	resp, err := a.requestAICompletion(ctx, m, aiCfg, history, systemPrompt, cfg.MaxCompletionTokens, cfg, "", false)
 	if err != nil {
@@ -360,6 +365,13 @@ func (a *AIReplierImpl) replySmartSales(ctx context.Context, m ChatMessage, item
 	finalText, quote := guardSmartSalesReply(payload.Reply, plan.Action, hasPlan, plan, itemPrice, safetyFloorYuan)
 	if settled {
 		finalText, quote = settledSellerText(payload.Reply, plan, isBargain), nil
+	}
+	if digitalItem {
+		// guardedText 与 digitalHit 记录虚拟交付安全阀改写结果。
+		if guardedText, digitalHit := guardDigitalDeliveryReply(finalText); digitalHit {
+			a.logger.Warn("电子商品 smart_sales 回复命中交付安全阀并已改写", "chat_id", m.ChatID, "item_id", m.ItemID)
+			finalText = guardedText
+		}
 	}
 	if strings.TrimSpace(finalText) == "" {
 		finalText = smartSalesFallbackFor(plan.Action, hasPlan)
