@@ -8463,6 +8463,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryOverviewResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: 统一错误响应
           content:
