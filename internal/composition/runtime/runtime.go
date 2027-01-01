@@ -255,9 +255,10 @@ func buildRecoveryCoordinator(infrastructure RuntimeInfrastructure, runtimeBundl
 		Roles:               infrastructure.Store.Chats,
 		History:             runtimeBundle.Chat,
 		Lookup:              adapter.NewAccountManagerRecoveryLookup(runtimeBundle.Manager),
-		SyncOrdersFirstPage: syncFirstPage,
-		WakeAutomation:      automationScheduler.TriggerRecoveryScan,
-		Notifier:            runtimeBundle.Notifier,
+		SyncOrdersFirstPage:      syncFirstPage,
+		WakeAutomation:           automationScheduler.TriggerRecoveryScan,
+		WakeAutomationForAccount: automationScheduler.TriggerRecoveryScanWithWindow,
+		Notifier:                 runtimeBundle.Notifier,
 		Logger:              infrastructure.Logger,
 	})
 	runtimeBundle.Adapter.SetRecoveryCoordinator(coordinator)

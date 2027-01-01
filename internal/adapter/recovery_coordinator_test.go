@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -451,6 +452,747 @@ func TestRecoveryCoordinatorErrorBranches(t *testing.T) {
 		if !strings.Contains(logs, key) {
 			t.Fatalf("日志缺少预期分类 %q: %s", key, logs)
 		}
+	}
+}
+
+// genAwareRecoveryAccount 扩展 fakeRecoveryAccount，提供连接代次与调用钩子以模拟断线交接和故障注入。
+type genAwareRecoveryAccount struct {
+	// fakeRecoveryAccount 复用基础模拟字段与记录。
+	*fakeRecoveryAccount
+	// gen 原子保存当前连接代次。
+	gen atomic.Uint64
+	// convCalls 记录会话列表拉取次数。
+	convCalls atomic.Int32
+	// onFetchConv 是可选的会话列表拦截钩子。
+	onFetchConv func(ctx context.Context, call int32) (map[string]any, string, error)
+}
+
+// ConnectionGeneration 返回当前连接代次。
+func (g *genAwareRecoveryAccount) ConnectionGeneration() uint64 {
+	return g.gen.Load()
+}
+
+// FetchChatConversations 触发可选钩子后返回会话列表。
+func (g *genAwareRecoveryAccount) FetchChatConversations(ctx context.Context, cursor int64, limit int) (map[string]any, string, error) {
+	// call 记录本次调用序号。
+	call := g.convCalls.Add(1)
+	if g.onFetchConv != nil {
+		return g.onFetchConv(ctx, call)
+	}
+	return g.fakeRecoveryAccount.FetchChatConversations(ctx, cursor, limit)
+}
+
+// waitForCondition 在给定超时内轮询等待谓词成立。
+func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	// deadline 是等待上限时刻。
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("等待超时: %s", desc)
+}
+
+// TestRecoveryCooldownCoalesces17ReconnectsWithoutExtendingDue 验证冷却期内 17 次重连合并为 1 次延迟补扫且不顺延原定到期时间。
+func TestRecoveryCooldownCoalesces17ReconnectsWithoutExtendingDue(t *testing.T) {
+	// acc 提供稳定在线账号实例。
+	acc := &genAwareRecoveryAccount{
+		fakeRecoveryAccount: &fakeRecoveryAccount{
+			ready:    true,
+			myID:     "seller-1",
+			convBody: map[string]any{"userConvs": []any{}},
+		},
+	}
+	acc.gen.Store(1)
+	// coord 使用较短冷却（120ms）以便真实定时器迅速触发。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			OrderEnabled:   false,
+			MessageWindow:  30 * time.Minute,
+			Cooldown:       120 * time.Millisecond,
+			SettleWait:     0,
+		},
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+	})
+	_ = coord.Start(context.Background())
+	defer func() { _ = coord.CloseContext(context.Background()) }()
+
+	// 首次调度立即执行并进入冷却期。
+	if !coord.Schedule("acc-1", "initial") {
+		t.Fatal("首次调度应当立即运行")
+	}
+	waitForCondition(t, time.Second, "首次恢复完成", func() bool {
+		return acc.convCalls.Load() == 1
+	})
+	waitForCondition(t, time.Second, "首个任务释放槽位", func() bool {
+		coord.mu.Lock()
+		defer coord.mu.Unlock()
+		return !coord.slots["acc-1"].running
+	})
+
+	// 记录第 1 次冷却内触发登记的到期时间，后续 16 次重连严禁顺延。
+	coord.Schedule("acc-1", "reconnect-1")
+	coord.mu.Lock()
+	// initialDue 保存首个延迟定时器的到期时刻。
+	initialDue := coord.slots["acc-1"].timerDueAt
+	coord.mu.Unlock()
+	if initialDue.IsZero() {
+		t.Fatal("冷却期内首次重连应登记延迟补扫定时器")
+	}
+	// i 模拟剩余 16 次连续抖动重连。
+	for i := 2; i <= 17; i++ {
+		acc.gen.Store(uint64(i))
+		coord.Schedule("acc-1", fmt.Sprintf("reconnect-%d", i))
+		time.Sleep(2 * time.Millisecond)
+	}
+	coord.mu.Lock()
+	// afterDue 读取风暴重连后的定时器到期时刻。
+	afterDue := coord.slots["acc-1"].timerDueAt
+	coord.mu.Unlock()
+	if !afterDue.Equal(initialDue) {
+		t.Fatalf("风暴重连不得顺延原定到期时间: initial=%v after=%v", initialDue, afterDue)
+	}
+
+	// 到期后应当仅合并补扫 1 次（总计 2 次）。
+	waitForCondition(t, time.Second, "冷却到期合并补扫完成", func() bool {
+		return acc.convCalls.Load() == 2
+	})
+	time.Sleep(180 * time.Millisecond)
+	// got 读取冷却合并补扫后的总会话列表调用次数。
+	if got := acc.convCalls.Load(); got != 2 {
+		t.Fatalf("期望 17 次重连仅合并补扫 1 次（总计 2 次），实际 %d", got)
+	}
+}
+
+// TestRecoveryInterruptHandoffToNewGenerationAndRecordsPartial 验证运行中途断线不记 ok 且新代次就绪后立即承接。
+func TestRecoveryInterruptHandoffToNewGenerationAndRecordsPartial(t *testing.T) {
+	// store 记录恢复状态。
+	store := &fakeRecoveryStore{}
+	// inFetch 标记首轮调用已进入拉会话阶段。
+	inFetch := make(chan struct{}, 1)
+	// releaseFetch 放行首轮被代次替换的调用。
+	releaseFetch := make(chan struct{})
+	// acc 模拟首轮拉取期间发生新连接重连。
+	acc := &genAwareRecoveryAccount{
+		fakeRecoveryAccount: &fakeRecoveryAccount{ready: true, myID: "seller-1"},
+	}
+	acc.gen.Store(1)
+	acc.onFetchConv = func(_ context.Context, call int32) (map[string]any, string, error) {
+		if call == 1 {
+			inFetch <- struct{}{}
+			<-releaseFetch
+			return map[string]any{"userConvs": []any{}}, "seller-1", nil
+		}
+		return map[string]any{"userConvs": []any{}}, "seller-1", nil
+	}
+	// coord 配置较长常规冷却，验证新代次承接会跳过长冷却。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			OrderEnabled:   false,
+			MessageWindow:  30 * time.Minute,
+			Cooldown:       time.Minute,
+			SettleWait:     0,
+		},
+		Store:  store,
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+	})
+	_ = coord.Start(context.Background())
+	defer func() { _ = coord.CloseContext(context.Background()) }()
+
+	if !coord.Schedule("acc-1", "gen-1") {
+		t.Fatal("首轮调度应启动")
+	}
+	<-inFetch
+	// 模拟新连接（代次 2）上线并触发 Schedule。
+	acc.gen.Store(2)
+	coord.Schedule("acc-1", "gen-2")
+	close(releaseFetch)
+
+	// 旧代次被丢弃后新代次必须立即接管并完成第 2 次会话拉取。
+	waitForCondition(t, time.Second, "新连接代次承接完成", func() bool {
+		return acc.convCalls.Load() == 2
+	})
+	coord.wg.Wait()
+	store.mu.Lock()
+	// finalStatus 保存新连接代次收口写入的最终状态。
+	finalStatus := store.lastStatus
+	// msgCount 保存消息对账成功写入次数。
+	msgCount := store.msgReconciledCount
+	store.mu.Unlock()
+	if finalStatus != db.RecoveryStatusOK || msgCount != 1 {
+		t.Fatalf("期望仅新代次写入 1 次 ok，实际 status=%s msgCount=%d", finalStatus, msgCount)
+	}
+}
+
+// TestRecoveryStaleGenerationDoesNotOverwriteNewState 验证旧代次延迟返回不会覆写新代次数据库状态与槽位。
+func TestRecoveryStaleGenerationDoesNotOverwriteNewState(t *testing.T) {
+	// store 记录每次状态写入。
+	store := &fakeRecoveryStore{}
+	// acc 提供可切换代次的实例。
+	acc := &genAwareRecoveryAccount{
+		fakeRecoveryAccount: &fakeRecoveryAccount{ready: true, myID: "seller-1"},
+	}
+	acc.gen.Store(2)
+	// coord 构造协调器。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			OrderEnabled:   false,
+			Cooldown:       time.Minute,
+			SettleWait:     0,
+		},
+		Store:  store,
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+	})
+	_ = coord.Start(context.Background())
+	defer func() { _ = coord.CloseContext(context.Background()) }()
+
+	coord.mu.Lock()
+	// slot 预置最新代次 2 与已收口状态。
+	slot := coord.getOrCreateSlotLocked("acc-1")
+	slot.maxRunGen = 2
+	slot.messages.dirty = false
+	coord.mu.Unlock()
+
+	// 模拟旧代次（runGen=1）延迟返回 partial 失败。
+	coord.applyRunOutcome("acc-1", 1, true, domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: "conn_lost_during_history", interrupted: true}, domainOutcome{})
+	if !coord.isStaleGeneration("acc-1", 1) {
+		t.Fatal("代次 1 应当被判定为过期")
+	}
+	if coord.isStaleGeneration("acc-1", 2) {
+		t.Fatal("代次 2 不得被判定为过期")
+	}
+	// 运行 runAccountOnce 若发现代次落后，不得写入健康时间戳或状态表。
+	acc.gen.Store(1)
+	coord.runAccountOnce(context.Background(), "acc-1", "stale-check", true, false)
+	store.mu.Lock()
+	// healthy 读取是否被旧代次误推进健康时间戳。
+	healthy := store.healthyCount
+	// lastStatus 读取是否被旧代次误覆写最终恢复状态。
+	lastStatus := store.lastStatus
+	store.mu.Unlock()
+	if healthy != 0 || lastStatus != "" {
+		t.Fatalf("旧代次不得写入健康时间或恢复状态: healthy=%d lastStatus=%q", healthy, lastStatus)
+	}
+}
+
+// TestRecoveryIndependentDomainRetryOnlyRunsFailedOrders 验证消息成功订单临时失败时退避重试仅跑订单域。
+func TestRecoveryIndependentDomainRetryOnlyRunsFailedOrders(t *testing.T) {
+	// acc 提供稳定成功的消息会话列表。
+	acc := &genAwareRecoveryAccount{
+		fakeRecoveryAccount: &fakeRecoveryAccount{
+			ready:    true,
+			myID:     "seller-1",
+			convBody: map[string]any{"userConvs": []any{}},
+		},
+	}
+	// orderCalls 统计订单同步调用次数。
+	var orderCalls atomic.Int32
+	// coord 配置 30ms 快速退避与 5s 常规冷却。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:             true,
+			MessageEnabled:      true,
+			OrderEnabled:        true,
+			MessageWindow:       30 * time.Minute,
+			Cooldown:            5 * time.Second,
+			SettleWait:          0,
+			MaxTransientRetries: 2,
+			RetryBackoff:        30 * time.Millisecond,
+		},
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+		SyncOrdersFirstPage: func(context.Context, string) error {
+			if orderCalls.Add(1) == 1 {
+				return errors.New("temporary network timeout")
+			}
+			return nil
+		},
+	})
+	_ = coord.Start(context.Background())
+	defer func() { _ = coord.CloseContext(context.Background()) }()
+
+	coord.Schedule("acc-1", "split-retry")
+	waitForCondition(t, time.Second, "订单域独立退避重试成功", func() bool {
+		return orderCalls.Load() == 2
+	})
+	// got 读取订单重试期间消息域的总调用次数。
+	if got := acc.convCalls.Load(); got != 1 {
+		t.Fatalf("期望消息域仅运行 1 次而不随订单重试，实际 %d", got)
+	}
+}
+
+// TestRecoveryTransientRetriesBoundedAndReconnectPreservesCount 验证临时故障最多自动重试 2 次且重连不重置计数。
+func TestRecoveryTransientRetriesBoundedAndReconnectPreservesCount(t *testing.T) {
+	// acc 始终返回临时会话列表失败。
+	acc := &genAwareRecoveryAccount{
+		fakeRecoveryAccount: &fakeRecoveryAccount{
+			ready:   true,
+			myID:    "seller-1",
+			convErr: errors.New("temporary ws timeout"),
+		},
+	}
+	acc.gen.Store(1)
+	// coord 配置极短退避和较长冷却以区分自动重试与重连上限。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:             true,
+			MessageEnabled:      true,
+			OrderEnabled:        false,
+			Cooldown:            5 * time.Second,
+			SettleWait:          0,
+			MaxTransientRetries: 2,
+			RetryBackoff:        20 * time.Millisecond,
+		},
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+	})
+	_ = coord.Start(context.Background())
+	defer func() { _ = coord.CloseContext(context.Background()) }()
+
+	coord.Schedule("acc-1", "initial")
+	// 首次 + 最多 2 次自动退避重试 = 3 次。
+	waitForCondition(t, time.Second, "完成首次加 2 次退避重试", func() bool {
+		return acc.convCalls.Load() == 3
+	})
+	// 重连不得重置 retriesUsed 或立刻绕过冷却再试。
+	acc.gen.Store(2)
+	coord.Schedule("acc-1", "reconnect-after-exhausted")
+	time.Sleep(150 * time.Millisecond)
+	// got 读取重连后的累计会话列表尝试次数。
+	if got := acc.convCalls.Load(); got != 3 {
+		t.Fatalf("期望重连后不超出有界重试上限（共 3 次），实际 %d", got)
+	}
+}
+
+// TestRecoveryRiskAndAuthPauseBlockAutoReplayAcrossBothDomains 验证风控和登录失效暂停双域且 0 自动定时重放。
+func TestRecoveryRiskAndAuthPauseBlockAutoReplayAcrossBothDomains(t *testing.T) {
+	// cases 覆盖风控与登录失效两类不可自动重试的错误。
+	cases := []struct {
+		// name 描述当前场景。
+		name string
+		// err 为平台注入错误。
+		err error
+		// wantStatus 为期望落库状态。
+		wantStatus string
+	}{
+		{name: "risk_paused", err: errors.New("RGV587_ERROR::risk"), wantStatus: db.RecoveryStatusRiskPaused},
+		{name: "auth_expired", err: errors.New("FAIL_SYS_SESSION_EXPIRED::expired"), wantStatus: db.RecoveryStatusAuthExpired},
+	}
+	// tc 逐一校验零自动重放与双域同步暂停。
+	for _, tc := range cases {
+		// store 捕获状态写入。
+		store := &fakeRecoveryStore{}
+		// acc 注入目标错误。
+		acc := &genAwareRecoveryAccount{
+			fakeRecoveryAccount: &fakeRecoveryAccount{ready: true, myID: "seller-1", convErr: tc.err},
+		}
+		// orderCalls 确认订单域绝不被执行。
+		var orderCalls atomic.Int32
+		// coord 构造协调器。
+		coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+			Config: RecoveryConfig{
+				Enabled:             true,
+				MessageEnabled:      true,
+				OrderEnabled:        true,
+				Cooldown:            200 * time.Millisecond,
+				SettleWait:          0,
+				MaxTransientRetries: 2,
+				RetryBackoff:        10 * time.Millisecond,
+			},
+			Store:  store,
+			Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+			SyncOrdersFirstPage: func(context.Context, string) error {
+				orderCalls.Add(1)
+				return nil
+			},
+		})
+		_ = coord.Start(context.Background())
+		coord.Schedule("acc-1", tc.name)
+		coord.wg.Wait()
+		// 冷却期内再次触发 Schedule 必须被阻断且不重放。
+		coord.Schedule("acc-1", "retry-in-cooldown")
+		time.Sleep(80 * time.Millisecond)
+		_ = coord.CloseContext(context.Background())
+
+		if acc.convCalls.Load() != 1 || orderCalls.Load() != 0 {
+			t.Fatalf("%s: 期望消息调用 1 次且订单调用 0 次，实际 msg=%d order=%d", tc.name, acc.convCalls.Load(), orderCalls.Load())
+		}
+		if store.lastStatus != tc.wantStatus {
+			t.Fatalf("%s: 期望状态 %q，实际 %q", tc.name, tc.wantStatus, store.lastStatus)
+		}
+	}
+}
+
+// TestRecoveryNotReadySkipsHealthyAndAvoidsPollingTimer 验证账号未就绪不更新健康时间且不挂轮询定时器。
+func TestRecoveryNotReadySkipsHealthyAndAvoidsPollingTimer(t *testing.T) {
+	// store 跟踪健康时间写入。
+	store := &fakeRecoveryStore{}
+	// acc 始终未就绪。
+	acc := &fakeRecoveryAccount{ready: false, myID: "seller-1"}
+	// coord 构造协调器。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			OrderEnabled:   true,
+			Cooldown:       time.Minute,
+			SettleWait:     0,
+		},
+		Store:  store,
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+	})
+	_ = coord.Start(context.Background())
+	defer func() { _ = coord.CloseContext(context.Background()) }()
+
+	coord.Schedule("acc-1", "not-ready")
+	coord.wg.Wait()
+	coord.mu.Lock()
+	// slot 取出当前账号槽位快照。
+	slot := coord.slots["acc-1"]
+	// scheduled 标记是否意外挂起了延迟轮询定时器。
+	scheduled := slot != nil && slot.timerScheduled
+	coord.mu.Unlock()
+	if store.healthyCount != 0 {
+		t.Fatalf("账号未就绪时不得推进 RecordWSHealthy，实际 %d", store.healthyCount)
+	}
+	if scheduled {
+		t.Fatal("账号未就绪时不得挂载周期性轮询定时器")
+	}
+}
+
+// TestRecoveryFollowUpAndSameMillisecondDifferentIDNotMissed 验证同会话新追问及同毫秒不同 ID 都会拉取历史不漏补。
+func TestRecoveryFollowUpAndSameMillisecondDifferentIDNotMissed(t *testing.T) {
+	// now 固定当前测试基准时刻。
+	now := time.Unix(1700000000, 0)
+	// nowMs 为当前基准时刻对应的 Unix 毫秒时间戳。
+	nowMs := now.UnixMilli()
+	// store 预置两条本地已知会话：chat-follow 有旧消息，chat-same-ms 与平台同毫秒但 ID 不同。
+	store := &fakeRecoveryStore{
+		localSessions: []db.PendingReplySessionCandidate{
+			{ChatID: "chat-follow", ItemID: "item-1"},
+			{ChatID: "chat-same-ms", ItemID: "item-2"},
+		},
+		localMessages: map[string][]db.ChatMessage{
+			"chat-follow":  {{MessageKey: "m-old", Direction: "outgoing", SentAt: nowMs - 60_000}},
+			"chat-same-ms": {{MessageKey: "m-same-a", Direction: "outgoing", SentAt: nowMs - 5_000}},
+		},
+	}
+	// acc 在平台上分别返回更新追问 m-follow 和同毫秒不同 ID 的 m-same-b。
+	acc := &fakeRecoveryAccount{
+		ready: true,
+		myID:  "seller-1",
+		convBody: map[string]any{
+			"userConvs": []any{
+				buildTestConv("chat-follow", "buyer-1", "item-1", "buyer-1", "m-follow", nowMs-1_000),
+				buildTestConv("chat-same-ms", "buyer-2", "item-2", "buyer-2", "m-same-b", nowMs-5_000),
+			},
+		},
+		historyByChat: map[string]map[string]any{
+			"chat-follow": {
+				"userMessageModels": []any{
+					map[string]any{"message": map[string]any{"messageId": "m-follow", "createAt": nowMs - 1_000, "extension": map[string]any{"senderUserId": "buyer-1@goofish"}, "content": map[string]any{"custom": map[string]any{"data": encodeHistoryText("追问")}}}},
+				},
+			},
+			"chat-same-ms": {
+				"userMessageModels": []any{
+					map[string]any{"message": map[string]any{"messageId": "m-same-b", "createAt": nowMs - 5_000, "extension": map[string]any{"senderUserId": "buyer-2@goofish"}, "content": map[string]any{"custom": map[string]any{"data": encodeHistoryText("同毫秒追问")}}}},
+				},
+			},
+		},
+	}
+	// coord 构造协调器。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			MessageWindow:  30 * time.Minute,
+			Cooldown:       0,
+			SettleWait:     0,
+		},
+		Store:  store,
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+		Now:    func() time.Time { return now },
+	})
+	_ = coord.Start(context.Background())
+	coord.Schedule("acc-1", "followup")
+	coord.wg.Wait()
+	_ = coord.CloseContext(context.Background())
+
+	if len(acc.historyCalls) != 2 {
+		t.Fatalf("期望两条会话均补拉历史，实际 %+v", acc.historyCalls)
+	}
+	if len(acc.backfilled) != 2 {
+		t.Fatalf("期望两条追问消息均补投，实际 %+v", acc.backfilled)
+	}
+}
+
+// TestRecoveryPlatformNewerOutgoingSupersedesLocalPendingBatch 验证平台出现更新己方回复时撤回旧本地待回复批次。
+func TestRecoveryPlatformNewerOutgoingSupersedesLocalPendingBatch(t *testing.T) {
+	// now 固定测试时钟。
+	now := time.Unix(1700000000, 0)
+	// nowMs 保存测试时钟对应的毫秒时间戳。
+	nowMs := now.UnixMilli()
+	// store 预置一条本地尚未回复的买家消息。
+	store := &fakeRecoveryStore{
+		localSessions: []db.PendingReplySessionCandidate{{ChatID: "chat-app-replied", ItemID: "item-1"}},
+		localMessages: map[string][]db.ChatMessage{
+			"chat-app-replied": {{MessageKey: "m-buyer-old", Direction: "incoming", SentAt: nowMs - 60_000, Content: "在吗"}},
+		},
+	}
+	// acc 在平台上显示卖家已在手机端发出更新消息。
+	acc := &fakeRecoveryAccount{
+		ready: true,
+		myID:  "seller-1",
+		convBody: map[string]any{
+			"userConvs": []any{
+				buildTestConv("chat-app-replied", "buyer-1", "item-1", "seller-1", "m-seller-app", nowMs-10_000),
+			},
+		},
+	}
+	// logBuf 记录跳过原因。
+	var logBuf bytes.Buffer
+	// coord 构造协调器。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			MessageWindow:  30 * time.Minute,
+			SettleWait:     0,
+		},
+		Store:  store,
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+		Logger: slog.New(slog.NewTextHandler(&logBuf, nil)),
+		Now:    func() time.Time { return now },
+	})
+	_ = coord.Start(context.Background())
+	coord.Schedule("acc-1", "superseded")
+	coord.wg.Wait()
+	_ = coord.CloseContext(context.Background())
+
+	if len(acc.backfilled) != 0 {
+		t.Fatalf("平台已有更新己方回复时不得抢先投递旧本地批次，实际 %+v", acc.backfilled)
+	}
+	if len(acc.historyCalls) != 0 {
+		t.Fatalf("期望直接撤回旧本地批次而不浪费历史请求，实际 %+v", acc.historyCalls)
+	}
+	if !strings.Contains(logBuf.String(), "superseded_by_platform_outgoing") {
+		t.Fatalf("日志应记录 superseded_by_platform_outgoing: %s", logBuf.String())
+	}
+}
+
+// TestRecoveryConvListFailureDoesNotDispatchUnverifiedLocalBatch 验证平台摘要失败时不抢先投递未核实的本地批次。
+func TestRecoveryConvListFailureDoesNotDispatchUnverifiedLocalBatch(t *testing.T) {
+	// now 固定测试时钟。
+	now := time.Unix(1700000000, 0)
+	// nowMs 保存测试时钟对应的毫秒时间戳。
+	nowMs := now.UnixMilli()
+	// store 预置一条本地待回复消息。
+	store := &fakeRecoveryStore{
+		localSessions: []db.PendingReplySessionCandidate{{ChatID: "chat-local", ItemID: "item-1"}},
+		localMessages: map[string][]db.ChatMessage{
+			"chat-local": {{MessageKey: "m-local", Direction: "incoming", SentAt: nowMs - 30_000, Content: "有人吗"}},
+		},
+	}
+	// acc 的会话列表接口直接报错。
+	acc := &genAwareRecoveryAccount{
+		fakeRecoveryAccount: &fakeRecoveryAccount{
+			ready:   true,
+			myID:    "seller-1",
+			convErr: errors.New("conv list failed"),
+		},
+	}
+	// coord 构造协调器。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:             true,
+			MessageEnabled:      true,
+			MessageWindow:       30 * time.Minute,
+			SettleWait:          0,
+			MaxTransientRetries: 0,
+			Cooldown:            time.Minute,
+		},
+		Store:  store,
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+		Now:    func() time.Time { return now },
+	})
+	_ = coord.Start(context.Background())
+	coord.Schedule("acc-1", "conv-fail")
+	waitForCondition(t, time.Second, "会话列表失败调用完成", func() bool {
+		return acc.convCalls.Load() == 1
+	})
+	// 立即关闭以取消协调器挂起的默认退避定时器，避免固定测试时钟重挂定时器。
+	_ = coord.CloseContext(context.Background())
+
+	if len(acc.backfilled) != 0 {
+		t.Fatalf("平台摘要失败时不得抢先投递未经核实的本地批次，实际 %+v", acc.backfilled)
+	}
+}
+
+// TestRecoveryHistoryLimitCountsOnlyFetchedSessionsAndMarksPartial 验证历史上限仅计入实际补拉的会话并在超限时标 partial。
+func TestRecoveryHistoryLimitCountsOnlyFetchedSessionsAndMarksPartial(t *testing.T) {
+	// now 固定测试时钟。
+	now := time.Unix(1700000000, 0)
+	// nowMs 保存测试时钟对应的毫秒时间戳。
+	nowMs := now.UnixMilli()
+	// store 记录最终恢复状态。
+	store := &fakeRecoveryStore{}
+	// convs 前 2 条是己方发言（不应占额度），后 6 条是待拉取买家会话（第 6 条应触顶标 partial）。
+	convs := []any{
+		buildTestConv("chat-skip-1", "b0", "item-0", "seller-1", "ms1", nowMs-1_000),
+		buildTestConv("chat-skip-2", "b0", "item-0", "seller-1", "ms2", nowMs-1_000),
+		buildTestConv("chat-1", "b1", "item-1", "b1", "m1", nowMs-1_000),
+		buildTestConv("chat-2", "b2", "item-2", "b2", "m2", nowMs-1_000),
+		buildTestConv("chat-3", "b3", "item-3", "b3", "m3", nowMs-1_000),
+		buildTestConv("chat-4", "b4", "item-4", "b4", "m4", nowMs-1_000),
+		buildTestConv("chat-5", "b5", "item-5", "b5", "m5", nowMs-1_000),
+		buildTestConv("chat-6", "b6", "item-6", "b6", "m6", nowMs-1_000),
+	}
+	// acc 准备空历史响应。
+	acc := &fakeRecoveryAccount{
+		ready:         true,
+		myID:          "seller-1",
+		convBody:      map[string]any{"userConvs": convs},
+		historyByChat: map[string]map[string]any{},
+	}
+	// coord 构造协调器。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			MessageWindow:  30 * time.Minute,
+			SettleWait:     0,
+			Cooldown:       time.Minute,
+		},
+		Store:  store,
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+		Now:    func() time.Time { return now },
+	})
+	_ = coord.Start(context.Background())
+	coord.Schedule("acc-1", "hist-limit")
+	coord.wg.Wait()
+	_ = coord.CloseContext(context.Background())
+
+	if len(acc.historyCalls) != recoveryMaxHistorySessions {
+		t.Fatalf("期望恰好拉取 %d 个实际需要补拉的会话，实际 %d", recoveryMaxHistorySessions, len(acc.historyCalls))
+	}
+	if store.lastStatus != db.RecoveryStatusPartial || store.lastReason != "history_limit_reached" {
+		t.Fatalf("期望触达历史上限时写入 partial/history_limit_reached，实际 %s/%s", store.lastStatus, store.lastReason)
+	}
+}
+
+// TestRecoveryLogsRedactRawErrorChatIDAndSecrets 验证脱敏日志不含原始报错正文、chat_id 或疑似凭据文本。
+func TestRecoveryLogsRedactRawErrorChatIDAndSecrets(t *testing.T) {
+	// now 固定时钟。
+	now := time.Unix(1700000000, 0)
+	// secretErr 模拟包含疑似凭据信息的原始错误文本。
+	secretErr := "raw-token=SECRET_XYZ_123 cookie=cna=FAKE"
+	// secretChatID 模拟不得出现在脱敏日志中的真实会话标识。
+	secretChatID := "secret-chat-998877"
+	// roles 对敏感会话注入包含密钥的报错。
+	roles := fakeRecoveryRoleReader{
+		errByChat: map[string]error{secretChatID: errors.New(secretErr)},
+	}
+	// store 注入账本查询错误。
+	store := &fakeRecoveryStore{statusErr: errors.New(secretErr)}
+	// acc 提供两条会话：一条触发角色报错，一条触发历史写入报错。
+	acc := &fakeRecoveryAccount{
+		ready: true,
+		myID:  "seller-1",
+		convBody: map[string]any{
+			"userConvs": []any{
+				buildTestConv(secretChatID, "buyer-1", "item-1", "buyer-1", "m1", now.Add(-time.Minute).UnixMilli()),
+				buildTestConv("other-secret-chat-1122", "buyer-2", "item-2", "buyer-2", "m2", now.Add(-time.Minute).UnixMilli()),
+			},
+		},
+		historyByChat: map[string]map[string]any{
+			"other-secret-chat-1122": {"userMessageModels": []any{}},
+		},
+	}
+	// logBuf 捕获所有告警与汇总日志。
+	var logBuf bytes.Buffer
+	// coord 构造协调器。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			MessageWindow:  30 * time.Minute,
+			SettleWait:     0,
+		},
+		Store:   store,
+		Roles:   roles,
+		History: fakeRecoveryHistoryRecorder{err: errors.New(secretErr)},
+		Lookup:  func(string) (RecoveryAccountInstance, bool) { return acc, true },
+		Logger:  slog.New(slog.NewTextHandler(&logBuf, nil)),
+		Now:     func() time.Time { return now },
+	})
+	_ = coord.Start(context.Background())
+	coord.Schedule("acc-1", "redact")
+	coord.wg.Wait()
+	_ = coord.CloseContext(context.Background())
+
+	// logs 为完整日志输出。
+	logs := logBuf.String()
+	// forbidden 列出严禁出现在日志中的敏感片段。
+	for _, forbidden := range []string{secretErr, "SECRET_XYZ_123", secretChatID, "other-secret-chat-1122"} {
+		if strings.Contains(logs, forbidden) {
+			t.Fatalf("日志泄露敏感内容 %q: %s", forbidden, logs)
+		}
+	}
+}
+
+// TestRecoveryCloseContextCancelsTimerAndMultiAccountRace 验证多账号并发调度与 CloseContext 取消延迟定时器无竞争泄漏。
+func TestRecoveryCloseContextCancelsTimerAndMultiAccountRace(t *testing.T) {
+	// acc 提供稳定响应实例。
+	acc := &genAwareRecoveryAccount{
+		fakeRecoveryAccount: &fakeRecoveryAccount{
+			ready:    true,
+			myID:     "seller-1",
+			convBody: map[string]any{"userConvs": []any{}},
+		},
+	}
+	// coord 配置较长冷却，确保关闭前存在多个挂起定时器。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			OrderEnabled:   false,
+			Cooldown:       10 * time.Second,
+			SettleWait:     0,
+		},
+		Lookup: func(string) (RecoveryAccountInstance, bool) { return acc, true },
+	})
+	_ = coord.Start(context.Background())
+
+	// wg 等待并发调度 goroutine 结束。
+	var wg sync.WaitGroup
+	// idx 并发模拟 6 个账号反复重连调度。
+	for idx := 0; idx < 6; idx++ {
+		wg.Add(1)
+		// accountID 隔离不同测试账号。
+		accountID := fmt.Sprintf("acc-%d", idx)
+		go func() {
+			defer wg.Done()
+			// n 表示当前测试账号连续触发重连调度的序号。
+			for n := 0; n < 5; n++ {
+				coord.Schedule(accountID, "race")
+				time.Sleep(time.Millisecond)
+			}
+		}()
+	}
+	wg.Wait()
+	// closeCtx 设置 1 秒硬超时确认 CloseContext 不会阻塞在挂起的 10 秒定时器上。
+	closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	// err 检查 CloseContext 是否在超时前及时取消挂起定时器并完成退出。
+	if err := coord.CloseContext(closeCtx); err != nil {
+		t.Fatalf("CloseContext 应立即取消全部延迟定时器并退出，实际返回 %v", err)
 	}
 }
 

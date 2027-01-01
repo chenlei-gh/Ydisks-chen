@@ -345,3 +345,37 @@ func TestRunConnectionSessionRotatesWhenRefreshAtIsZero(t *testing.T) {
 		t.Fatal("零值轮换时间应立即主动轮换")
 	}
 }
+
+// TestConnectionGenerationMonotonicAcrossReconnect 验证连接代次每次上线单调递增且断开后保持不变。
+func TestConnectionGenerationMonotonicAcrossReconnect(t *testing.T) {
+	// acc 是用于验证连接代次变化的测试账号实例。
+	acc := New(Config{CookieID: "gen-check", CookieStr: "unb=1"})
+	// got 保存初始连接代次读数。
+	if got := acc.ConnectionGeneration(); got != 0 {
+		t.Fatalf("期望初始连接代次为 0，实际 %d", got)
+	}
+	// firstConn 模拟首次注册成功的 WebSocket 连接。
+	firstConn := &fakeWSConn{}
+	// secondConn 模拟断线重连后注册成功的 WebSocket 连接。
+	secondConn := &fakeWSConn{}
+	acc.connection.markConnectionOnline(context.Background(), firstConn)
+	// firstGen 保存首次上线后的连接代次。
+	firstGen := acc.ConnectionGeneration()
+	if firstGen != 1 {
+		t.Fatalf("期望首次上线后连接代次为 1，实际 %d", firstGen)
+	}
+	// 模拟连接断开清空活跃句柄，代次绝不得回退或清零。
+	acc.runtimeMu.Lock()
+	acc.conn = nil
+	acc.runtimeMu.Unlock()
+	// got 保存断开连接后的代次读数，验证不得回退。
+	if got := acc.ConnectionGeneration(); got != firstGen {
+		t.Fatalf("期望断开连接后代次保持 %d，实际 %d", firstGen, got)
+	}
+	acc.connection.markConnectionOnline(context.Background(), secondConn)
+	// secondGen 保存重连上线后的连接代次。
+	secondGen := acc.ConnectionGeneration()
+	if secondGen <= firstGen || secondGen != 2 {
+		t.Fatalf("期望重连上线后代次递增为 2，实际 %d", secondGen)
+	}
+}

@@ -100,6 +100,10 @@ type Scheduler struct {
 	auditPrunedAt atomic.Int64
 	// wakeCh 用于断线重连恢复等事件非阻塞唤醒既有待发货兜底与续跑扫描；缓冲为 1 以合并短时间内的多次唤醒。
 	wakeCh chan struct{}
+	// recoveryWakeMu 保护 recoveryWindows，持锁期间不做 I/O。
+	recoveryWakeMu sync.Mutex
+	// recoveryWindows 记录断线恢复唤醒携带的按账号候选订单最大账龄窗口；空键表示未限定账号的全局窗口。
+	recoveryWindows map[string]time.Duration
 }
 
 // NewScheduler 构造计划任务调度器。
@@ -111,18 +115,7 @@ func NewScheduler(center *Center) *Scheduler {
 		done:                make(chan struct{}),
 		pendingShipCooldown: make(map[string]time.Time),
 		wakeCh:              make(chan struct{}, 1),
-	}
-}
-
-// TriggerRecoveryScan 非阻塞唤醒调度器执行一次既有的待发货兜底与续跑扫描。
-// 该方法不绕过稳定等待窗口、砍价免拼顺序或单轮限额，也不新建第二套发货入口。
-func (s *Scheduler) TriggerRecoveryScan() {
-	if s == nil || s.wakeCh == nil {
-		return
-	}
-	select {
-	case s.wakeCh <- struct{}{}:
-	default:
+		recoveryWindows:     make(map[string]time.Duration),
 	}
 }
 
@@ -274,18 +267,20 @@ func (s *Scheduler) scan(ctx context.Context) {
 
 // scanPendingShipRecovery 在既有单轮预算和任务额度内执行待发货兜底与续跑扫描。
 func (s *Scheduler) scanPendingShipRecovery(ctx context.Context) {
-if ctx == nil || s == nil || s.center == nil || s.center.store == nil {
-	return
-}
-// pendingCtx 为两条待发货扫描共享的单轮预算；任一慢任务达到预算都会把后续工作留给下一轮。
-pendingCtx, pendingCancel := context.WithTimeout(ctx, s.pendingShipScanBudgetValue())
-defer pendingCancel()
-// pendingTasksLeft 保存两条待发货扫描共享的单轮任务额度，避免两条扫描合计突破上限。
-pendingTasksLeft := s.pendingShipScanMaxTasksValue()
-// 待发货兜底扫描：付款系统消息丢失时，订单不会有任何运行记录，必须由订单状态补触发。
-pendingTasksLeft = s.scanPendingShipDeliveriesWithContextAndLimit(pendingCtx, pendingTasksLeft)
-// 待发货续跑扫描：运行已经产生但未做完（例如消息动作结果不确定后被隔离），需从检查点继续。
-s.scanPendingShipResumesWithContextAndLimit(pendingCtx, pendingTasksLeft)
+	if ctx == nil || s == nil || s.center == nil || s.center.store == nil {
+		return
+	}
+	// recoveryWindows 取出本次恢复唤醒携带的账号候选窗口；无窗口时维持原有全量兜底语义。
+	recoveryWindows := s.takeRecoveryWindows()
+	// pendingCtx 为两条待发货扫描共享的单轮预算；任一慢任务达到预算都会把后续工作留给下一轮。
+	pendingCtx, pendingCancel := context.WithTimeout(ctx, s.pendingShipScanBudgetValue())
+	defer pendingCancel()
+	// pendingTasksLeft 保存两条待发货扫描共享的单轮任务额度，避免两条扫描合计突破上限。
+	pendingTasksLeft := s.pendingShipScanMaxTasksValue()
+	// 待发货兜底扫描：付款系统消息丢失时，订单不会有任何运行记录，必须由订单状态补触发。
+	pendingTasksLeft = s.scanPendingShipDeliveriesWithWindow(pendingCtx, pendingTasksLeft, recoveryWindows)
+	// 待发货续跑扫描：运行已经产生但未做完（例如消息动作结果不确定后被隔离），需从检查点继续。
+	s.scanPendingShipResumesWithContextAndLimit(pendingCtx, pendingTasksLeft)
 }
 
 // scanPendingShipResumes 兜底续跑「有运行但剩余动作全部为幂等状态动作」的待发货订单。

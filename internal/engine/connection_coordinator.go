@@ -259,6 +259,7 @@ func (c *connectionCoordinator) markConnectionOnline(ctx context.Context, conn W
 	a := c.account
 	a.runtimeMu.Lock()
 	a.conn = conn
+	a.connGen++
 	a.connStartedAt = time.Now()
 	a.connFailures = 0
 	a.networkFailures = 0

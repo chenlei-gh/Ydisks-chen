@@ -2,53 +2,49 @@ package adapter
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"xianyu-go/internal/account"
-	domainchat "xianyu-go/internal/chat"
 	"xianyu-go/internal/db"
-	"xianyu-go/internal/engine"
-	"xianyu-go/internal/xianyu/mtop"
 )
 
-// recoveryAccountSlot 保存单个账号的运行中标记、合并待跑标志与最近开始时间。
+// recoveryDomainState 维护单个补偿域（消息或订单）的待跑标记、重试预算、冷却时间与中断代次。
+type recoveryDomainState struct {
+	// dirty 表示该域存在待完成的补偿请求（冷却合并、断线中断或可重试临时失败）。
+	dirty bool
+	// retriesUsed 是当前连续临时只读故障已消耗的自动退避重试次数；重连不重置，仅在成功完成或人工重放后清零。
+	retriesUsed int
+	// nextAllowedAt 是该域允许下一次自动执行的最早时间；重复触发不得顺延既有到期时间。
+	nextAllowedAt time.Time
+	// interruptedAtGen 记录因断线或连接代次变化中断时的代次，新代次就绪后可跳过常规长冷却承接未完成任务。
+	interruptedAtGen uint64
+	// pausedReason 记录风控或登录失效暂停分类，非空时严禁自动定时重试。
+	pausedReason string
+}
+
+// recoveryAccountSlot 保存单个账号的运行状态、双域独立状态与单一可取消延迟定时器。
 type recoveryAccountSlot struct {
 	// running 表示该账号当前是否已有恢复 goroutine 正在执行。
 	running bool
-	// pending 表示执行期间是否又收到新的恢复触发请求，完成后会按冷却检查决定是否补跑。
-	pending bool
-	// lastStartedAt 是最近一次真正启动恢复流程的时间（仅在持有 mu 时读写）。
-	lastStartedAt time.Time
+	// lastCooldownAt 是最近一次正常收口或终止态的时间锚点，用于手动触发冷却提示。
+	lastCooldownAt time.Time
 	// lastReason 保存合并后的最近触发原因标签。
 	lastReason string
-}
-
-// recoveryRunStats 汇总单轮账号恢复的脱敏统计计数，绝不含消息正文或凭证。
-type recoveryRunStats struct {
-	// checkedSessions 是本轮检查的本地与平台会话总数。
-	checkedSessions int
-	// historyFetched 是本轮实际调用 FetchChatHistory 的会话数。
-	historyFetched int
-	// backfilledMessages 是本轮成功触发或投递回复的买家消息条数。
-	backfilledMessages int
-	// skippedReasons 按分类统计跳过原因。
-	skippedReasons map[string]int
-	// orderSynced 标记单页订单增量同步是否完成。
-	orderSynced bool
-	// errorKind 记录非空错误分类（例如 risk_paused / auth_expired / message_error / order_error）。
-	errorKind string
-}
-
-// addSkip 累加指定跳过原因的计数。
-func (s *recoveryRunStats) addSkip(reason string) {
-	if s.skippedReasons == nil {
-		s.skippedReasons = make(map[string]int)
-	}
-	s.skippedReasons[reason]++
+	// messages 记录消息补偿域的独立调度状态。
+	messages recoveryDomainState
+	// orders 记录订单补偿域的独立调度状态。
+	orders recoveryDomainState
+	// timerScheduled 表示该账号当前是否已登记延迟补扫定时器。
+	timerScheduled bool
+	// timerDueAt 是当前已登记延迟定时器的预计触发时刻。
+	timerDueAt time.Time
+	// timerCancel 用于取消尚未触发的延迟补扫定时器。
+	timerCancel context.CancelFunc
+	// maxRunGen 记录本账号已观测到的最新连接代次，用于丢弃过期连接的回写结果。
+	maxRunGen uint64
 }
 
 // RecoveryCoordinator 统一协调账号在 WS 就绪/重连/休眠唤醒后的消息与单页订单补偿。
@@ -64,15 +60,15 @@ type RecoveryCoordinator struct {
 	mu sync.Mutex
 	// lifecycleCtx 是由 Start 绑定的进程级生命周期上下文。
 	lifecycleCtx context.Context
-	// lifecycleCancel 用于 CloseContext 主动取消全部正在执行的恢复 goroutine。
+	// lifecycleCancel 用于 CloseContext 主动取消全部正在执行或延迟等待的恢复 goroutine。
 	lifecycleCancel context.CancelFunc
 	// started 标记协调器是否已完成启动。
 	started bool
 	// closed 标记协调器是否已进入关闭状态（关闭后拒绝新调度）。
 	closed bool
-	// slots 按账号 ID 隔离防重入与冷却状态。
+	// slots 按账号 ID 隔离防重入、双域状态与冷却定时器。
 	slots map[string]*recoveryAccountSlot
-	// wg 等待全部后台恢复 goroutine 干净退出。
+	// wg 等待全部后台恢复与定时器 goroutine 干净退出。
 	wg sync.WaitGroup
 }
 
@@ -116,7 +112,7 @@ func NewAccountManagerRecoveryLookup(manager *account.Manager) RecoveryAccountLo
 	}
 }
 
-// Start 绑定进程生命周期上下文，使所有后续异步恢复任务可被统一取消和等待。
+// Start 绑定进程生命周期上下文，使所有后续异步恢复任务及延迟定时器可被统一取消和等待。
 func (c *RecoveryCoordinator) Start(ctx context.Context) error {
 	if c == nil || ctx == nil {
 		return nil
@@ -134,20 +130,35 @@ func (c *RecoveryCoordinator) Start(ctx context.Context) error {
 	return nil
 }
 
-// CloseContext 幂等取消所有在途恢复任务，并在 ctx 时限内等待其退出。
+// CloseContext 幂等取消所有在途恢复任务与延迟定时器，并在 ctx 时限内等待其退出。
 func (c *RecoveryCoordinator) CloseContext(ctx context.Context) error {
 	if c == nil {
 		return nil
 	}
 	c.mu.Lock()
 	c.closed = true
-	// cancel 取出取消函数并在锁外执行。
+	// cancel 取出主取消函数并在锁外执行。
 	cancel := c.lifecycleCancel
+	// timerCancels 收集全部账号尚未触发的延迟定时器取消函数。
+	timerCancels := make([]context.CancelFunc, 0, len(c.slots))
+	// slot 是当前账号的恢复槽位。
+	for _, slot := range c.slots {
+		if slot.timerCancel != nil {
+			timerCancels = append(timerCancels, slot.timerCancel)
+			slot.timerCancel = nil
+			slot.timerScheduled = false
+			slot.timerDueAt = time.Time{}
+		}
+	}
 	c.mu.Unlock()
+	// timerCancel 逐一取消延迟定时器。
+	for _, timerCancel := range timerCancels {
+		timerCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
-	// done 在全部恢复 goroutine 结束后关闭。
+	// done 在全部恢复与定时器 goroutine 结束后关闭。
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -165,7 +176,7 @@ func (c *RecoveryCoordinator) CloseContext(ctx context.Context) error {
 	}
 }
 
-// Schedule 在账号 WS 注册就绪后异步安排一次恢复扫描；自带防重入、风暴合并与冷却保护。
+// Schedule 在账号 WS 注册就绪后异步安排一次恢复扫描；自带防重入、连接代次承接与冷却合并延迟补扫。
 func (c *RecoveryCoordinator) Schedule(cookieID, reason string) bool {
 	if c == nil || !c.deps.Config.Enabled {
 		return false
@@ -180,42 +191,59 @@ func (c *RecoveryCoordinator) Schedule(cookieID, reason string) bool {
 	if cleanReason == "" {
 		cleanReason = "transport_ready"
 	}
+	// currentGen 在锁外读取当前在线实例的连接代次，避免锁序耦合。
+	var currentGen uint64
+	if c.deps.Lookup != nil {
+		// inst 与 ok 接收锁外查到的在线账号实例及存在标记，避免在持锁期间读取实例状态。
+		if inst, ok := c.deps.Lookup(normalizedID); ok && inst != nil {
+			currentGen = connectionGenerationOf(inst)
+		}
+	}
 
 	c.mu.Lock()
 	if c.closed || !c.started || c.lifecycleCtx == nil || c.lifecycleCtx.Err() != nil {
 		c.mu.Unlock()
 		return false
 	}
-	// slot 保存账号级并发与冷却状态。
-	slot, exists := c.slots[normalizedID]
-	if !exists {
-		slot = &recoveryAccountSlot{}
-		c.slots[normalizedID] = slot
+	// slot 获取或初始化该账号的恢复状态槽位。
+	slot := c.getOrCreateSlotLocked(normalizedID)
+	if currentGen > slot.maxRunGen {
+		slot.maxRunGen = currentGen
+	}
+	// currentTime 记录本次调度判断时刻。
+	currentTime := c.now()
+	slot.lastReason = cleanReason
+	if c.deps.Config.MessageEnabled {
+		c.markDomainRequestedLocked(&slot.messages, currentTime, currentGen)
+	}
+	if c.deps.Config.OrderEnabled {
+		c.markDomainRequestedLocked(&slot.orders, currentTime, currentGen)
 	}
 	if slot.running {
-		slot.pending = true
-		slot.lastReason = cleanReason
 		c.mu.Unlock()
 		return false
 	}
-	// currentTime 记录当前判断时刻。
-	currentTime := c.now()
-	if c.deps.Config.Cooldown > 0 && !slot.lastStartedAt.IsZero() && currentTime.Sub(slot.lastStartedAt) < c.deps.Config.Cooldown {
+	// runMsgs、runOrders 表示现在是否立刻可执行消息/订单域。
+	// earliestDue 表示尚未到期但需合并补扫的最早时刻。
+	runMsgs, runOrders, earliestDue := c.planNextRunLocked(slot, currentTime, currentGen)
+	if runMsgs || runOrders {
+		c.cancelTimerLocked(slot)
+		slot.running = true
+		// runCtx 是受进程生命周期控制的上下文。
+		runCtx := c.lifecycleCtx
+		c.wg.Add(1)
 		c.mu.Unlock()
-		c.logger.Debug("账号恢复扫描处于冷却期，跳过本次触发", "account", normalizedID, "reason", cleanReason)
+		go c.runLoop(runCtx, normalizedID, cleanReason, runMsgs, runOrders)
+		return true
+	}
+	if !earliestDue.IsZero() {
+		c.scheduleTimerLocked(c.lifecycleCtx, normalizedID, slot, earliestDue)
+		c.mu.Unlock()
+		c.logger.Debug("账号恢复扫描处于冷却或退避期，已合并至延迟补扫", "account", normalizedID, "reason", cleanReason)
 		return false
 	}
-	slot.running = true
-	slot.pending = false
-	slot.lastStartedAt = currentTime
-	slot.lastReason = cleanReason
-	// runCtx 是受进程生命周期控制的上下文。
-	runCtx := c.lifecycleCtx
-	c.wg.Add(1)
 	c.mu.Unlock()
-
-	go c.runLoop(runCtx, normalizedID, cleanReason)
-	return true
+	return false
 }
 
 // IsEnabled 返回恢复协调器当前是否已启用且未关闭。
@@ -244,26 +272,31 @@ func (c *RecoveryCoordinator) ScheduleManual(cookieID string) (string, int64) {
 		return "disabled", 0
 	}
 	// slot 保存账号级并发与冷却状态。
-	slot, exists := c.slots[normalizedID]
-	if !exists {
-		slot = &recoveryAccountSlot{}
-		c.slots[normalizedID] = slot
-	}
+	slot := c.getOrCreateSlotLocked(normalizedID)
 	if slot.running {
-		slot.pending = true
+		if c.deps.Config.MessageEnabled {
+			slot.messages.dirty = true
+			slot.messages.pausedReason = ""
+			slot.messages.retriesUsed = 0
+		}
+		if c.deps.Config.OrderEnabled {
+			slot.orders.dirty = true
+			slot.orders.pausedReason = ""
+			slot.orders.retriesUsed = 0
+		}
 		slot.lastReason = "manual"
 		c.mu.Unlock()
 		return "running", 0
 	}
 	// currentTime 记录当前判断时刻。
 	currentTime := c.now()
-	if c.deps.Config.Cooldown > 0 && !slot.lastStartedAt.IsZero() {
-		// elapsed 是距上次启动已经过的时间。
-		elapsed := currentTime.Sub(slot.lastStartedAt)
+	if c.deps.Config.Cooldown > 0 && !slot.lastCooldownAt.IsZero() {
+		// elapsed 是距上次收口已经过的时间。
+		elapsed := currentTime.Sub(slot.lastCooldownAt)
 		if elapsed < c.deps.Config.Cooldown {
-			// remaining 是剩余冷却时长（向上取整为秒）。
+			// remaining 是剩余冷却时长。
 			remaining := c.deps.Config.Cooldown - elapsed
-			// retryAfterSeconds 是返回给接口的剩余秒数。
+			// retryAfterSeconds 是向上取整后的剩余冷却秒数。
 			retryAfterSeconds := int64((remaining + time.Second - 1) / time.Second)
 			if retryAfterSeconds < 1 {
 				retryAfterSeconds = 1
@@ -273,70 +306,252 @@ func (c *RecoveryCoordinator) ScheduleManual(cookieID string) (string, int64) {
 			return "cooldown", retryAfterSeconds
 		}
 	}
+	c.cancelTimerLocked(slot)
+	// runMsgs 标记本轮手动触发是否包含消息补偿域。
+	runMsgs := c.deps.Config.MessageEnabled
+	// runOrders 标记本轮手动触发是否包含订单增量补偿域。
+	runOrders := c.deps.Config.OrderEnabled
+	if runMsgs {
+		slot.messages.dirty = true
+		slot.messages.pausedReason = ""
+		slot.messages.retriesUsed = 0
+		slot.messages.nextAllowedAt = time.Time{}
+	}
+	if runOrders {
+		slot.orders.dirty = true
+		slot.orders.pausedReason = ""
+		slot.orders.retriesUsed = 0
+		slot.orders.nextAllowedAt = time.Time{}
+	}
 	slot.running = true
-	slot.pending = false
-	slot.lastStartedAt = currentTime
 	slot.lastReason = "manual"
+	slot.lastCooldownAt = currentTime
 	// runCtx 是受进程生命周期控制的上下文。
 	runCtx := c.lifecycleCtx
 	c.wg.Add(1)
 	c.mu.Unlock()
 
-	go c.runLoop(runCtx, normalizedID, "manual")
+	go c.runLoop(runCtx, normalizedID, "manual", runMsgs, runOrders)
 	return "scheduled", 0
 }
 
-// runLoop 在单个账号上执行恢复任务，并在完成后按 pending 标记和冷却窗口决定是否合并补跑一次。
-func (c *RecoveryCoordinator) runLoop(ctx context.Context, cookieID, initialReason string) {
+// getOrCreateSlotLocked 在持锁前提下获取或新建账号槽位。
+func (c *RecoveryCoordinator) getOrCreateSlotLocked(cookieID string) *recoveryAccountSlot {
+	// slot 保存账号级恢复状态。
+	slot, exists := c.slots[cookieID]
+	if !exists {
+		slot = &recoveryAccountSlot{}
+		c.slots[cookieID] = slot
+	}
+	return slot
+}
+
+// markDomainRequestedLocked 在收到外部新触发事件时标记域待跑；冷却未过前不清除 pausedReason，也不重置 retriesUsed。
+func (c *RecoveryCoordinator) markDomainRequestedLocked(d *recoveryDomainState, now time.Time, currentGen uint64) {
+	if d.pausedReason != "" {
+		// 处于风控或登录失效暂停期的域，在冷却期内拒绝自动恢复；冷却结束后才允许由新触发重新尝试一次。
+		if !d.nextAllowedAt.IsZero() && now.Before(d.nextAllowedAt) {
+			return
+		}
+		d.pausedReason = ""
+	}
+	d.dirty = true
+	// 若上一轮是因断线中断，且新连接代次已就绪，允许新连接立即承接而不再等待长冷却（但不重置 retriesUsed）。
+	if d.interruptedAtGen > 0 && currentGen > d.interruptedAtGen {
+		d.nextAllowedAt = time.Time{}
+	}
+}
+
+// planNextRunLocked 在持锁前提下决定当前立即可执行的域集合，以及未到期但需要延迟补扫的最早时刻。
+func (c *RecoveryCoordinator) planNextRunLocked(slot *recoveryAccountSlot, now time.Time, currentGen uint64) (bool, bool, time.Time) {
+	// runMsgs、msgDue 分别为消息域是否立刻可跑及其到期时刻。
+	runMsgs, msgDue := evalDomainSchedule(&slot.messages, c.deps.Config.MessageEnabled, now, currentGen)
+	// runOrders、orderDue 分别为订单域是否立刻可跑及其到期时刻。
+	runOrders, orderDue := evalDomainSchedule(&slot.orders, c.deps.Config.OrderEnabled, now, currentGen)
+	// earliest 记录两个未到期域中更早的触发时刻。
+	var earliest time.Time
+	if !runMsgs && !msgDue.IsZero() {
+		earliest = msgDue
+	}
+	if !runOrders && !orderDue.IsZero() && (earliest.IsZero() || orderDue.Before(earliest)) {
+		earliest = orderDue
+	}
+	return runMsgs, runOrders, earliest
+}
+
+// evalDomainSchedule 判断单个域当前是否到期可执行；未到期时返回其计划补扫时间。
+func evalDomainSchedule(d *recoveryDomainState, enabled bool, now time.Time, currentGen uint64) (bool, time.Time) {
+	if !enabled || !d.dirty || d.pausedReason != "" {
+		return false, time.Time{}
+	}
+	if d.interruptedAtGen > 0 && currentGen > d.interruptedAtGen {
+		return true, time.Time{}
+	}
+	if d.nextAllowedAt.IsZero() || !now.Before(d.nextAllowedAt) {
+		return true, time.Time{}
+	}
+	return false, d.nextAllowedAt
+}
+
+// cancelTimerLocked 取消账号当前已登记的延迟补扫定时器。
+func (c *RecoveryCoordinator) cancelTimerLocked(slot *recoveryAccountSlot) {
+	if slot.timerCancel != nil {
+		slot.timerCancel()
+		slot.timerCancel = nil
+	}
+	slot.timerScheduled = false
+	slot.timerDueAt = time.Time{}
+}
+
+// scheduleTimerLocked 为账号维持最多一个延迟补扫定时器，绝不因重复触发而不断推迟既有到期时间。
+func (c *RecoveryCoordinator) scheduleTimerLocked(runCtx context.Context, cookieID string, slot *recoveryAccountSlot, dueAt time.Time) {
+	if c.closed || runCtx == nil || runCtx.Err() != nil {
+		return
+	}
+	// 已有定时器且触发时间不晚于本次目标时直接复用，确保风暴触发不会把补扫无限顺延。
+	if slot.timerScheduled && !dueAt.Before(slot.timerDueAt) {
+		return
+	}
+	if slot.timerCancel != nil {
+		slot.timerCancel()
+	}
+	// wait 计算定时器等待时长。
+	wait := dueAt.Sub(c.now())
+	if wait < 0 {
+		wait = 0
+	}
+	// timerCtx、timerCancel 绑定到生命周期上下文，保障 CloseContext 时立即退出。
+	timerCtx, timerCancel := context.WithCancel(runCtx)
+	slot.timerScheduled = true
+	slot.timerDueAt = dueAt
+	slot.timerCancel = timerCancel
+	c.wg.Add(1)
+	go c.runDelayedTimer(timerCtx, runCtx, cookieID, wait)
+}
+
+// runDelayedTimer 等待单一延迟补扫到期，若账号未在运行且仍有到期域则在同一 goroutine 内执行恢复循环。
+func (c *RecoveryCoordinator) runDelayedTimer(timerCtx, runCtx context.Context, cookieID string, wait time.Duration) {
+	// timer 提供可取消等待。
+	timer := time.NewTimer(wait)
+	select {
+	case <-timerCtx.Done():
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		c.wg.Done()
+		return
+	case <-timer.C:
+	}
+
+	// currentGen 在锁外读取当前在线连接代次。
+	var currentGen uint64
+	if c.deps.Lookup != nil {
+		// inst 与 ok 接收延迟定时器唤醒时查到的在线账号实例及存在标记。
+		if inst, ok := c.deps.Lookup(cookieID); ok && inst != nil {
+			currentGen = connectionGenerationOf(inst)
+		}
+	}
+
+	c.mu.Lock()
+	// slot 取出当前账号槽位。
+	slot := c.slots[cookieID]
+	if slot != nil && timerCtx.Err() == nil {
+		slot.timerScheduled = false
+		slot.timerCancel = nil
+		slot.timerDueAt = time.Time{}
+	}
+	if c.closed || timerCtx.Err() != nil || runCtx.Err() != nil || slot == nil || slot.running {
+		c.mu.Unlock()
+		c.wg.Done()
+		return
+	}
+	if currentGen > slot.maxRunGen {
+		slot.maxRunGen = currentGen
+	}
+	// runMsgs、runOrders、earliestDue 重新评估当前已到期的域。
+	runMsgs, runOrders, earliestDue := c.planNextRunLocked(slot, c.now(), currentGen)
+	if !runMsgs && !runOrders {
+		if !earliestDue.IsZero() {
+			c.scheduleTimerLocked(runCtx, cookieID, slot, earliestDue)
+		}
+		c.mu.Unlock()
+		c.wg.Done()
+		return
+	}
+	slot.running = true
+	// reason 沿用合并后的最近触发原因。
+	reason := slot.lastReason
+	if reason == "" {
+		reason = "delayed_recovery"
+	}
+	c.mu.Unlock()
+	// 复用本 goroutine 已持有的 wg 计数，直接进入 runLoop。
+	c.runLoop(runCtx, cookieID, reason, runMsgs, runOrders)
+}
+
+// runLoop 串行执行账号恢复任务；单轮结束后如存在已到期的新任务则继续执行，否则挂接单一延迟定时器或释放槽位。
+func (c *RecoveryCoordinator) runLoop(ctx context.Context, cookieID, initialReason string, runMsgs, runOrders bool) {
 	defer c.wg.Done()
 	// reason 跟踪当前执行轮次的触发原因。
 	reason := initialReason
 	for {
-		c.runAccountOnce(ctx, cookieID, reason)
+		c.runAccountOnce(ctx, cookieID, reason, runMsgs, runOrders)
 
 		c.mu.Lock()
-		// slot 取出当前账号状态。
+		// slot 取出当前账号槽位。
 		slot := c.slots[cookieID]
-		if c.closed || ctx.Err() != nil || slot == nil || !slot.pending {
+		if c.closed || ctx.Err() != nil || slot == nil {
 			if slot != nil {
 				slot.running = false
-				slot.pending = false
 			}
 			c.mu.Unlock()
 			return
 		}
-		// currentTime 检查是否已满足冷却间隔。
-		currentTime := c.now()
-		if c.deps.Config.Cooldown > 0 && !slot.lastStartedAt.IsZero() && currentTime.Sub(slot.lastStartedAt) < c.deps.Config.Cooldown {
-			slot.pending = false
+		// currentGen 读取协调器已观测到的最新连接代次，避免在收尾阶段重复调用 Lookup 阻塞或引入额外探测。
+		currentGen := slot.maxRunGen
+		// nextMsgs、nextOrders、earliestDue 决定下一轮是立刻接力执行还是登记延迟补扫。
+		nextMsgs, nextOrders, earliestDue := c.planNextRunLocked(slot, c.now(), currentGen)
+		if !nextMsgs && !nextOrders {
 			slot.running = false
+			if !earliestDue.IsZero() {
+				c.scheduleTimerLocked(ctx, cookieID, slot, earliestDue)
+			}
 			c.mu.Unlock()
 			return
 		}
-		slot.pending = false
-		slot.lastStartedAt = currentTime
+		runMsgs = nextMsgs
+		runOrders = nextOrders
 		reason = slot.lastReason
+		if reason == "" {
+			reason = "pending_recovery"
+		}
 		c.mu.Unlock()
 	}
 }
 
-// runAccountOnce 执行单轮完整的“静默等待 -> 本地补扫 -> 平台单页会话补拉 -> 单页订单增量同步 -> 调度唤醒”。
-func (c *RecoveryCoordinator) runAccountOnce(ctx context.Context, cookieID, reason string) {
+// runAccountOnce 执行单轮恢复（静默等待 -> 就绪与代次校验 -> 消息三步对账 -> 单页订单增量 -> 状态收口）。
+func (c *RecoveryCoordinator) runAccountOnce(ctx context.Context, cookieID, reason string, runMsgs, runOrders bool) {
 	// startTime 用于统计总耗时。
 	startTime := c.now()
 	// stats 保存本轮脱敏统计。
 	stats := &recoveryRunStats{skippedReasons: make(map[string]int)}
-	// defer 统一输出脱敏摘要日志，绝不记录 Cookie/Token/消息正文。
+	// runGen 记录本轮启动时的连接代次，用于隔离旧连接回写。
+	var runGen uint64
+	// defer 统一输出脱敏摘要日志，绝不记录 Cookie/Token/消息正文/会话 ID。
 	defer func() {
 		// elapsedMs 是本轮总耗时（毫秒）。
 		elapsedMs := c.now().Sub(startTime).Milliseconds()
 		c.logger.Info("账号断线恢复补偿完成",
 			"account", cookieID,
 			"reason", reason,
+			"generation", runGen,
 			"duration_ms", elapsedMs,
 			"checked_sessions", stats.checkedSessions,
 			"history_fetched", stats.historyFetched,
-			"backfilled_messages", stats.backfilledMessages,
+			"submitted_messages", stats.submittedMessages,
 			"order_synced", stats.orderSynced,
 			"error_kind", stats.errorKind,
 			"skipped", stats.skippedReasons,
@@ -347,9 +562,6 @@ func (c *RecoveryCoordinator) runAccountOnce(ctx context.Context, cookieID, reas
 		stats.addSkip("cancelled_during_settle")
 		return
 	}
-	if c.deps.Store != nil {
-		_ = c.deps.Store.RecordWSHealthy(ctx, cookieID, c.now().Unix())
-	}
 	// inst 保存查找到的在线账号实例。
 	var inst RecoveryAccountInstance
 	// ok 标记该账号是否在线且实现了恢复接口。
@@ -359,34 +571,196 @@ func (c *RecoveryCoordinator) runAccountOnce(ctx context.Context, cookieID, reas
 	}
 	if !ok || inst == nil || !inst.AutomationReady() {
 		stats.addSkip("account_not_ready")
+		c.applyRunOutcome(cookieID, 0, false, domainOutcome{executed: runMsgs, status: db.RecoveryStatusPartial, reason: "account_not_ready", interrupted: true}, domainOutcome{executed: runOrders, status: db.RecoveryStatusPartial, reason: "account_not_ready", interrupted: true})
 		return
 	}
+	runGen = connectionGenerationOf(inst)
+	if c.isStaleGeneration(cookieID, runGen) {
+		stats.addSkip("stale_generation")
+		return
+	}
+	// 仅在 Lookup 与 AutomationReady 校验全部通过后才推进 WS 健康时间。
+	if c.deps.Store != nil {
+		_ = c.deps.Store.RecordWSHealthy(ctx, cookieID, c.now().Unix())
+	}
 
-	// outcomeStatus、outcomeReason 记录最终写入恢复进度表的分类结论。
-	outcomeStatus, outcomeReason := db.RecoveryStatusOK, "completed"
-	if c.deps.Config.MessageEnabled {
-		// msgStatus、msgErr 执行本地与平台单页消息补偿。
-		msgStatus, msgErr := c.reconcileMessages(ctx, cookieID, inst, stats)
-		if msgErr != nil && ctx.Err() == nil {
-			outcomeStatus = msgStatus
-			outcomeReason = stats.errorKind
-			c.notifyFailure(cookieID, "恢复消息补偿异常", stats.errorKind)
+	// msgOutcome、orderOutcome 分别记录消息与订单补偿域的执行结果。
+	var msgOutcome, orderOutcome domainOutcome
+	if runMsgs && c.deps.Config.MessageEnabled {
+		msgOutcome = c.reconcileMessages(ctx, cookieID, inst, runGen, stats)
+		if msgOutcome.status != db.RecoveryStatusOK && msgOutcome.status != db.RecoveryStatusPartial && ctx.Err() == nil && !c.isGenerationReplaced(cookieID, inst, runGen) {
+			c.notifyFailure(cookieID, "恢复消息补偿异常", msgOutcome.reason)
 		}
 	}
-	if c.deps.Config.OrderEnabled && ctx.Err() == nil && outcomeStatus != db.RecoveryStatusRiskPaused && outcomeStatus != db.RecoveryStatusAuthExpired {
-		// orderStatus、orderErr 执行单页订单增量同步并唤醒自动化调度器。
-		orderStatus, orderErr := c.reconcileOrders(ctx, cookieID, stats)
-		if orderErr != nil && ctx.Err() == nil {
-			if outcomeStatus == db.RecoveryStatusOK {
-				outcomeStatus = orderStatus
-				outcomeReason = stats.errorKind
-			}
-			c.notifyFailure(cookieID, "恢复订单补偿异常", stats.errorKind)
+	// 若消息域命中风控或登录失效，本轮立刻中止订单请求以避免放大风控。
+	if runOrders && c.deps.Config.OrderEnabled && ctx.Err() == nil &&
+		msgOutcome.status != db.RecoveryStatusRiskPaused &&
+		msgOutcome.status != db.RecoveryStatusAuthExpired &&
+		!c.isGenerationReplaced(cookieID, inst, runGen) {
+		orderOutcome = c.reconcileOrders(ctx, cookieID, inst, runGen, stats)
+		if orderOutcome.status != db.RecoveryStatusOK && orderOutcome.status != db.RecoveryStatusPartial && ctx.Err() == nil && !c.isGenerationReplaced(cookieID, inst, runGen) {
+			c.notifyFailure(cookieID, "恢复订单补偿异常", orderOutcome.reason)
 		}
 	}
-	if c.deps.Store != nil && ctx.Err() == nil {
-		_ = c.deps.Store.RecordRecoveryOutcome(ctx, cookieID, outcomeStatus, outcomeReason, c.now().Unix())
+
+	// 若运行期间已有更新的连接代次接管，忽略旧代次对数据库状态与槽位的覆盖写入。
+	staleAfterRun := c.isGenerationReplaced(cookieID, inst, runGen)
+	c.applyRunOutcome(cookieID, runGen, staleAfterRun, msgOutcome, orderOutcome)
+
+	if !staleAfterRun && c.deps.Store != nil && ctx.Err() == nil {
+		// outcomeStatus、outcomeReason 综合两个已执行域的结果分类写入恢复进度表。
+		outcomeStatus, outcomeReason := combineDomainOutcomes(msgOutcome, orderOutcome)
+		if outcomeStatus != "" {
+			_ = c.deps.Store.RecordRecoveryOutcome(ctx, cookieID, outcomeStatus, outcomeReason, c.now().Unix())
+		}
 	}
+}
+
+// applyRunOutcome 将单轮双域执行结果原子写回槽位状态，处理冷却锚点、有界退避重试与风控暂停。
+func (c *RecoveryCoordinator) applyRunOutcome(cookieID string, runGen uint64, stale bool, msg, order domainOutcome) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// slot 取出当前账号槽位。
+	slot := c.slots[cookieID]
+	if slot == nil {
+		return
+	}
+	// now 记录收口时刻。
+	now := c.now()
+	if stale {
+		// 旧代次结果不覆写新代次的冷却或重试状态；仅在存在未完成域时保持 dirty 以便新代次接管。
+		if msg.executed && (msg.interrupted || msg.status != db.RecoveryStatusOK) {
+			slot.messages.dirty = true
+		}
+		if order.executed && (order.interrupted || order.status != db.RecoveryStatusOK) {
+			slot.orders.dirty = true
+		}
+		return
+	}
+	// maxRetries 为确定临时只读故障允许的最大自动退避重试次数。
+	maxRetries := c.deps.Config.MaxTransientRetries
+	if maxRetries <= 0 {
+		maxRetries = defaultRecoveryMaxTransientRetries
+	}
+	// pauseStatus 检测任一域是否命中账号级风控或登录失效，一旦命中同时暂停消息与订单双域以防放大风控。
+	pauseStatus := ""
+	if msg.status == db.RecoveryStatusRiskPaused || order.status == db.RecoveryStatusRiskPaused {
+		pauseStatus = db.RecoveryStatusRiskPaused
+	} else if msg.status == db.RecoveryStatusAuthExpired || order.status == db.RecoveryStatusAuthExpired {
+		pauseStatus = db.RecoveryStatusAuthExpired
+	}
+	if pauseStatus != "" {
+		// pauseOutcome 构造统一的双域暂停收口结果以同步清空两个域的待跑标记。
+		pauseOutcome := domainOutcome{executed: true, status: pauseStatus, reason: pauseStatus}
+		c.applySingleDomainOutcomeLocked(&slot.messages, pauseOutcome, now, runGen, maxRetries)
+		c.applySingleDomainOutcomeLocked(&slot.orders, pauseOutcome, now, runGen, maxRetries)
+		slot.lastCooldownAt = now
+		return
+	}
+	// anchorCooldown 仅在存在非中断的明确收口（ok / risk / auth / 终态）时推进手动冷却锚点。
+	anchorCooldown := false
+	if msg.executed {
+		if c.applySingleDomainOutcomeLocked(&slot.messages, msg, now, runGen, maxRetries) {
+			anchorCooldown = true
+		}
+	}
+	if order.executed {
+		if c.applySingleDomainOutcomeLocked(&slot.orders, order, now, runGen, maxRetries) {
+			anchorCooldown = true
+		}
+	}
+	if anchorCooldown {
+		slot.lastCooldownAt = now
+	}
+}
+
+// applySingleDomainOutcomeLocked 更新单个域的待跑、重试预算、暂停标记与下次允许时间；返回是否应推进手动冷却锚点。
+func (c *RecoveryCoordinator) applySingleDomainOutcomeLocked(d *recoveryDomainState, outcome domainOutcome, now time.Time, runGen uint64, maxRetries int) bool {
+	if outcome.status == db.RecoveryStatusOK {
+		d.dirty = false
+		d.retriesUsed = 0
+		d.pausedReason = ""
+		d.interruptedAtGen = 0
+		d.nextAllowedAt = now.Add(c.deps.Config.Cooldown)
+		return true
+	}
+	if outcome.status == db.RecoveryStatusRiskPaused || outcome.status == db.RecoveryStatusAuthExpired {
+		// 风控或登录失效严禁自动定时重放；清空 dirty 并在冷却期内拒绝重复探测。
+		d.dirty = false
+		d.retriesUsed = 0
+		d.pausedReason = outcome.status
+		d.interruptedAtGen = 0
+		d.nextAllowedAt = now.Add(c.deps.Config.Cooldown)
+		return true
+	}
+	if outcome.reason == "account_not_ready" {
+		// 账号尚未在线或未就绪时不挂轮询定时器，交由后续 OnTransportReady 或人工触发重新唤醒。
+		d.dirty = false
+		d.interruptedAtGen = 0
+		d.nextAllowedAt = time.Time{}
+		return false
+	}
+	if outcome.interrupted {
+		// 纯断线中断保留 retriesUsed 不重置，等待新连接代次承接（不锁死在长冷却里）。
+		d.dirty = true
+		d.interruptedAtGen = runGen
+		// 短暂等待避免瞬时抖动紧循环；若新代次已就绪会在下次评估时直接放行。
+		d.nextAllowedAt = now.Add(c.interruptRetryGap())
+		return false
+	}
+	if isTransientRecoveryError(outcome.reason) {
+		d.retriesUsed++
+		d.interruptedAtGen = 0
+		if d.retriesUsed <= maxRetries {
+			d.dirty = true
+			d.nextAllowedAt = now.Add(recoveryRetryBackoff(c.deps.Config.RetryBackoff, d.retriesUsed))
+			return false
+		}
+		// 超过有界重试上限后停止自动补扫，转入常规冷却等待后续新事件或人工触发。
+		d.dirty = false
+		d.nextAllowedAt = now.Add(c.deps.Config.Cooldown)
+		return true
+	}
+	// 非断线、非临时故障的 partial（例如达到历史扫描上限）尊重常规冷却，不立即再打平台接口。
+	d.dirty = false
+	d.interruptedAtGen = 0
+	d.nextAllowedAt = now.Add(c.deps.Config.Cooldown)
+	return true
+}
+
+// interruptRetryGap 返回断线中断后的最小重连承接间距。
+func (c *RecoveryCoordinator) interruptRetryGap() time.Duration {
+	if c.deps.Config.SettleWait > 0 && c.deps.Config.SettleWait < 5*time.Second {
+		return c.deps.Config.SettleWait
+	}
+	if c.deps.Config.Cooldown > 0 && c.deps.Config.Cooldown < 5*time.Second {
+		return c.deps.Config.Cooldown
+	}
+	return 2 * time.Second
+}
+
+// isStaleGeneration 判断给定连接代次是否已落后于协调器观测到的最新代次。
+func (c *RecoveryCoordinator) isStaleGeneration(cookieID string, runGen uint64) bool {
+	if runGen == 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// slot 取出当前账号槽位。
+	slot := c.slots[cookieID]
+	return slot != nil && slot.maxRunGen > runGen
+}
+
+// isGenerationReplaced 判断实例当前连接代次是否已不同于本轮起始代次（或槽位已观测到更新代次）。
+func (c *RecoveryCoordinator) isGenerationReplaced(cookieID string, inst RecoveryAccountInstance, runGen uint64) bool {
+	if runGen == 0 {
+		return false
+	}
+	// currentGen 读取当前活跃连接的最新代次，用于检测运行期间是否已被新连接替代。
+	if currentGen := connectionGenerationOf(inst); currentGen != 0 && currentGen != runGen {
+		return true
+	}
+	return c.isStaleGeneration(cookieID, runGen)
 }
 
 // waitSettle 等待 WS 刚上线后的实时推流静默期；期间被取消则返回 false。
@@ -403,328 +777,4 @@ func (c *RecoveryCoordinator) waitSettle(ctx context.Context) bool {
 	case <-timer.C:
 		return true
 	}
-}
-
-// reconcileMessages 先扫描本地已入库未回复会话，再单页拉取平台最近活跃会话并按需串行补拉历史消息。
-func (c *RecoveryCoordinator) reconcileMessages(ctx context.Context, cookieID string, inst RecoveryAccountInstance, stats *recoveryRunStats) (string, error) {
-	// windowStartMs 是消息补偿时间窗起点（Unix 毫秒）。
-	windowStartMs := c.now().Add(-c.deps.Config.MessageWindow).UnixMilli()
-	// localSeen 记录阶段一已处理过的会话 ID，避免阶段二重复拉历史。
-	localSeen := c.reconcileLocalMessages(ctx, cookieID, inst, windowStartMs, stats)
-	if ctx.Err() != nil {
-		return db.RecoveryStatusPartial, ctx.Err()
-	}
-	if !inst.AutomationReady() {
-		stats.addSkip("conn_lost_before_platform_scan")
-		return db.RecoveryStatusPartial, nil
-	}
-
-	// body、myID、fetchErr 单页拉取最近活跃会话列表（固定 20 条，绝不翻页）。
-	body, myID, fetchErr := inst.FetchChatConversations(ctx, 0, recoveryConversationPageLimit)
-	if fetchErr != nil {
-		return c.classifyRecoveryError(fetchErr, "conversation_list_failed", stats), fetchErr
-	}
-	// summaries 是非敏感的可见会话摘要列表。
-	summaries := domainchat.ParseConversationSummaries(myID, body)
-	// normalizedMyID 统一当前账号 ID 格式以排除己方最后发言会话。
-	normalizedMyID := normalizeRecoveryID(myID)
-	// summary 是当前检查的平台会话摘要。
-	for _, summary := range summaries {
-		if ctx.Err() != nil {
-			return db.RecoveryStatusPartial, ctx.Err()
-		}
-		if stats.historyFetched >= recoveryMaxHistorySessions {
-			stats.addSkip("history_limit_reached")
-			break
-		}
-		stats.checkedSessions++
-		if !c.shouldFetchConversationHistory(ctx, cookieID, normalizedMyID, summary, localSeen, windowStartMs, stats) {
-			continue
-		}
-		if !inst.AutomationReady() {
-			stats.addSkip("conn_lost_during_history")
-			return db.RecoveryStatusPartial, nil
-		}
-		// status、histErr 拉取单会话历史并尝试投递连续未回复买家消息。
-		status, histErr := c.fetchAndBackfillHistory(ctx, cookieID, myID, inst, summary, windowStartMs, stats)
-		if histErr != nil {
-			return status, histErr
-		}
-	}
-	if c.deps.Store != nil && ctx.Err() == nil {
-		_ = c.deps.Store.RecordMessageReconciled(ctx, cookieID, c.now().Unix(), 0)
-	}
-	return db.RecoveryStatusOK, nil
-}
-
-// reconcileLocalMessages 扫描本地已入库但尚未触发回复（或崩溃遗漏）的买家消息并投递。
-func (c *RecoveryCoordinator) reconcileLocalMessages(ctx context.Context, cookieID string, inst RecoveryAccountInstance, windowStartMs int64, stats *recoveryRunStats) map[string]struct{} {
-	// handled 记录本阶段已检查且无需重复拉取平台的会话集合。
-	handled := make(map[string]struct{})
-	if c.deps.Store == nil {
-		return handled
-	}
-	// sessions 是窗口内卖家侧自动回复候选会话。
-	sessions, listErr := c.deps.Store.ListRecentSellerAutoSessions(ctx, cookieID, windowStartMs, recoveryMaxLocalSessions)
-	if listErr != nil {
-		stats.addSkip("local_session_list_error")
-		return handled
-	}
-	// session 是当前扫描到的本地候选会话。
-	for _, session := range sessions {
-		if ctx.Err() != nil || !inst.AutomationReady() {
-			break
-		}
-		stats.checkedSessions++
-		handled[session.ChatID] = struct{}{}
-		// recent 是会话最近非系统消息（倒序）。
-		recent, msgErr := c.deps.Store.ListRecentSessionMessages(ctx, cookieID, session.ChatID, recoveryHistoryPageLimit)
-		if msgErr != nil || len(recent) == 0 {
-			continue
-		}
-		// batch 是按时间升序排列的连续未回复买家消息。
-		batch := c.selectUnrepliedBuyerBatch(ctx, cookieID, recent, windowStartMs, stats)
-		if len(batch) == 0 {
-			continue
-		}
-		// msg 是待补投的买家消息。
-		for _, msg := range batch {
-			// replied、err 经统一角色校验、账本与 AI 回复链路执行。
-			replied, err := inst.HandleBackfillMessage(ctx, engine.ChatMessage{
-				AccountID:    cookieID,
-				ChatID:       session.ChatID,
-				SenderUserID: msg.SenderID,
-				SenderName:   msg.SenderName,
-				Text:         msg.Content,
-				MessageID:    msg.MessageKey,
-				ItemID:       session.ItemID,
-				ObservedAt:   msg.SentAt,
-			})
-			if err != nil {
-				stats.addSkip("local_backfill_error")
-				break
-			}
-			if replied {
-				stats.backfilledMessages++
-			}
-		}
-	}
-	return handled
-}
-
-// shouldFetchConversationHistory 判断平台会话摘要是否值得发起 FetchChatHistory 请求。
-func (c *RecoveryCoordinator) shouldFetchConversationHistory(ctx context.Context, cookieID, myID string, summary domainchat.ConversationSummary, localSeen map[string]struct{}, windowStartMs int64, stats *recoveryRunStats) bool {
-	// already 表示该会话已在本地候选扫描阶段检查过。
-	if _, already := localSeen[summary.ChatID]; already {
-		stats.addSkip("already_checked_local")
-		return false
-	}
-	if summary.LastMessageAt < windowStartMs {
-		stats.addSkip("outside_window")
-		return false
-	}
-	if summary.LastMessageSenderID == "" || (myID != "" && summary.LastMessageSenderID == myID) {
-		stats.addSkip("last_message_outgoing")
-		return false
-	}
-	if summary.ItemID == "" {
-		stats.addSkip("missing_item_id")
-		return false
-	}
-	if c.deps.Roles != nil {
-		// role、roleErr 检查本地已持久化的角色与人工接管标记，避免浪费平台请求。
-		role, roleErr := c.deps.Roles.SessionRole(ctx, cookieID, summary.ChatID, summary.ItemID)
-		if roleErr != nil {
-			// 仅在数据库查询异常时 fail-closed 跳过（会话不存在会返回 unknown 且 err 为 nil），避免在接管状态未知时浪费平台请求。
-			c.logger.Warn("恢复扫描查询会话角色失败，跳过本轮平台拉取", "account", cookieID, "chat_id", summary.ChatID, "err", roleErr)
-			stats.addSkip("role_lookup_error")
-			return false
-		}
-		if role.AccountRole == "buyer" {
-			stats.addSkip("buyer_role_session")
-			return false
-		}
-		if role.AutoReplyMode == "manual" {
-			stats.addSkip("manual_takeover")
-			return false
-		}
-	}
-	if c.deps.Store != nil && summary.LastMessageID != "" {
-		// statuses、err 检查最新消息是否已在账本中进入终态或处理中。
-		statuses, err := c.deps.Store.GetMessageStatuses(ctx, cookieID, []string{summary.LastMessageID})
-		if err == nil {
-			// status、exists 读取摘要最新消息的回复账本状态。
-			if status, exists := statuses[summary.LastMessageID]; exists && isTerminalOrActiveLedgerStatus(status) {
-				stats.addSkip("already_in_ledger")
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// fetchAndBackfillHistory 串行拉取单会话历史、可选落库并投递连续未回复买家消息。
-func (c *RecoveryCoordinator) fetchAndBackfillHistory(ctx context.Context, cookieID, myID string, inst RecoveryAccountInstance, summary domainchat.ConversationSummary, windowStartMs int64, stats *recoveryRunStats) (string, error) {
-	stats.historyFetched++
-	// body、_, fetchErr 拉取单页历史消息（固定 20 条）。
-	body, _, fetchErr := inst.FetchChatHistory(ctx, summary.ChatID, 0, recoveryHistoryPageLimit)
-	if fetchErr != nil {
-		return c.classifyRecoveryError(fetchErr, "history_fetch_failed", stats), fetchErr
-	}
-	if c.deps.History != nil {
-		// session 提供最小会话归属字段，避免历史落库污染既有角色标记。
-		session := db.ChatSession{
-			CookieID: cookieID,
-			ChatID:   summary.ChatID,
-			BuyerID:  summary.PeerID,
-			ItemID:   summary.ItemID,
-		}
-		// recordErr 保存历史落库失败时的错误；仅告警并记录跳过统计，继续交给统一回复链路处理。
-		if _, recordErr := c.deps.History.RecordHistoryPage(ctx, cookieID, summary.ChatID, myID, session, body); recordErr != nil {
-			c.logger.Warn("恢复扫描写入历史消息失败，继续执行回复补偿", "account", cookieID, "chat_id", summary.ChatID, "err", recordErr)
-			stats.addSkip("history_record_error")
-		}
-	}
-	// chronological 是按从旧到新排列的平台历史消息。
-	chronological := domainchat.ExtractHistoryMessages(cookieID, summary.ChatID, myID, body)
-	// reversed 将历史消息翻转为最新在前，便于复用同一连续未回复买家消息筛选函数。
-	reversed := make([]db.ChatMessage, 0, len(chronological))
-	// index 从末尾向前收集非系统消息。
-	for index := len(chronological) - 1; index >= 0; index-- {
-		if chronological[index].MessageType != "system" {
-			reversed = append(reversed, chronological[index])
-		}
-	}
-	// batch 保存最终筛选出的待补投买家消息（时间升序）。
-	batch := c.selectUnrepliedBuyerBatch(ctx, cookieID, reversed, windowStartMs, stats)
-	// msg 是待补投的买家消息。
-	for _, msg := range batch {
-		// replied、err 经统一回复链路投递。
-		replied, err := inst.HandleBackfillMessage(ctx, engine.ChatMessage{
-			AccountID:    cookieID,
-			ChatID:       summary.ChatID,
-			SenderUserID: msg.SenderID,
-			SenderName:   msg.SenderName,
-			Text:         msg.Content,
-			MessageID:    msg.MessageKey,
-			ItemID:       summary.ItemID,
-			ObservedAt:   msg.SentAt,
-		})
-		if err != nil {
-			stats.addSkip("history_backfill_error")
-			break
-		}
-		if replied {
-			stats.backfilledMessages++
-		}
-	}
-	return db.RecoveryStatusOK, nil
-}
-
-// selectUnrepliedBuyerBatch 从按最新在前的消息列表中提取窗口内尾部连续的未处理买家消息，并返回时间升序切片。
-func (c *RecoveryCoordinator) selectUnrepliedBuyerBatch(ctx context.Context, cookieID string, newestFirst []db.ChatMessage, windowStartMs int64, stats *recoveryRunStats) []db.ChatMessage {
-	if len(newestFirst) == 0 {
-		return nil
-	}
-	if newestFirst[0].Direction != "incoming" {
-		stats.addSkip("last_message_outgoing")
-		return nil
-	}
-	if newestFirst[0].SentAt < windowStartMs {
-		stats.addSkip("outside_window")
-		return nil
-	}
-	// collected 反向收集尾部连续的窗口内买家消息。
-	collected := make([]db.ChatMessage, 0, recoveryMaxBatchMessages)
-	// keys 用于一次批量查询账本状态。
-	keys := make([]string, 0, recoveryMaxBatchMessages)
-	// msg 是当前检查的消息。
-	for _, msg := range newestFirst {
-		if msg.Direction != "incoming" || msg.SentAt < windowStartMs {
-			break
-		}
-		if strings.TrimSpace(msg.MessageKey) == "" {
-			continue
-		}
-		collected = append(collected, msg)
-		keys = append(keys, msg.MessageKey)
-		if len(collected) >= recoveryMaxBatchMessages {
-			break
-		}
-	}
-	if len(collected) == 0 {
-		return nil
-	}
-	// statuses 保存账本中已有消息的处理状态。
-	var statuses map[string]string
-	if c.deps.Store != nil {
-		// statusErr 保存批量查询账本状态失败时的错误；仅告警，继续交给下游 HandleBackfillMessage 账本幂等兜底。
-		var statusErr error
-		statuses, statusErr = c.deps.Store.GetMessageStatuses(ctx, cookieID, keys)
-		if statusErr != nil {
-			c.logger.Warn("恢复扫描查询回复账本状态失败，交由下游账本兜底", "account", cookieID, "err", statusErr)
-			stats.addSkip("ledger_lookup_error")
-		}
-	}
-	// pending 保存过滤后的未终态消息（时间升序）。
-	pending := make([]db.ChatMessage, 0, len(collected))
-	// index 倒序遍历使结果恢复从旧到新。
-	for index := len(collected) - 1; index >= 0; index-- {
-		// candidate 是当前待检查消息。
-		candidate := collected[index]
-		if statuses != nil {
-			// status、exists 读取候选消息的回复账本状态。
-			if status, exists := statuses[candidate.MessageKey]; exists && isTerminalOrActiveLedgerStatus(status) {
-				stats.addSkip("already_in_ledger")
-				continue
-			}
-		}
-		pending = append(pending, candidate)
-	}
-	return pending
-}
-
-// reconcileOrders 执行单页订单增量同步，并在完成后非阻塞唤醒既有调度器。
-func (c *RecoveryCoordinator) reconcileOrders(ctx context.Context, cookieID string, stats *recoveryRunStats) (string, error) {
-	if c.deps.SyncOrdersFirstPage == nil {
-		stats.addSkip("order_sync_unconfigured")
-		return db.RecoveryStatusOK, nil
-	}
-	// syncErr 执行仅第 1 页的订单增量 upsert。
-	if syncErr := c.deps.SyncOrdersFirstPage(ctx, cookieID); syncErr != nil {
-		return c.classifyRecoveryError(syncErr, "order_first_page_failed", stats), syncErr
-	}
-	stats.orderSynced = true
-	if c.deps.Store != nil && ctx.Err() == nil {
-		_ = c.deps.Store.RecordOrderReconciled(ctx, cookieID, c.now().Unix(), "page1")
-	}
-	if c.deps.WakeAutomation != nil {
-		c.deps.WakeAutomation()
-	}
-	return db.RecoveryStatusOK, nil
-}
-
-// classifyRecoveryError 将底层错误归类为脱敏状态码，不保留可能携带凭据的原始报错正文。
-func (c *RecoveryCoordinator) classifyRecoveryError(err error, fallback string, stats *recoveryRunStats) string {
-	if err == nil {
-		return db.RecoveryStatusOK
-	}
-	if mtop.IsRiskVerificationErr(err) {
-		stats.errorKind = "risk_paused"
-		return db.RecoveryStatusRiskPaused
-	}
-	if isRecoveryAuthExpiredErr(err) {
-		stats.errorKind = "auth_expired"
-		return db.RecoveryStatusAuthExpired
-	}
-	stats.errorKind = fallback
-	return db.RecoveryStatusFailed
-}
-
-// notifyFailure 在非取消情况下通过既有账号告警通道上报脱敏恢复失败分类。
-func (c *RecoveryCoordinator) notifyFailure(cookieID, title, errorKind string) {
-	if c.deps.Notifier == nil || strings.TrimSpace(errorKind) == "" {
-		return
-	}
-	c.deps.Notifier.NotifyAccountAlert(cookieID, engine.AlertLevelWarn, title, fmt.Sprintf("断线恢复补偿未完成，错误分类：%s", errorKind))
 }

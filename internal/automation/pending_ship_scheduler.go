@@ -113,6 +113,12 @@ func (s *Scheduler) scanPendingShipDeliveries(ctx context.Context) {
 
 // scanPendingShipDeliveriesWithContextAndLimit 在预算与任务额度内补触发待发货订单。
 func (s *Scheduler) scanPendingShipDeliveriesWithContextAndLimit(ctx context.Context, remainingTasks int) (leftTasks int) {
+	return s.scanPendingShipDeliveriesWithWindow(ctx, remainingTasks, nil)
+}
+
+// scanPendingShipDeliveriesWithWindow 在预算与任务额度内补触发待发货订单；
+// 当 recoveryWindows 非空时，对命中账号仅补触发处于对应恢复候选窗口内的订单（不影响订单同步入库与老订单退款/取消更新）。
+func (s *Scheduler) scanPendingShipDeliveriesWithWindow(ctx context.Context, remainingTasks int, recoveryWindows map[string]time.Duration) (leftTasks int) {
 	leftTasks = remainingTasks
 	if strings.TrimSpace(os.Getenv(pendingShipCatchupEnv)) == "0" || s == nil || s.center == nil || s.center.store == nil || s.center.store.Automation == nil || leftTasks <= 0 {
 		return
@@ -163,6 +169,11 @@ func (s *Scheduler) scanPendingShipDeliveriesWithContextAndLimit(ctx context.Con
 			afterOrderID = order.OrderID
 			// blocked 表示该订单所属账号本轮已被平台阻断，其订单不再发起请求。
 			if _, blocked := blockedAccounts[order.CookieID]; blocked {
+				continue
+			}
+			// maxAge 是本次恢复唤醒对该账号施加的候选订单最大账龄窗口；零值表示不额外限制。
+			if maxAge := recoveryWindowForAccount(recoveryWindows, order.CookieID); maxAge > 0 && !pendingShipWithinRecoveryWindow(order, time.Now().UTC(), maxAge) {
+				s.center.logger.Debug("待发货订单超出断线恢复候选窗口，跳过本次恢复补触发", "account", order.CookieID, "order_id", order.OrderID)
 				continue
 			}
 			// catchupReady、waitReason 保存当前订单是否已越过实时事件优先窗口及未放行原因。
@@ -237,6 +248,42 @@ func pendingShipCatchupReady(order db.Order, firstSeen, now time.Time, window ti
 		return false, "waiting_for_realtime_payment_event"
 	}
 	return true, ""
+}
+
+// recoveryWindowForAccount 查找指定账号在本次恢复唤醒中应生效的候选订单窗口；未配置时回退到空键全局窗口。
+func recoveryWindowForAccount(windows map[string]time.Duration, cookieID string) time.Duration {
+	if len(windows) == 0 {
+		return 0
+	}
+	// maxAge 与 exists 读取目标账号专属的恢复候选订单窗口配置。
+	if maxAge, exists := windows[strings.TrimSpace(cookieID)]; exists && maxAge > 0 {
+		return maxAge
+	}
+	// maxAge 与 exists 在账号未单独配置时回退读取全局默认恢复窗口。
+	if maxAge, exists := windows[""]; exists && maxAge > 0 {
+		return maxAge
+	}
+	return 0
+}
+
+// pendingShipWithinRecoveryWindow 判断待发货订单是否落在断线恢复允许自动补触发的时间窗口内。
+// 优先采用付款时间（PaidAt），缺失时回退到创建时间或更新时间；全部缺失或不可解析时放行交给常规稳定窗口门禁。
+func pendingShipWithinRecoveryWindow(order db.Order, now time.Time, maxAge time.Duration) bool {
+	if maxAge <= 0 {
+		return true
+	}
+	// refTime 保存用于判断是否超窗的订单时间基准。
+	refTime := parseDBTime(order.PaidAt)
+	if refTime.IsZero() {
+		refTime = parseDBTime(order.CreatedAt)
+	}
+	if refTime.IsZero() {
+		refTime = parseDBTime(order.UpdatedAt)
+	}
+	if refTime.IsZero() {
+		return true
+	}
+	return now.Sub(refTime) <= maxAge
 }
 
 // pendingShipSettleWindowValue 返回生效的实时付款卡片等待窗口；零值使用默认值，负值表示不等待。

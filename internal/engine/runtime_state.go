@@ -31,6 +31,8 @@ type accountRuntimeState struct {
 	runtimeUpdatedAt time.Time
 	// conn 是当前已注册的 WebSocket 连接。
 	conn WSConn
+	// connGen 是单调递增的 WebSocket 连接代次，每次注册新连接时加 1；断开时保持当前值不变，供恢复协调器识别跨断线会话。
+	connGen uint64
 	// connStartedAt 是当前 WebSocket 连接建立时间。
 	connStartedAt time.Time
 	// authExpiredAlerted 表示当前凭证失效是否已经发送过告警。

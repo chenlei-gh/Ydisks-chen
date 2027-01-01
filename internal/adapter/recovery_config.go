@@ -23,6 +23,12 @@ const (
 	defaultRecoveryCooldownSeconds = 120
 	// defaultRecoverySettleSeconds 是 WS 上线后等待实时积压推流落地的静默窗口（秒）。
 	defaultRecoverySettleSeconds = 5
+	// defaultRecoveryMaxTransientRetries 是确定性临时只读故障的最大自动退避重试次数（不含首次尝试，且重连不重置）。
+	defaultRecoveryMaxTransientRetries = 2
+	// defaultRecoveryRetryBackoffSeconds 是临时只读故障首次退避等待的基础秒数。
+	defaultRecoveryRetryBackoffSeconds = 15
+	// maxRecoveryRetryBackoffSeconds 是临时只读故障指数退避的上限秒数。
+	maxRecoveryRetryBackoffSeconds = 60
 	// recoveryConversationPageLimit 是补偿拉取的单页活跃会话上限，禁止翻页风暴。
 	recoveryConversationPageLimit = 20
 	// recoveryHistoryPageLimit 是单个候选会话拉取的历史消息条数上限。
@@ -51,18 +57,24 @@ type RecoveryConfig struct {
 	Cooldown time.Duration
 	// SettleWait 是 WS 就绪后等待实时消息稳定的时长，对应 RECONNECT_BACKFILL_SETTLE_SECONDS。
 	SettleWait time.Duration
+	// MaxTransientRetries 是临时只读故障的最大自动退避重试次数；零或负值按默认值处理时由协调器统一解析。
+	MaxTransientRetries int
+	// RetryBackoff 是临时只读故障首次重试的基础退避时长，后续按指数翻倍并封顶 60 秒。
+	RetryBackoff time.Duration
 }
 
 // LoadRecoveryConfigFromEnv 从环境变量加载恢复协调器配置，非法或缺失值回退到安全默认值。
 func LoadRecoveryConfigFromEnv() RecoveryConfig {
 	return RecoveryConfig{
-		Enabled:        parseEnvBoolDefault("RECONNECT_BACKFILL_ENABLED", true),
-		MessageEnabled: parseEnvBoolDefault("RECONNECT_BACKFILL_MESSAGE_ENABLED", true),
-		OrderEnabled:   parseEnvBoolDefault("RECONNECT_BACKFILL_ORDER_ENABLED", true),
-		MessageWindow:  time.Duration(parseEnvPositiveIntDefault("RECONNECT_BACKFILL_WINDOW_MINUTES", defaultRecoveryWindowMinutes)) * time.Minute,
-		OrderWindow:    time.Duration(parseEnvPositiveIntDefault("RECONNECT_BACKFILL_ORDER_WINDOW_HOURS", defaultRecoveryOrderWindowHours)) * time.Hour,
-		Cooldown:       time.Duration(parseEnvNonNegativeIntDefault("RECONNECT_BACKFILL_COOLDOWN_SECONDS", defaultRecoveryCooldownSeconds)) * time.Second,
-		SettleWait:     time.Duration(parseEnvNonNegativeIntDefault("RECONNECT_BACKFILL_SETTLE_SECONDS", defaultRecoverySettleSeconds)) * time.Second,
+		Enabled:             parseEnvBoolDefault("RECONNECT_BACKFILL_ENABLED", true),
+		MessageEnabled:      parseEnvBoolDefault("RECONNECT_BACKFILL_MESSAGE_ENABLED", true),
+		OrderEnabled:        parseEnvBoolDefault("RECONNECT_BACKFILL_ORDER_ENABLED", true),
+		MessageWindow:       time.Duration(parseEnvPositiveIntDefault("RECONNECT_BACKFILL_WINDOW_MINUTES", defaultRecoveryWindowMinutes)) * time.Minute,
+		OrderWindow:         time.Duration(parseEnvPositiveIntDefault("RECONNECT_BACKFILL_ORDER_WINDOW_HOURS", defaultRecoveryOrderWindowHours)) * time.Hour,
+		Cooldown:            time.Duration(parseEnvNonNegativeIntDefault("RECONNECT_BACKFILL_COOLDOWN_SECONDS", defaultRecoveryCooldownSeconds)) * time.Second,
+		SettleWait:          time.Duration(parseEnvNonNegativeIntDefault("RECONNECT_BACKFILL_SETTLE_SECONDS", defaultRecoverySettleSeconds)) * time.Second,
+		MaxTransientRetries: defaultRecoveryMaxTransientRetries,
+		RetryBackoff:        time.Duration(defaultRecoveryRetryBackoffSeconds) * time.Second,
 	}
 }
 
@@ -117,6 +129,15 @@ type RecoveryOrderSyncFunc func(ctx context.Context, cookieID string) error
 // RecoveryAutomationWakeFunc 非阻塞唤醒自动化调度器执行待发货兜底与续跑扫描。
 type RecoveryAutomationWakeFunc func()
 
+// RecoveryAutomationAccountWakeFunc 按账号和订单恢复候选窗口非阻塞唤醒自动化调度器。
+type RecoveryAutomationAccountWakeFunc func(cookieID string, orderWindow time.Duration)
+
+// recoveryGenerationProvider 是可选的 WebSocket 连接代次读取接口，避免强制破坏旧测试替身。
+type recoveryGenerationProvider interface {
+	// ConnectionGeneration 返回单调递增的连接代次，每次注册新连接时递增。
+	ConnectionGeneration() uint64
+}
+
 // RecoveryCoordinatorDependencies 汇总构造恢复协调器所需的全部依赖。
 type RecoveryCoordinatorDependencies struct {
 	// Config 是环境变量驱动的开关与限额。
@@ -131,14 +152,71 @@ type RecoveryCoordinatorDependencies struct {
 	Lookup RecoveryAccountLookup
 	// SyncOrdersFirstPage 执行单页增量订单同步。
 	SyncOrdersFirstPage RecoveryOrderSyncFunc
-	// WakeAutomation 唤醒调度器扫描待发货与续跑任务。
+	// WakeAutomation 唤醒调度器扫描待发货与续跑任务（未配置 WakeAutomationForAccount 时使用）。
 	WakeAutomation RecoveryAutomationWakeFunc
+	// WakeAutomationForAccount 按账号与 OrderWindow 候选窗口唤醒调度器扫描待发货任务。
+	WakeAutomationForAccount RecoveryAutomationAccountWakeFunc
 	// Notifier 用于在非取消/非冷却的补偿失败时发出告警。
 	Notifier notifyNotifier
 	// Logger 是脱敏结构化日志器。
 	Logger *slog.Logger
 	// Now 提供可注入时钟函数以便离线单元测试确定性控制冷却与窗口。
 	Now func() time.Time
+}
+
+// connectionGenerationOf 读取实例当前连接代次；未实现代次接口时返回 0。
+func connectionGenerationOf(inst RecoveryAccountInstance) uint64 {
+	if inst == nil {
+		return 0
+	}
+	// provider、supported 检查实例是否提供连接代次。
+	if provider, supported := inst.(recoveryGenerationProvider); supported {
+		return provider.ConnectionGeneration()
+	}
+	return 0
+}
+
+// recoveryRetryBackoff 计算第 retriesUsed 次临时故障后的指数退避等待时长（retriesUsed 从 1 开始）。
+func recoveryRetryBackoff(base time.Duration, retriesUsed int) time.Duration {
+	if base <= 0 {
+		base = time.Duration(defaultRecoveryRetryBackoffSeconds) * time.Second
+	}
+	// delay 保存指数放大后的退避时长。
+	delay := base
+	// maxDelay 封顶退避时间，防止长时间不重试。
+	maxDelay := time.Duration(maxRecoveryRetryBackoffSeconds) * time.Second
+	if base > maxDelay {
+		maxDelay = base
+	}
+	// step 按 2^(retriesUsed-1) 翻倍。
+	for step := 1; step < retriesUsed && delay < maxDelay; step++ {
+		delay *= 2
+	}
+	if delay > maxDelay {
+		delay = maxDelay
+	}
+	return delay
+}
+
+// platformSummaryHasNewerMessage 判断平台会话摘要是否包含比本地快照更新的消息（含同毫秒不同消息 ID）。
+func platformSummaryHasNewerMessage(summary domainchat.ConversationSummary, newestMsgKey string, newestSentAtMs int64) bool {
+	if summary.LastMessageAt > newestSentAtMs {
+		return true
+	}
+	if summary.LastMessageAt == newestSentAtMs && summary.LastMessageID != "" && summary.LastMessageID != newestMsgKey {
+		return true
+	}
+	return false
+}
+
+// isTransientRecoveryError 判断错误分类是否属于允许有界自动重试的临时只读失败。
+func isTransientRecoveryError(errorKind string) bool {
+	switch errorKind {
+	case "conversation_list_failed", "history_fetch_failed", "order_first_page_failed":
+		return true
+	default:
+		return false
+	}
 }
 
 // isTerminalOrActiveLedgerStatus 判断账本状态是否已无需重复补投。

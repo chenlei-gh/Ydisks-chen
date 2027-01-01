@@ -281,6 +281,19 @@ func (a *Account) AutomationReady() bool {
 	return a.outgoing.automationReady()
 }
 
+// ConnectionGeneration 返回单调递增的 WebSocket 连接代次；空实例返回 0。
+// 每次成功注册新连接时加 1，断开时保持不变，用于恢复协调器隔离旧连接结果。
+func (a *Account) ConnectionGeneration() uint64 {
+	if a == nil {
+		return 0
+	}
+	a.runtimeMu.Lock()
+	// generation 是当前连接代次快照。
+	generation := a.connGen
+	a.runtimeMu.Unlock()
+	return generation
+}
+
 // rotatePageDeviceID 对应官网 auto-login 成功后的 location.reload()：
 // 新 FishEngine 使用新的 UUID-userID，普通 Set-Cookie 与自然重连不会调用它。
 // rotatePageDeviceID 封装rotate页码DeviceID业务协调。
