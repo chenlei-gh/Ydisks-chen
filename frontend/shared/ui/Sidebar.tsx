@@ -125,13 +125,13 @@ const Sidebar: React.FC<SidebarProps> = ({
     : buildInfo.version;
 
   return (
-    <aside className={`fixed inset-y-0 left-0 z-20 flex flex-col border-r border-slate-200/80 bg-white/95 shadow-sidebar backdrop-blur-xl transition-[width] duration-300 ${collapsed ? 'w-16' : 'w-64'}`}>
+    <aside className={`fixed inset-y-0 left-0 z-20 flex flex-col border-r border-slate-200/70 bg-white/90 shadow-sidebar backdrop-blur-xl transition-[width] duration-300 ${collapsed ? 'w-16' : 'w-64'}`}>
       <div className={`flex h-20 items-center border-b border-slate-100 ${collapsed ? 'justify-center px-2' : 'gap-3 px-5'}`}>
         <YdisksBrandIcon sizeClass="h-10 w-10" />
         {!collapsed && (
           <div className="min-w-0 leading-tight">
-            <div className="truncate text-base font-black tracking-tight text-slate-950">Ydisks 闲鱼助手</div>
-            <div className="mt-1 text-[10px] font-extrabold uppercase tracking-[0.22em] text-sky-600">Operations</div>
+            <div className="truncate text-base font-black tracking-tight text-slate-950">闲鱼智控</div>
+            <div className="mt-1 text-[10px] font-extrabold uppercase tracking-[0.22em] text-brand">Operations</div>
           </div>
         )}
       </div>
@@ -174,8 +174,8 @@ const Sidebar: React.FC<SidebarProps> = ({
                         onClick={/* 用户点击入口后切换主导航页面。 */ () => onNavigate(item.id)}
                         className={`group relative flex h-11 w-full items-center rounded-xl transition-colors ${collapsed ? 'justify-center' : 'gap-3 px-3.5'} ${
                           active
-                            ? 'bg-brand text-white shadow-brand-active'
-                            : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                            ? 'bg-gradient-to-r from-brand to-brand-highlight text-white shadow-brand-active'
+                            : 'text-slate-600 hover:bg-slate-100/90 hover:text-slate-900'
                         }`}
                       >
                         <span className="relative flex h-[19px] w-[19px] shrink-0">

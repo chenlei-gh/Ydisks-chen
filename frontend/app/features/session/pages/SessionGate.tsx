@@ -75,11 +75,11 @@ export const SessionGate: React.FC = () => {
   // heading 是当前认证流程的页面标题，保证初始化和登录表单使用一致视觉壳。
   const heading = needsInit ? '首次设置管理员密码' : '欢迎回来';
   // description 是当前认证流程的辅助说明，不泄露任何会话或账户敏感数据。
-  const description = needsInit ? '设置完成后会自动进入系统，管理员账号为 admin。' : 'Ydisks闲鱼助手 · 自动发货与管家系统';
+  const description = needsInit ? '设置完成后会自动进入系统，管理员账号为 admin。' : '闲鱼智控 · 自动发货与运营管家';
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-canvas p-4 font-sans">
-      <section className="w-full max-w-lg rounded-xl border border-white bg-white/80 p-8 shadow-panel backdrop-blur-3xl md:p-12">
+    <main className="session-gate-backdrop flex min-h-screen items-center justify-center p-4 font-sans">
+      <section className="w-full max-w-lg rounded-2xl border border-slate-200/70 bg-white/85 p-8 shadow-panel backdrop-blur-3xl md:p-12">
         <header className="mb-8 text-center">
           <div className="mx-auto mb-6 flex justify-center">
             <YdisksBrandIcon sizeClass="h-24 w-24" />

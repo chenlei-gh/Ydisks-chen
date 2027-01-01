@@ -12,18 +12,19 @@
   --color-black: 0 0 0;
   --color-white: 255 255 255;
 
-  --color-brand: 0 148 247;
-  --color-brand-highlight: 0 113 227;
-  --color-brand-light: 40 126 254;
-  --color-selection: 34 180 238;
+  /* 主品牌色：沉稳的现代钴蓝-靛蓝体系，对比度更高、长时间查看不刺眼。 */
+  --color-brand: 51 92 255;
+  --color-brand-highlight: 37 71 208;
+  --color-brand-light: 88 122 255;
+  --color-selection: 102 135 255;
 
-  --color-ink: 29 29 31;
-  --color-muted: 134 134 139;
-  --color-line: 210 210 215;
-  --color-canvas: 244 245 247;
+  --color-ink: 15 23 42;
+  --color-muted: 100 116 139;
+  --color-line: 226 232 240;
+  --color-canvas: 245 247 251;
   --color-surface: 255 255 255;
-  --color-surface-subtle: 247 248 250;
-  --color-surface-muted: 250 250 250;
+  --color-surface-subtle: 241 245 249;
+  --color-surface-muted: 248 250 252;
 
   --color-neutral-50: 249 250 251;
   --color-neutral-100: 243 244 246;
@@ -49,18 +50,18 @@
   --color-slate-900: 15 23 42;
   --color-slate-950: 2 6 23;
 
-  /* 主色阶：蓝色只从品牌色体系中取值，避免 blue/sky 各自漂移。 */
-  --color-brand-50: 239 248 255;
-  --color-brand-100: 223 241 255;
-  --color-brand-200: 191 229 255;
-  --color-brand-300: 143 210 255;
-  --color-brand-400: 83 184 251;
-  --color-brand-500: 0 148 247;
-  --color-brand-600: 0 148 247;
-  --color-brand-700: 0 113 227;
-  --color-brand-800: 0 91 181;
-  --color-brand-900: 0 75 147;
-  --color-brand-950: 0 53 107;
+  /* 主色阶：统一派生自现代钴蓝-靛蓝品牌色，避免 blue/sky 各自漂移。 */
+  --color-brand-50: 238 242 255;
+  --color-brand-100: 224 232 255;
+  --color-brand-200: 196 211 255;
+  --color-brand-300: 156 179 255;
+  --color-brand-400: 107 139 255;
+  --color-brand-500: 66 104 255;
+  --color-brand-600: 51 92 255;
+  --color-brand-700: 37 71 208;
+  --color-brand-800: 30 57 168;
+  --color-brand-900: 26 48 134;
+  --color-brand-950: 17 29 82;
 
   --color-success-50: 236 253 245;
   --color-success-100: 209 250 229;
@@ -131,16 +132,16 @@
   --shadow-xl: 0 20px 25px -5px rgb(var(--color-black) / 0.1), 0 8px 10px -6px rgb(var(--color-black) / 0.1);
   --shadow-2xl: 0 25px 50px -12px rgb(var(--color-black) / 0.25);
   --shadow-inner: inset 0 2px 4px 0 rgb(var(--color-black) / 0.05);
-  --shadow-card: 0 8px 24px rgb(var(--color-black) / 0.04);
-  --shadow-panel: 0 20px 60px -15px rgb(var(--color-black) / 0.05);
-  --shadow-modal: 0 25px 50px -12px rgb(var(--color-black) / 0.25);
-  --shadow-sidebar: 4px 0 24px rgb(var(--color-slate-900) / 0.035);
-  --shadow-chat: 0 16px 45px rgb(var(--color-slate-900) / 0.06);
+  --shadow-card: 0 1px 2px rgb(var(--color-slate-900) / 0.04), 0 8px 24px -6px rgb(var(--color-slate-900) / 0.05);
+  --shadow-panel: 0 2px 6px rgb(var(--color-slate-900) / 0.04), 0 24px 64px -18px rgb(var(--color-brand-900) / 0.14);
+  --shadow-modal: 0 25px 55px -12px rgb(var(--color-slate-900) / 0.24);
+  --shadow-sidebar: 4px 0 28px rgb(var(--color-slate-900) / 0.04);
+  --shadow-chat: 0 16px 45px rgb(var(--color-slate-900) / 0.07);
   --shadow-chat-input: 0 -8px 24px rgb(var(--color-slate-900) / 0.04);
   --shadow-chat-active: inset 3px 0 0 rgb(var(--color-brand));
-  --shadow-brand-soft: 0 2px 8px rgb(var(--color-brand) / 0.2);
-  --shadow-brand-active: 0 8px 18px rgb(var(--color-brand) / 0.2);
-  --shadow-brand-strong: 0 8px 20px rgb(var(--color-brand) / 0.3);
+  --shadow-brand-soft: 0 2px 10px rgb(var(--color-brand) / 0.22);
+  --shadow-brand-active: 0 8px 20px -4px rgb(var(--color-brand) / 0.34);
+  --shadow-brand-strong: 0 10px 24px -6px rgb(var(--color-brand) / 0.4);
 }
 
 /* 覆盖 Tailwind 默认的蓝色焦点环和黑色占位阴影，避免预设色偷偷进入页面。 */
@@ -187,22 +188,36 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
   background-color: rgb(var(--color-canvas));
+  background-image:
+    radial-gradient(64rem 34rem at 12% -6%, rgb(var(--color-brand) / 0.055), transparent 60%),
+    radial-gradient(52rem 30rem at 92% -4%, rgb(var(--color-accent-500) / 0.04), transparent 58%);
+  background-attachment: fixed;
   color: rgb(var(--color-ink));
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* 闲鱼风格卡片 */
+/* 登录与首次初始化页面背景氛围：纯令牌径向光晕，不干扰表单对比度。 */
+.session-gate-backdrop {
+  background-color: rgb(var(--color-canvas));
+  background-image:
+    radial-gradient(48rem 48rem at 15% 15%, rgb(var(--color-brand) / 0.11), transparent 62%),
+    radial-gradient(42rem 42rem at 85% 85%, rgb(var(--color-accent-500) / 0.085), transparent 62%),
+    radial-gradient(36rem 36rem at 78% 18%, rgb(var(--color-brand-300) / 0.12), transparent 60%);
+}
+
+/* 工作台卡片：发丝边框与双层软阴影增强层次感。 */
 .ios-card {
   background: rgb(var(--color-surface));
-  border-radius: 8px;
-  border: 1px solid rgb(var(--color-black) / 0.02);
+  border-radius: 10px;
+  border: 1px solid rgb(var(--color-slate-200) / 0.72);
   box-shadow: var(--shadow-card);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
 }
 
 .ios-card:hover {
-  box-shadow: 0 12px 32px rgb(var(--color-black) / 0.06);
+  border-color: rgb(var(--color-slate-300) / 0.8);
+  box-shadow: 0 2px 6px rgb(var(--color-slate-900) / 0.05), 0 14px 32px -8px rgb(var(--color-slate-900) / 0.09);
 }
 
 /* 仪表盘饼图是展示型图表，避免 Recharts 的 SVG 焦点框和扇区焦点框形成无意义长条。 */
@@ -230,17 +245,21 @@ body {
 
 /* 闲鱼风格输入框 */
 .ios-input {
-  background: rgb(var(--color-surface-subtle));
-  border: 1px solid var(--color-transparent);
-  transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+  background: rgb(var(--color-surface-muted));
+  border: 1px solid rgb(var(--color-slate-200) / 0.9);
+  transition: all 0.2s cubic-bezier(0.25, 0.8, 0.25, 1);
   color: rgb(var(--color-ink));
   font-weight: 500;
+}
+
+.ios-input:hover:not(:focus) {
+  border-color: rgb(var(--color-slate-300));
 }
 
 .ios-input:focus {
   background: rgb(var(--color-surface));
   border-color: rgb(var(--color-brand));
-  box-shadow: 0 0 0 4px rgb(var(--color-brand) / 0.3);
+  box-shadow: 0 0 0 3px rgb(var(--color-brand) / 0.16);
   outline: none;
 }
 
@@ -266,16 +285,17 @@ body {
 
 /* 主按钮 */
 .ios-btn-primary {
-  background: rgb(var(--color-brand));
+  background: linear-gradient(180deg, rgb(var(--color-brand-light)) 0%, rgb(var(--color-brand)) 100%);
   color: rgb(var(--color-white));
   font-weight: 700;
-  border: none;
+  border: 1px solid rgb(var(--color-brand-highlight) / 0.18);
+  box-shadow: var(--shadow-brand-soft);
   transition: all 0.2s cubic-bezier(0.25, 0.8, 0.25, 1);
   cursor: pointer;
 }
 
 .ios-btn-primary:hover:not(:disabled) {
-  background: rgb(var(--color-brand-highlight));
+  background: linear-gradient(180deg, rgb(var(--color-brand)) 0%, rgb(var(--color-brand-highlight)) 100%);
   transform: translateY(-1px);
   box-shadow: var(--shadow-brand-strong);
 }
@@ -288,6 +308,7 @@ body {
 .ios-btn-primary:disabled {
   background: rgb(var(--color-neutral-100));
   color: rgb(var(--color-neutral-400));
+  border-color: rgb(var(--color-slate-200));
   box-shadow: none;
   transform: none;
   cursor: not-allowed;
@@ -295,31 +316,31 @@ body {
 
 /* 次要按钮 */
 .ios-btn-secondary {
-  background: rgb(var(--color-surface-subtle));
+  background: rgb(var(--color-surface));
   color: rgb(var(--color-ink));
   font-weight: 600;
-  border: 1px solid var(--color-transparent);
+  border: 1px solid rgb(var(--color-slate-200));
   transition: all 0.2s ease;
   cursor: pointer;
 }
 
 .ios-btn-secondary:hover {
-  background: rgb(var(--color-neutral-200));
-  border-color: rgb(var(--color-neutral-300));
+  background: rgb(var(--color-surface-subtle));
+  border-color: rgb(var(--color-slate-300));
 }
 
 /* 危险按钮 */
 .ios-btn-danger {
-  background: rgb(var(--color-danger-100));
+  background: rgb(var(--color-danger-50));
   color: rgb(var(--color-danger-600));
   font-weight: 600;
-  border: 1px solid var(--color-transparent);
+  border: 1px solid rgb(var(--color-danger-200));
   transition: all 0.2s ease;
   cursor: pointer;
 }
 
 .ios-btn-danger:hover {
-  background: rgb(var(--color-danger-200));
+  background: rgb(var(--color-danger-100));
   border-color: rgb(var(--color-danger-300));
 }
 
