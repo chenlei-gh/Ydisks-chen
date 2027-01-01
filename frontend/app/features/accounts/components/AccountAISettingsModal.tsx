@@ -57,6 +57,10 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
   const handlePromptChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => updateSettings({ custom_prompts: event.target.value });
   // handleModeChange 更新账号 AI 工作模式。
   const handleModeChange = (mode: AIReplySettings['ai_mode']) => updateSettings({ ai_mode: mode });
+  // handleSalesStrategyChange 更新账号对话策略；未显式选择时按 standard 渲染选中态。
+  const handleSalesStrategyChange = (strategy: NonNullable<AIReplySettings['sales_strategy']>) => updateSettings({ sales_strategy: strategy });
+  // activeSalesStrategy 是当前草稿生效的对话策略，缺失时回退 standard 以保持与后端默认行为一致。
+  const activeSalesStrategy = settings.sales_strategy ?? 'standard';
 
   return createPortal(
     <div className="modal-overlay-centered">
@@ -84,6 +88,15 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
               <button type="button" onClick={/* 当前回调切换到全场景客服模式。 */ () => handleModeChange('full_service')} className={`min-h-10 rounded-md px-3 py-2 text-sm font-bold transition-colors ${settings.ai_mode === 'full_service' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>全场景客服</button>
             </div>
             <p className="text-xs leading-5 text-gray-500">{settings.ai_mode === 'full_service' ? '未命中关键词时，AI 会处理商品咨询、发货、售后和砍价消息。' : '仅在识别到砍价意图时调用 AI，其他消息继续使用默认回复。'}</p>
+          </div>
+
+          <div className="space-y-3">
+            <label className="block text-sm font-bold text-gray-700">对话策略</label>
+            <div className="grid grid-cols-2 rounded-lg bg-gray-100 p-1" role="group" aria-label="对话策略">
+              <button type="button" onClick={/* 当前回调切换到标准客服对话策略。 */ () => handleSalesStrategyChange('standard')} className={`min-h-10 rounded-md px-3 py-2 text-sm font-bold transition-colors ${activeSalesStrategy === 'standard' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>标准客服</button>
+              <button type="button" onClick={/* 当前回调切换到智能销售对话策略。 */ () => handleSalesStrategyChange('smart_sales')} className={`min-h-10 rounded-md px-3 py-2 text-sm font-bold transition-colors ${activeSalesStrategy === 'smart_sales' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>智能销售</button>
+            </div>
+            <p className="text-xs leading-5 text-gray-500">{activeSalesStrategy === 'smart_sales' ? '智能销售：普通关键词让位给 AI，记住买家需求与历史报价并围绕成交沟通；静默关键词、API 规则仍优先，且仍受上方工作模式约束。' : '标准客服：保持原有规则优先逻辑，关键词优先于 AI 回复，议价按固定折扣与轮次执行。'}</p>
           </div>
 
           <div className="flex items-center justify-between p-4 bg-amber-50 border border-amber-200 rounded-xl">
@@ -128,7 +141,7 @@ export const AccountAISettingsModal: React.FC<AccountAISettingsModalProps> = ({ 
           <div><label className={fieldLabelClass}>{settings.ai_mode === 'full_service' ? '店铺客服规则（可选）' : '自定义提示词（可选）'}</label><textarea value={settings.custom_prompts} onChange={handlePromptChange} placeholder={settings.ai_mode === 'full_service' ? '例如：现货商品 24 小时内发货；不确定的问题请引导买家联系人工客服。' : '例如：回复时保持礼貌专业，使用简洁的语言。'} className={`${inputClass} h-40 resize-none`} /></div>
           <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
             <h4 className="font-bold text-blue-900 mb-2 flex items-center gap-2"><Settings className="w-4 h-4" />AI如何工作</h4>
-            <ul className="text-xs text-blue-800 space-y-1"><li>• 关键词回复仍然优先于 AI</li><li>• 全场景模式会结合商品信息和店铺规则回答</li><li>• 砍价消息始终受折扣和轮次限制</li><li>• 只有开启自动改价后，已发送给买家的有效报价才会用于真实订单改价</li></ul>
+            <ul className="text-xs text-blue-800 space-y-1"><li>{activeSalesStrategy === 'smart_sales' ? '• 普通关键词让位给 AI，静默与 API 规则仍优先' : '• 关键词回复仍然优先于 AI'}</li><li>• 全场景模式会结合商品信息和店铺规则回答</li><li>• 砍价消息始终受折扣和轮次限制</li><li>• 只有开启自动改价后，已发送给买家的有效报价才会用于真实订单改价</li></ul>
           </div>
         </div>
 

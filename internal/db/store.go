@@ -44,6 +44,8 @@ type Store struct {
 	AIReversePricing *AIReversePricingRuns
 	// ItemAISettings 保存商品级 AI 启停覆盖与专属资料。
 	ItemAISettings *ItemAISettings
+	// AISalesState 保存卖家侧智能销售的按会话买家需求、顾虑与双方报价记忆，不存底价或密钥。
+	AISalesState   *AISalesStateStore
 	Notifications  *Notifications
 	Settings       *SystemSettings
 	UserSettings   *UserSettings
@@ -163,6 +165,7 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		AIBudget:                &AIBudget{DB: db, Dialect: dialect},
 		AIReversePricing:        &AIReversePricingRuns{DB: db, Dialect: dialect},
 		ItemAISettings:          &ItemAISettings{DB: db, Dialect: dialect},
+		AISalesState:            &AISalesStateStore{DB: db, Dialect: dialect},
 		Notifications:           &Notifications{DB: db, Dialect: dialect, codec: codec},
 		Settings:                &SystemSettings{DB: db, Dialect: dialect, codec: codec},
 		UserSettings:            &UserSettings{DB: db, Dialect: dialect},

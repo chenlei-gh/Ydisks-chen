@@ -643,6 +643,19 @@ func TestAIReplyTracksBargainRoundsAndBlocksUnsafePrice(t *testing.T) {
 	if first == nil || !strings.Contains(first.Text, "90.00 元") {
 		t.Fatalf("越界报价应替换成安全价格: %+v", first)
 	}
+	// 第一轮未确认发送前历史必须为空；模拟平台确认发送成功后提交第一轮历史。
+	pendingHistory, pendingErr := s.AIReply.ConversationHistory(ctx, "cid", "chat1", "item1", 10)
+	if pendingErr != nil || len(pendingHistory) != 0 {
+		t.Fatalf("发送确认前不得落库历史: len=%d err=%v", len(pendingHistory), pendingErr)
+	}
+	if first.aiCommit == nil {
+		t.Fatal("第一轮结果必须携带提交回调")
+	}
+	// commitErr 保存第一轮回复经平台确认发送后提交历史的错误。
+	commitErr := first.aiCommit(ctx, first.Text, first.AutoPriceQuote)
+	if commitErr != nil {
+		t.Fatal(commitErr)
+	}
 	// second、err 用于本次流程后续判断的second、err
 	second, err := a.Reply(ctx, chatMsg("再便宜一点", "item1", "chat1"))
 	if err != nil {
@@ -650,6 +663,14 @@ func TestAIReplyTracksBargainRoundsAndBlocksUnsafePrice(t *testing.T) {
 	}
 	if second == nil || !strings.Contains(second.Text, "已经是最低价") {
 		t.Fatalf("超过最大轮次应拒绝继续降价: %+v", second)
+	}
+	if second.aiCommit == nil {
+		t.Fatal("第二轮结果必须携带提交回调")
+	}
+	// commitErr 复用上方变量保存第二轮拒绝降价回复确认发送后提交历史的错误。
+	commitErr = second.aiCommit(ctx, second.Text, second.AutoPriceQuote)
+	if commitErr != nil {
+		t.Fatal(commitErr)
 	}
 	// count、err 用于本次流程后续判断的count、err
 	count, err := s.AIReply.CurrentBargainCount(ctx, "cid", "chat1", "item1")

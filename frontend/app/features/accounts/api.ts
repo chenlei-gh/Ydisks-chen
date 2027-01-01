@@ -355,7 +355,8 @@ export const updateAccountAISettings = async (cookieId: string, settings: Partia
     max_duration_ms_per_chat: settings.max_duration_ms_per_chat ?? 0,
     max_duration_ms_per_message: settings.max_duration_ms_per_message ?? 0,
     custom_prompts: settings.custom_prompts ?? '',
-    ai_mode: settings.ai_mode ?? 'bargain_only'
+    ai_mode: settings.ai_mode ?? 'bargain_only',
+    sales_strategy: settings.sales_strategy ?? 'standard'
   };
   return runContractRequest(/* signal 控制账号 AI 设置更新的取消和超时。 */ signal => contractClient.PUT('/api/v1/settings/ai-reply/{cookie_id}', { params: { path: { cookie_id: cookieId } }, body: payload, signal }), options);
 }

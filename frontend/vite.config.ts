@@ -205,6 +205,10 @@ export default defineConfig({
           ) {
             return 'settings-ai-usage';
           }
+          // 账号 AI 设置弹窗自包含且不与其他账号弹窗共享内部模块，独立小写分片避免低频配置挤占 71 KiB 的账号列表主分片预算。
+          if (modulePath.includes('/app/features/accounts/components/AccountAISettingsModal.')) {
+            return 'account-ai-settings';
+          }
           if (!modulePath.includes('/node_modules/')) {
             return undefined;
           }

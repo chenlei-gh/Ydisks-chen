@@ -12105,7 +12105,7 @@ components:
       items: {$ref: '#/components/schemas/ItemReplyResponse'}
     AIReplySettingsResponse:
       type: object
-      required: [ai_enabled, auto_adjust_price_enabled, reverse_price_enabled, max_discount_percent, max_discount_amount, max_bargain_rounds, max_completion_tokens, custom_prompts, ai_mode, max_calls_per_chat, max_calls_per_message, max_duration_ms_per_chat, max_duration_ms_per_message]
+      required: [ai_enabled, auto_adjust_price_enabled, reverse_price_enabled, max_discount_percent, max_discount_amount, max_bargain_rounds, max_completion_tokens, custom_prompts, ai_mode, sales_strategy, max_calls_per_chat, max_calls_per_message, max_duration_ms_per_chat, max_duration_ms_per_message]
       properties:
         cookie_id: {type: string}
         ai_enabled: {type: boolean}
@@ -12117,6 +12117,7 @@ components:
         max_completion_tokens: {type: integer, minimum: 0}
         custom_prompts: {type: string}
         ai_mode: {type: string, enum: [bargain_only, full_service]}
+        sales_strategy: {type: string, enum: [standard, smart_sales], description: 对话策略：standard 为原有关键词/机械议价逻辑；smart_sales 为受规划器与本地事实约束的智能销售与记忆链路，仍受 ai_mode 消息范围约束}
         max_calls_per_chat: {type: integer, minimum: 0, description: 单会话允许的模型调用次数上限，0 表示不限制}
         max_calls_per_message: {type: integer, minimum: 0, description: 单条买家消息允许的模型调用次数上限，0 表示不限制}
         max_duration_ms_per_chat: {type: integer, format: int64, minimum: 0, description: 单会话允许的累计模型耗时上限（毫秒），0 表示不限制}
@@ -12134,6 +12135,7 @@ components:
         max_completion_tokens: {type: integer, minimum: 0, example: 0, description: 账号可选的最大输出 Token 数；省略则保留旧值，0 表示不设置应用层上限}
         custom_prompts: {type: string, example: 契约测试, description: 账号专用的补充提示词或客服规则}
         ai_mode: {type: string, enum: [bargain_only, full_service], example: bargain_only, description: AI 工作模式；省略或空值按 bargain_only 处理}
+        sales_strategy: {type: string, enum: [standard, smart_sales], example: standard, description: 对话策略；省略则保留已保存值，首次保存缺省为 standard}
         max_calls_per_chat: {type: integer, minimum: 0, example: 0, description: 单会话允许的模型调用次数上限；省略则保留旧值，0 表示不限制}
         max_calls_per_message: {type: integer, minimum: 0, example: 0, description: 单条买家消息允许的模型调用次数上限；省略则保留旧值，0 表示不限制}
         max_duration_ms_per_chat: {type: integer, format: int64, minimum: 0, example: 0, description: 单会话允许的累计模型耗时上限（毫秒）；省略则保留旧值，0 表示不限制}

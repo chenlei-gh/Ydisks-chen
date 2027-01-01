@@ -64,6 +64,8 @@ type AIReplySettings struct {
 	CustomPrompts string
 	// AIMode 是 AI 工作模式：bargain_only 或 full_service。
 	AIMode string
+	// SalesStrategy 是对话策略：standard（默认）或 smart_sales（智能销售与议价记忆）。
+	SalesStrategy string
 }
 
 // AuditRecord 是敏感设置访问审计的非敏感应用模型。
@@ -371,6 +373,13 @@ func (s *Service) UpsertAIReply(ctx context.Context, userID int64, cookieID stri
 	}
 	if settings.AIMode != "bargain_only" && settings.AIMode != "full_service" {
 		return errors.New("AI 模式无效，仅支持 bargain_only 或 full_service")
+	}
+	settings.SalesStrategy = strings.TrimSpace(settings.SalesStrategy)
+	if settings.SalesStrategy == "" {
+		settings.SalesStrategy = "standard"
+	}
+	if settings.SalesStrategy != "standard" && settings.SalesStrategy != "smart_sales" {
+		return errors.New("销售策略无效，仅支持 standard 或 smart_sales")
 	}
 	if settings.AutoAdjustPriceEnabled && !settings.AIEnabled {
 		return errors.New("开启 AI 自动改价前必须先启用 AI 议价")

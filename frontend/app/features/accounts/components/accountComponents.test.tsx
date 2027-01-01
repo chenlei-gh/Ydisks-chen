@@ -37,6 +37,7 @@ const aiSettingsFixture: AIReplySettings = {
   max_duration_ms_per_message: 0,
   custom_prompts: '',
   ai_mode: 'bargain_only',
+  sales_strategy: 'standard',
 };
 
 // noopAccountAction 是账号卡片测试使用的动作占位函数。
@@ -144,6 +145,24 @@ describe('账号 feature 展示组件', /* 当前回调覆盖账号页面子模�
     expect(screen.getByText('店铺客服规则（可选）')).toBeTruthy();
     fireEvent.click(screen.getByText('仅砍价'));
     expect(onChange).toHaveBeenLastCalledWith({ ...fullServiceSettings, ai_mode: 'bargain_only' });
+  });
+
+  test('对话策略切换优先让智能销售生效并可切回标准客服', /* 当前回调验证对话策略草稿更新、说明文案切换与回退逻辑。 */ () => {
+    // onChange 是对话策略草稿更新测试替身。
+    const onChange = vi.fn();
+    // view 允许在受控草稿变化后重新渲染同一弹窗。
+    const view = render(<AccountAISettingsModal account={accountFixture} settings={aiSettingsFixture} saving={false} onChange={onChange} onClose={noopAccountAction} onSave={noopAccountAction} />);
+    expect(screen.getByRole('group', { name: '对话策略' })).toBeTruthy();
+    expect(screen.getByText(/标准客服：保持原有规则优先逻辑/)).toBeTruthy();
+    fireEvent.click(screen.getByText('智能销售'));
+    expect(onChange).toHaveBeenLastCalledWith({ ...aiSettingsFixture, sales_strategy: 'smart_sales' });
+    // smartSettings 是切换到智能销售后的受控草稿。
+    const smartSettings: AIReplySettings = { ...aiSettingsFixture, sales_strategy: 'smart_sales' };
+    view.rerender(<AccountAISettingsModal account={accountFixture} settings={smartSettings} saving={false} onChange={onChange} onClose={noopAccountAction} onSave={noopAccountAction} />);
+    expect(screen.getByText(/智能销售：普通关键词让位给 AI/)).toBeTruthy();
+    expect(screen.getByText('• 普通关键词让位给 AI，静默与 API 规则仍优先')).toBeTruthy();
+    fireEvent.click(screen.getByText('标准客服'));
+    expect(onChange).toHaveBeenLastCalledWith({ ...smartSettings, sales_strategy: 'standard' });
   });
 
   test('删除确认框展示错误并转发确认动作', /* 当前回调验证删除确认框的错误和提交分支。 */ () => {

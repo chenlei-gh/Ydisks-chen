@@ -756,3 +756,55 @@ func TestServiceUpsertAIReplyNormalizesAndValidatesMode(t *testing.T) {
 		}
 	}
 }
+
+// TestServiceUpsertAIReplyNormalizesAndValidatesSalesStrategy 验证对话策略规则：
+// 缺省或空白归一为 standard，前后空白被去除，smart_sales 可保存；非法策略被拒绝且不写入仓储。
+func TestServiceUpsertAIReplyNormalizesAndValidatesSalesStrategy(t *testing.T) {
+	// base 是除对话策略外全部合法的设置，各用例只修改 SalesStrategy。
+	base := AIReplySettings{MaxDiscountPercent: 10, MaxDiscountAmount: 20, MaxBargainRounds: 3, AIMode: "full_service"}
+	// cases 描述输入策略、存储期望值与是否拒绝写入。
+	cases := []struct {
+		// name 是子用例说明。
+		name string
+		// strategy 是传入 UpsertAIReply 的原始 SalesStrategy 值。
+		strategy string
+		// want 是期望保存到仓储的标准化策略。
+		want string
+		// wantErr 表示该输入必须被白名单拒绝且不触达仓储。
+		wantErr bool
+	}{
+		{"standard 原值保存", "standard", "standard", false},
+		{"smart_sales 原值保存", "smart_sales", "smart_sales", false},
+		{"smart_sales 去首尾空白", " smart_sales ", "smart_sales", false},
+		{"standard 去首尾空白", " standard ", "standard", false},
+		{"空字符串归一 standard", "", "standard", false},
+		{"纯空白归一 standard", "   ", "standard", false},
+		{"bogus 非法策略拒绝", "bogus", "", true},
+		{"大小写不匹配视为非法", "SMART_SALES", "", true},
+	}
+	// tc 是当前遍历的对话策略用例。
+	for _, tc := range cases {
+		// repository 是当前用例独立的内存仓储假身，用于检查实际写入内容。
+		repository := &settingsRepositoryFake{ownerID: 7, aiSettings: make(map[string]AIReplySettings)}
+		// service 是使用该独立仓储构造的设置应用服务。
+		service := NewService(repository, nil)
+		// settings 是复制基础合法设置后仅替换 SalesStrategy 的草稿。
+		settings := base
+		settings.SalesStrategy = tc.strategy
+		// err 保存 UpsertAIReply 对当前策略输入的校验与保存结果。
+		err := service.UpsertAIReply(context.Background(), 7, "acc1", settings)
+		if tc.wantErr {
+			if err == nil || !strings.Contains(err.Error(), "销售策略无效") {
+				t.Errorf("%s: 应拒绝非法策略，got %v", tc.name, err)
+			}
+			// _, saved 中 saved 表示仓储中是否已出现 acc1 的设置记录。
+			if _, saved := repository.aiSettings["acc1"]; saved {
+				t.Errorf("%s: 非法策略不得写入仓储", tc.name)
+			}
+			continue
+		}
+		if err != nil || repository.aiSettings["acc1"].SalesStrategy != tc.want {
+			t.Errorf("%s: err=%v saved=%q want %q", tc.name, err, repository.aiSettings["acc1"].SalesStrategy, tc.want)
+		}
+	}
+}

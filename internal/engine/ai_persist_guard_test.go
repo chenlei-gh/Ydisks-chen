@@ -21,12 +21,30 @@ func TestPersistAIExchangeStoresGuardedText(t *testing.T) {
 	if !strings.Contains(result.Text, "可以便宜") {
 		t.Fatalf("返回给上层的文本必须保持模型原文，实际=%q", result.Text)
 	}
-	// history 是落库的会话历史，按时间正序排列；本轮应写入买家消息与助手回复各一条。
+	// 未经平台确认发送成功前，历史表必须保持为空，避免模型读到自己从未发出的承诺。
+	beforeSend, beforeErr := replier.store.AIReply.ConversationHistory(ctx, "cid", "chat-persist-guard", "item-b", 10)
+	if beforeErr != nil || len(beforeSend) != 0 {
+		t.Fatalf("未发送确认前不得落库历史：len=%d err=%v", len(beforeSend), beforeErr)
+	}
+	if result.aiCommit == nil {
+		t.Fatal("回复结果必须携带发送成功后的提交回调")
+	}
+	// sent 是 reply.go 发送前对同一原文跑安全阀后实际发给买家的可见文字。
+	sent, sentHits := applyPromiseGuard(result.Text, result.AutoPriceQuote != nil)
+	if len(sentHits) == 0 {
+		t.Fatalf("模型原文应命中价格类承诺，实际命中=%v", sentHits)
+	}
+	// commitErr 保存平台确认发送后提交已改写安全文本到历史记录的结果。
+	commitErr := result.aiCommit(ctx, sent, result.AutoPriceQuote)
+	if commitErr != nil {
+		t.Fatalf("发送成功后提交历史失败：%v", commitErr)
+	}
+	// history 是发送成功提交后落库的会话历史，按时间正序排列；本轮应写入买家消息与助手回复各一条。
 	history, historyErr := replier.store.AIReply.ConversationHistory(ctx, "cid", "chat-persist-guard", "item-b", 10)
 	if historyErr != nil || len(history) != 2 {
-		t.Fatalf("本轮必须写入两条历史：len=%d err=%v", len(history), historyErr)
+		t.Fatalf("本轮提交后必须写入两条历史：len=%d err=%v", len(history), historyErr)
 	}
-	// stored 是落库的助手回复；它必须等于安全阀对同一原文的改写结果。
+	// stored 是落库的助手回复；它必须等于实际发出的安全文本而不是模型原文。
 	stored := history[1].Content
 	if history[1].Role != "assistant" {
 		t.Fatalf("第二条历史必须是助手回复，实际角色=%q", history[1].Role)
@@ -34,17 +52,7 @@ func TestPersistAIExchangeStoresGuardedText(t *testing.T) {
 	if strings.Contains(stored, "可以便宜") {
 		t.Fatalf("落库文本不得保留未发出的承诺词，实际=%q", stored)
 	}
-	// guarded 是安全阀对返回原文的改写结果；落库文本必须与它逐字相同。
-	guarded, hits := applyPromiseGuard(result.Text, false)
-	if len(hits) == 0 {
-		t.Fatalf("模型原文应命中价格类承诺，实际命中=%v", hits)
-	}
-	if stored != guarded {
-		t.Fatalf("落库文本必须等于安全阀改写结果：落库=%q 改写=%q", stored, guarded)
-	}
-	// sent 是 reply.go 发送前对同一原文再跑一次安全阀的可见文字；发送与落库不得分叉。
-	sent, sentHits := applyPromiseGuard(result.Text, result.AutoPriceQuote != nil)
-	if len(sentHits) == 0 || sent != stored {
+	if stored != sent {
 		t.Fatalf("发送文本与落库文本必须一致：发送=%q 落库=%q", sent, stored)
 	}
 }
@@ -59,6 +67,19 @@ func TestPersistAIExchangeKeepsAuthorizedText(t *testing.T) {
 	result, err := replier.Reply(ctx, chatMsg("能便宜点吗", "item-b", "chat-persist-authorized"))
 	if err != nil || result == nil || result.AutoPriceQuote == nil {
 		t.Fatalf("开启自动改价且报价合规时必须产出授权报价：result=%+v err=%v", result, err)
+	}
+	// 未提交前历史必须为空；模拟平台确认发送成功后调用 aiCommit 落库。
+	beforeSend, beforeErr := replier.store.AIReply.ConversationHistory(ctx, "cid", "chat-persist-authorized", "item-b", 10)
+	if beforeErr != nil || len(beforeSend) != 0 {
+		t.Fatalf("未发送确认前不得落库历史：len=%d err=%v", len(beforeSend), beforeErr)
+	}
+	if result.aiCommit == nil {
+		t.Fatal("回复结果必须携带提交回调")
+	}
+	// commitErr 保存授权报价原文在发送确认后提交到历史记录的结果。
+	commitErr := result.aiCommit(ctx, result.Text, result.AutoPriceQuote)
+	if commitErr != nil {
+		t.Fatalf("授权回复提交历史失败：%v", commitErr)
 	}
 	// history 是落库历史；助手内容必须保留原文的承诺词，因为它确实被发送给了买家。
 	history, historyErr := replier.store.AIReply.ConversationHistory(ctx, "cid", "chat-persist-authorized", "item-b", 10)

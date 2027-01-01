@@ -32,6 +32,9 @@ type ReplyResult struct {
 	onceRecords onceRecordStore
 	// AutoPriceQuote 是 AI 已明确承诺且通过价格边界校验的可执行报价。
 	AutoPriceQuote *AIPriceQuoteProposal
+	// aiCommit 仅在平台确认文字发送成功后由投递层调用，落库实际发出的文本并更新会话销售记忆；
+	// 未发送、发送失败或结果不确定时绝不调用，避免 AI 把从未发出的承诺当成已发生事实。
+	aiCommit func(ctx context.Context, deliveredText string, quote *AIPriceQuoteProposal) error
 }
 
 // hasImage 判断回复是否携带图片（URL 或图片库图片），用于一次性投递记录的分段领取。
@@ -65,8 +68,11 @@ const aiQuoteValidity = 30 * time.Minute
 // aiReplySource 标记回复来源为 AI；承诺安全阀只扫描该来源，也是报价落库的来源判定。
 const aiReplySource = "AI"
 
-// replyRecordPersistTimeout 是发送结果不确定时写入隔离状态允许使用的最长时间。
+// replyRecordPersistTimeout 是发送结果不确定时写入隔离状态或回复历史落库允许使用的最长时间。
 const replyRecordPersistTimeout = 5 * time.Second
+
+// errReplyGateClosed 表示 AI 回复在会话发送锁内最终复核时发现人工已接管，需静默取消且不记为发送失败。
+var errReplyGateClosed = errors.New("会话已切换人工接管，取消本次 AI 自动回复")
 
 // APIReplier 外部 API 回复（优先级1）。返回 nil 表示无回复。
 type APIReplier interface {
@@ -108,6 +114,19 @@ type ReplySendResult struct {
 type ReplyDelivery interface {
 	// SendReply 发送完整回复；实现方负责复用消息页面的图片上传和文字发送规则。
 	SendReply(ctx context.Context, message ReplyMessage) (ReplySendResult, error)
+}
+
+// VerifiedReplyDelivery 是可选的会话锁内复核发送端口：在会话操作锁内先调用 verify 再发送纯文字。
+// verify 返回 errReplyGateClosed 时实现方必须不创建本地待发消息、不调用平台发送并原样返回该错误。
+type VerifiedReplyDelivery interface {
+	// SendVerifiedReply 在会话锁内复核通过后发送 message 的文字部分，返回平台确认结果与发送错误。
+	SendVerifiedReply(ctx context.Context, message ReplyMessage, verify func(context.Context) error) (ReplySendResult, error)
+}
+
+// SmartSalesGate 由具备智能销售策略的 AI 回复器实现，供 ReplyService 在关键词之前判断本轮是否让 AI 优先。
+type SmartSalesGate interface {
+	// SmartSalesActive 先用不读密钥的策略列查询短路非 smart_sales 账号，仅命中策略时读取本地 AI 配置做门控判断；不调用模型或平台外部接口。
+	SmartSalesActive(ctx context.Context, m ChatMessage) bool
 }
 
 // ReplyService 单账号回复服务。
@@ -281,7 +300,29 @@ func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, re
 		return nil
 	}
 	// sent、sendErr 保存消息页面完整发送入口返回的分段确认和错误。
-	sent, sendErr := r.delivery.SendReply(ctx, message)
+	var sent ReplySendResult
+	// sendErr 保存消息投递或锁内复核返回的发送错误。
+	var sendErr error
+	// verifiedDelivery 保存投递端可选的会话锁内复核能力；canVerify 表示该能力是否存在。
+	verifiedDelivery, canVerify := r.delivery.(VerifiedReplyDelivery)
+	// 纯 AI 文字回复且会话维度齐全时，在会话锁内最终复核人工接管状态，避免模型生成期间人工切换被越过。
+	if canVerify && res.Source == aiReplySource && strings.TrimSpace(message.Text) != "" && message.ImageURL == "" && message.LibraryImageID == 0 && m.ChatID != "" && r.store != nil && r.store.Chats != nil {
+		// verifyReplyGate 是会话锁内的只读复核回调：不修改会话行，仅在人工接管时返回取消哨兵。
+		verifyReplyGate := func(vctx context.Context) error {
+			// allowed 和 verifyErr 保存数据库中当前 auto_reply_mode 复核结果。
+			allowed, verifyErr := r.store.Chats.IsAutoReplyAllowed(vctx, r.cookieID, m.ChatID)
+			if verifyErr != nil {
+				return verifyErr
+			}
+			if !allowed {
+				return errReplyGateClosed
+			}
+			return nil
+		}
+		sent, sendErr = verifiedDelivery.SendVerifiedReply(ctx, message, verifyReplyGate)
+	} else {
+		sent, sendErr = r.delivery.SendReply(ctx, message)
+	}
 	if sent.ImageSent && !record.ImageSent && res.ReplyOnce && m.ChatID != "" {
 		// markErr 保存图片分段状态持久化结果。
 		if markErr := r.records(res).MarkPartSent(ctx, r.cookieID, m.ChatID, "image"); markErr != nil {
@@ -297,6 +338,10 @@ func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, re
 		}
 	}
 	if sendErr != nil {
+		if errors.Is(sendErr, errReplyGateClosed) {
+			r.logger.DebugContext(ctx, "会话已切换人工接管，取消本次 AI 自动回复", "chat_id", m.ChatID)
+			return nil
+		}
 		r.logger.ErrorContext(ctx, "通过聊天应用发送回复失败", "err", sendErr)
 		if sent.Uncertain {
 			r.markReplyUncertain(ctx, res, m, sendErr)
@@ -307,6 +352,18 @@ func (r *ReplyService) handleWithDelivery(ctx context.Context, m ChatMessage, re
 			return errors.Join(sendErr, persistErr)
 		}
 		return sendErr
+	}
+	// 平台已确认文字发送成功后才落库对话历史与销售记忆；
+	// 落库失败只记错误日志不向上返回可重试错误，避免对买家重复发送第二条消息。
+	if sent.TextSent && res.aiCommit != nil {
+		// persistCtx 与 cancel 使落库不受发送后上下文取消影响，同时受固定超时上限约束。
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replyRecordPersistTimeout)
+		// commitErr 保存平台确认文字发送成功后落库对话历史与销售记忆的结果。
+		commitErr := res.aiCommit(persistCtx, sendText, sendQuote)
+		cancel()
+		if commitErr != nil {
+			r.logger.ErrorContext(ctx, "AI 回复已确认发送但历史或销售记忆落库失败", "chat_id", m.ChatID, "item_id", m.ItemID, "err", commitErr)
+		}
 	}
 	if sent.TextSent && res.Source == aiReplySource && sendQuote != nil && m.ChatID != "" && m.SenderUserID != "" && m.ItemID != "" {
 		// quote 保存完整回复文字已确认后才允许执行的 AI 报价。
@@ -374,6 +431,11 @@ func (r *ReplyService) resolve(ctx context.Context, m ChatMessage) *ReplyResult 
 			res.Source = "API"
 			return res
 		}
+	}
+
+	// smart_sales 生效且本轮属于 AI 工作模式范围时，普通关键词让位给 AI（显式 Skip 静默规则仍最优先）。
+	if smartRes, handled := r.resolveSmartSales(ctx, m); handled {
+		return smartRes
 	}
 
 	// 优先级2：关键词匹配。

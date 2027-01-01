@@ -338,6 +338,26 @@ func (d chatReplyDelivery) SendVerifiedText(ctx context.Context, message engine.
 	return result, sendErr
 }
 
+// SendVerifiedReply 在聊天应用会话锁内通过 verify 复核会话仍处于自动模式后发送纯文字回复。
+// 与 SendVerifiedText 不同，本方法保留底层风控与平台错误原貌（不映射为买家助手专用风控哨兵），
+// 因为卖家自动回复失败后由 ReplyService 按既有失败策略处理，不应触发买家助手的暂停状态机。
+func (d chatReplyDelivery) SendVerifiedReply(ctx context.Context, message engine.ReplyMessage, verify func(context.Context) error) (engine.ReplySendResult, error) {
+	if d.service == nil {
+		return engine.ReplySendResult{}, chatapp.ErrUnavailable
+	}
+	// sent 和 sendErr 保存应用层会话锁内复核后发送纯文字的结果与错误。
+	sent, sendErr := d.service.SendVerifiedAutoReplyText(ctx, chatapp.OutgoingInput{
+		Session: chatapp.Session{AccountID: message.AccountID, ChatID: message.ChatID, PeerUserID: message.ToUserID},
+		Text:    message.Text,
+	}, verify)
+	// result 保存分段确认与不确定状态；ErrStatusSave 代表平台已发但本地状态落库失败。
+	result := engine.ReplySendResult{
+		TextSent:  sent != nil && (sendErr == nil || errors.Is(sendErr, chatapp.ErrStatusSave)),
+		Uncertain: errors.Is(sendErr, chatapp.ErrSendUncertain) || errors.Is(sendErr, chatapp.ErrStatusSave),
+	}
+	return result, sendErr
+}
+
 // classifyChatPlatformError 将平台发送结果映射为聊天应用错误，同时保留自动化未发送语义与底层 *ws.SendError 错误码。
 func classifyChatPlatformError(err error) error {
 	if err == nil {
@@ -614,10 +634,10 @@ func (u chatImageUploader) UploadChatImage(ctx context.Context, accountID, filen
 
 // 编译期确认聊天实时适配器覆盖应用层定义的全部能力。
 var (
-	_ chatapp.OutgoingRepository = chatOutgoingRepository{}
-	_ chatapp.SenderProvider     = chatSenderProvider{}
-	_ chatapp.Sender             = chatSender{}
-	_ chatapp.ImageUploader      = chatImageUploader{}
+	_ chatapp.OutgoingRepository    = chatOutgoingRepository{}
+	_ chatapp.SenderProvider        = chatSenderProvider{}
+	_ chatapp.Sender                = chatSender{}
+	_ chatapp.ImageUploader         = chatImageUploader{}
 	_ chatapp.ChatItemCatalog       = chatItemCatalog{}
 	_ engine.ReplyDelivery          = chatReplyDelivery{}
 	_ engine.BuyerAssistantDelivery = chatReplyDelivery{}

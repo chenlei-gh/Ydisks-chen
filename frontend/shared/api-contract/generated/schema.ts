@@ -3772,6 +3772,11 @@ export interface components {
             custom_prompts: string;
             /** @enum {string} */
             ai_mode: "bargain_only" | "full_service";
+            /**
+             * @description 对话策略：standard 为原有关键词/机械议价逻辑；smart_sales 为受规划器与本地事实约束的智能销售与记忆链路，仍受 ai_mode 消息范围约束
+             * @enum {string}
+             */
+            sales_strategy: "standard" | "smart_sales";
             /** @description 单会话允许的模型调用次数上限，0 表示不限制 */
             max_calls_per_chat: number;
             /** @description 单条买家消息允许的模型调用次数上限，0 表示不限制 */
@@ -3834,6 +3839,12 @@ export interface components {
              * @enum {string}
              */
             ai_mode?: "bargain_only" | "full_service";
+            /**
+             * @description 对话策略；省略则保留已保存值，首次保存缺省为 standard
+             * @example standard
+             * @enum {string}
+             */
+            sales_strategy?: "standard" | "smart_sales";
             /**
              * @description 单会话允许的模型调用次数上限；省略则保留旧值，0 表示不限制
              * @example 0

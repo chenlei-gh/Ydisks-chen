@@ -108,6 +108,10 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 	}
 	// isBargainMessage 表示当前消息是否命中确定性的砍价语义；运费等服务金额不参与商品报价安全扫描。
 	isBargainMessage := isBargainMessageText(m.Text)
+	// smart_sales 策略在本轮属于 AI 工作模式覆盖范围时直接进入智能销售链路；否则完全走既有分支。
+	if smartSalesGateAllows(cfg.SalesStrategy, itemSettings, cfg, aiMode, isBargainMessage) {
+		return a.replySmartSales(ctx, m, itemSettings, cfg, aiMode)
+	}
 	if aiMode == "bargain_only" && !isBargainMessage {
 		return nil, nil
 	}
@@ -153,11 +157,7 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 		}
 		// outcome 是规划器对动作、可见价格与可执行报价的确定性裁决；授权价与底价都不进入任何提示词区域。
 		outcome := planBargainReply(intent, itemPrice, discountMinimum, floorCents, bargainCount, cfg)
-		// persistErr 保存写入本轮对话历史失败的原因；失败必须上抛，由上层降级到默认回复而不是静默丢弃。
-		if persistErr := a.persistAIExchange(ctx, m, outcome.Text, outcome.Quote != nil, bargainCount, true); persistErr != nil {
-			return nil, persistErr
-		}
-		return &ReplyResult{Text: outcome.Text, AutoPriceQuote: outcome.Quote}, nil
+		return &ReplyResult{Text: outcome.Text, AutoPriceQuote: outcome.Quote, aiCommit: a.aiExchangeCommit(m, bargainCount, true, nil)}, nil
 	}
 	// systemPrompt 用于本次流程后续判断的系统Prompt
 	systemPrompt := buildSystemPrompt(
@@ -222,23 +222,13 @@ func (a *AIReplierImpl) Reply(ctx context.Context, m ChatMessage) (*ReplyResult,
 			quote = &AIPriceQuoteProposal{PriceCents: priceToCents(markerPrice)}
 		}
 	}
-	// persistErr 保存写入本轮对话历史失败的原因；失败必须上抛，由上层降级到默认回复而不是静默丢弃。
-	if persistErr := a.persistAIExchange(ctx, m, reply, quote != nil, bargainCount, isBargain); persistErr != nil {
-		return nil, persistErr
-	}
-	return &ReplyResult{Text: reply, AutoPriceQuote: quote}, nil
+	return &ReplyResult{Text: reply, AutoPriceQuote: quote, aiCommit: a.aiExchangeCommit(m, bargainCount, isBargain, nil)}, nil
 }
 
-// persistAIExchange 把本轮买家消息与实际对外回复写入对话历史；缺少会话或商品标识时不落库。
-//
-// ctx 是本次回复的取消边界；m 是聚合后的买家消息；reply 是模型或规划器产出的待发送可见文字；
-// quoteAuthorized 表示本轮是否携带已授权可执行报价，它必须与 reply.go 发送前承诺安全阀的判定参数逐字一致；
-// bargainCount 是计入本轮后的议价轮次；isBargain 表示本轮是否属于成交价议价。
-//
-// 落库文本必须与实际发送文本一致。reply.go 会在交给聊天应用前再跑一次承诺安全阀：若此处落库原文，
-// 模型会在后续轮次读到自己从未发出的承诺，并据此认为已经让过价而继续让价。
-// 安全阀是纯函数且对自身输出幂等（安全话术不命中任何规则，由 TestPromiseSafeRepliesDoNotMatchAnyRule 守护），
-// 因此这里按同一参数预先改写后，reply.go 的二次扫描必然得到相同文本，发送与落库不会分叉。
+// persistAIExchange 在平台确认文字发送成功后由 aiCommit 调用，把买家消息与实际发出的回复写入对话历史。
+// ctx 是独立超时的持久化上下文；m 是聚合后的买家消息；reply 是实际交给投递端的可见文字；
+// quoteAuthorized 表示本次实际发出的报价是否仍然有效；缺少会话或商品标识时不落库。
+// 内部仍跑一次幂等的承诺安全阀兜底，保证任何调用方传入的文本都不会把未发出的承诺写进历史。
 func (a *AIReplierImpl) persistAIExchange(ctx context.Context, m ChatMessage, reply string, quoteAuthorized bool, bargainCount int, isBargain bool) error {
 	if m.ChatID == "" || m.ItemID == "" {
 		return nil

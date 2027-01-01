@@ -817,17 +817,17 @@ test('updateAccountAISettings 提交 AI 工作模式并在缺省时回退为仅�
   const fetchMock = vi.fn().mockImplementation(/* 当前回调为每次请求生成独立的成功响应。 */ () => Promise.resolve(jsonResponse({ success: true })));
   stubContractFetch(fetchMock);
 
-  await updateAccountAISettings('acc1', { ai_enabled: true, max_discount_percent: 15, ai_mode: 'full_service' });
+  await updateAccountAISettings('acc1', { ai_enabled: true, max_discount_percent: 15, ai_mode: 'full_service', sales_strategy: 'smart_sales' });
   await updateAccountAISettings('acc1', {});
 
   expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/v1/settings/ai-reply/acc1', expect.objectContaining({ method: 'PUT' }));
   expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
     ai_enabled: true, auto_adjust_price_enabled: false, reverse_price_enabled: false, max_discount_percent: 15, max_discount_amount: 100, max_bargain_rounds: 3, max_completion_tokens: 0,
-    max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '', ai_mode: 'full_service',
+    max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '', ai_mode: 'full_service', sales_strategy: 'smart_sales',
   });
   expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
     ai_enabled: false, auto_adjust_price_enabled: false, reverse_price_enabled: false, max_discount_percent: 10, max_discount_amount: 100, max_bargain_rounds: 3, max_completion_tokens: 0,
-    max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '', ai_mode: 'bargain_only',
+    max_calls_per_chat: 0, max_calls_per_message: 0, max_duration_ms_per_chat: 0, max_duration_ms_per_message: 0, custom_prompts: '', ai_mode: 'bargain_only', sales_strategy: 'standard',
   });
 });
 

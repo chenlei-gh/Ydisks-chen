@@ -149,6 +149,8 @@ export interface AIReplySettings {
   custom_prompts: string;
   /** AI 工作模式。 */
   ai_mode: 'bargain_only' | 'full_service';
+  /** 对话策略：standard 为原有关键词优先链路；smart_sales 为带会话记忆与规划器约束的销售链路，省略时按 standard 处理。 */
+  sales_strategy?: 'standard' | 'smart_sales';
 }
 
 /** 由当前 feature adapter 归一后的 NotificationChannelType UI 模型；不直接暴露 HTTP DTO。 */
@@ -317,6 +319,8 @@ export interface AIReplySettingsResponse {
   custom_prompts: string;
   /** AI 工作模式。 */
   ai_mode: 'bargain_only' | 'full_service';
+  /** 对话策略：后端已保存配置恒返回该字段；兼容旧响应时可能省略，省略视为 standard。 */
+  sales_strategy?: 'standard' | 'smart_sales';
 }
 
 /** 通知绑定列表中的单条记录。 */

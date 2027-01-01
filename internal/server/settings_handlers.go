@@ -51,6 +51,8 @@ type aiReplySettingsUpdateRequest struct {
 	CustomPrompts string `json:"custom_prompts"`
 	// AIMode 是 AI 工作模式：bargain_only 或 full_service。
 	AIMode string `json:"ai_mode"`
+	// SalesStrategy 是对话策略；nil 表示沿用已保存值，空字符串归一为 standard。
+	SalesStrategy *string `json:"sales_strategy"`
 	// MaxCallsPerChat 是单个会话内允许的模型调用次数上限；nil 表示沿用旧值，0 表示不限制。
 	MaxCallsPerChat *int `json:"max_calls_per_chat"`
 	// MaxCallsPerMessage 是单条买家消息允许的模型调用次数上限；nil 表示沿用旧值，0 表示不限制。
@@ -362,6 +364,7 @@ func (s *Server) listAIReply(w http.ResponseWriter, r *http.Request) {
 			CookieID: row.CookieID, AIEnabled: row.AIEnabled, AutoAdjustPriceEnabled: row.AutoAdjustPriceEnabled, MaxDiscountPercent: row.MaxDiscountPercent,
 			MaxDiscountAmount: row.MaxDiscountAmount, MaxBargainRounds: row.MaxBargainRounds,
 			MaxCompletionTokens: row.MaxCompletionTokens, CustomPrompts: row.CustomPrompts, AIMode: row.AIMode,
+			SalesStrategy:   normalizedSalesStrategy(row.SalesStrategy),
 			MaxCallsPerChat: row.MaxCallsPerChat, MaxCallsPerMessage: row.MaxCallsPerMessage,
 			MaxDurationMSPerChat: row.MaxDurationMSPerChat, MaxDurationMSPerMessage: row.MaxDurationMSPerMessage,
 			// 反向改价开关由响应体恒输出：契约把它列为必填，列表接口不得因未保存而省略。
@@ -390,7 +393,7 @@ func (s *Server) getAIReply(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, settingsapp.ErrConfigNotFound) {
 			// 未保存配置使用与旧接口一致的默认值。
-			writeJSON(w, http.StatusOK, aiReplySettingsResponse{AIEnabled: false, AutoAdjustPriceEnabled: false, MaxDiscountPercent: 10, MaxDiscountAmount: 100, MaxBargainRounds: 3, MaxCompletionTokens: 0, CustomPrompts: "", AIMode: "bargain_only",
+			writeJSON(w, http.StatusOK, aiReplySettingsResponse{AIEnabled: false, AutoAdjustPriceEnabled: false, MaxDiscountPercent: 10, MaxDiscountAmount: 100, MaxBargainRounds: 3, MaxCompletionTokens: 0, CustomPrompts: "", AIMode: "bargain_only", SalesStrategy: "standard",
 				MaxCallsPerChat: 0, MaxCallsPerMessage: 0, MaxDurationMSPerChat: 0, MaxDurationMSPerMessage: 0,
 				// 从未保存过配置的账号按关闭处理：反向改价会修改真实订单价格，绝不能因默认值缺失而意外开启。
 				ReversePriceEnabled: false})
@@ -410,7 +413,7 @@ func (s *Server) getAIReply(w http.ResponseWriter, r *http.Request) {
 	// 该响应仅静态化 JSON 结构，不改变存储或校验逻辑。
 	// 旧客户端可以继续直接读取这些字段。
 	writeJSON(w, http.StatusOK, aiReplySettingsResponse{CookieID: cfg.CookieID, AIEnabled: cfg.AIEnabled, AutoAdjustPriceEnabled: cfg.AutoAdjustPriceEnabled, MaxDiscountPercent: cfg.MaxDiscountPercent, MaxDiscountAmount: cfg.MaxDiscountAmount, MaxBargainRounds: cfg.MaxBargainRounds, MaxCompletionTokens: cfg.MaxCompletionTokens,
-		CustomPrompts: cfg.CustomPrompts, AIMode: cfg.AIMode,
+		CustomPrompts: cfg.CustomPrompts, AIMode: cfg.AIMode, SalesStrategy: normalizedSalesStrategy(cfg.SalesStrategy),
 		MaxCallsPerChat: cfg.MaxCallsPerChat, MaxCallsPerMessage: cfg.MaxCallsPerMessage,
 		MaxDurationMSPerChat: cfg.MaxDurationMSPerChat, MaxDurationMSPerMessage: cfg.MaxDurationMSPerMessage,
 		// 反向改价开关由响应体恒输出，客户端据此回填开关控件的初始状态。
@@ -460,6 +463,14 @@ func (s *Server) setAIReply(w http.ResponseWriter, r *http.Request) {
 	if req.ReversePriceEnabled != nil {
 		reversePriceEnabled = *req.ReversePriceEnabled
 	}
+	// salesStrategy 是本次保存生效的对话策略：旧客户端省略该字段时沿用已保存值，未保存过配置时默认为 standard。
+	salesStrategy := normalizedSalesStrategy(existingSettings.SalesStrategy)
+	if errors.Is(ownershipErr, settingsapp.ErrConfigNotFound) {
+		salesStrategy = "standard"
+	}
+	if req.SalesStrategy != nil {
+		salesStrategy = normalizedSalesStrategy(*req.SalesStrategy)
+	}
 	// 四项预算默认沿用已有配置；旧客户端未提交新字段时保留原值，新账号首次保存时默认不限制。
 	maxCallsPerChat, maxCallsPerMessage := existingSettings.MaxCallsPerChat, existingSettings.MaxCallsPerMessage
 	// maxDurationPerChat 是单个会话内累计允许的模型耗时预算，单位毫秒；默认沿用已保存配置，旧客户端未提交该字段时保留原值，0 表示不限制。
@@ -502,6 +513,10 @@ func (s *Server) setAIReply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "AI 模式无效，仅支持 bargain_only 或 full_service")
 		return
 	}
+	if salesStrategy != "standard" && salesStrategy != "smart_sales" {
+		writeErr(w, http.StatusBadRequest, "销售策略无效，仅支持 standard 或 smart_sales")
+		return
+	}
 	if req.AutoAdjustPriceEnabled && !req.AIEnabled {
 		writeErr(w, http.StatusBadRequest, "开启 AI 自动改价前必须先启用 AI 议价")
 		return
@@ -510,7 +525,7 @@ func (s *Server) setAIReply(w http.ResponseWriter, r *http.Request) {
 	err := s.settingsApplication().UpsertAIReply(r.Context(), sess.UserID, cid, settingsapp.AIReplySettings{
 		CookieID: cid, AIEnabled: req.AIEnabled, AutoAdjustPriceEnabled: req.AutoAdjustPriceEnabled, MaxDiscountPercent: req.MaxDiscountPercent,
 		MaxDiscountAmount: req.MaxDiscountAmount, MaxBargainRounds: req.MaxBargainRounds,
-		MaxCompletionTokens: maxCompletionTokens, CustomPrompts: req.CustomPrompts, AIMode: req.AIMode,
+		MaxCompletionTokens: maxCompletionTokens, CustomPrompts: req.CustomPrompts, AIMode: req.AIMode, SalesStrategy: salesStrategy,
 		MaxCallsPerChat: maxCallsPerChat, MaxCallsPerMessage: maxCallsPerMessage,
 		MaxDurationMSPerChat: maxDurationPerChat, MaxDurationMSPerMessage: maxDurationPerMessage,
 		// 反向改价作为独立能力写入：上方自动改价与 AI 议价的校验不涉及它，它也不参与互斥冲突判定。
@@ -528,6 +543,17 @@ func (s *Server) setAIReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, operationResponse{Success: true})
+}
+
+// normalizedSalesStrategy 将对话策略去除首尾空白，空值统一归一为 standard。
+// value 是请求或库内原始字符串；返回值不改变非空取值大小写，供后续白名单严格校验。
+func normalizedSalesStrategy(value string) string {
+	// trimmed 是去除首尾空白后的策略标签，用于空值归一与后续白名单比较。
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "standard"
+	}
+	return trimmed
 }
 
 // writeSettingsAccountError 将应用层账号归属错误映射为旧接口兼容的 HTTP 状态。

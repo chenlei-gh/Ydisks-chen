@@ -235,6 +235,7 @@ func (r *SettingsRepository) UpsertAIReply(ctx context.Context, cookieID string,
 		MaxCallsPerChat: settings.MaxCallsPerChat, MaxCallsPerMessage: settings.MaxCallsPerMessage,
 		MaxDurationMSPerChat: settings.MaxDurationMSPerChat, MaxDurationMSPerMessage: settings.MaxDurationMSPerMessage,
 		CustomPrompts: settings.CustomPrompts, AIMode: settings.AIMode,
+		SalesStrategy: settings.SalesStrategy,
 	})
 }
 
@@ -308,6 +309,11 @@ func (r *SettingsRepository) validateAudit() error {
 
 // aiReplyModel 将不含 API 密钥的数据库摘要转换为应用模型。
 func aiReplyModel(record db.AIReplySettings) settingsapp.AIReplySettings {
+	// salesStrategy 是归一后的对话策略；空值必须返回 standard，避免 HTTP 层省略保留逻辑拿到空串。
+	salesStrategy := record.SalesStrategy
+	if salesStrategy == "" {
+		salesStrategy = "standard"
+	}
 	return settingsapp.AIReplySettings{
 		CookieID: record.CookieID, AIEnabled: record.AIEnabled, AutoAdjustPriceEnabled: record.AutoAdjustPriceEnabled,
 		// 反向改价开关必须随读取一并还原：HTTP 层「省略该字段则保留旧值」依赖它拿到已保存值，
@@ -318,6 +324,7 @@ func aiReplyModel(record db.AIReplySettings) settingsapp.AIReplySettings {
 		MaxCallsPerChat: record.MaxCallsPerChat, MaxCallsPerMessage: record.MaxCallsPerMessage,
 		MaxDurationMSPerChat: record.MaxDurationMSPerChat, MaxDurationMSPerMessage: record.MaxDurationMSPerMessage,
 		CustomPrompts: record.CustomPrompts, AIMode: record.AIMode,
+		SalesStrategy: salesStrategy,
 	}
 }
 

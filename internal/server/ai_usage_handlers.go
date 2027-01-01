@@ -30,7 +30,9 @@ type aiReplySettingsResponse struct {
 	CustomPrompts string `json:"custom_prompts"`
 	// AIMode 是 AI 工作模式。
 	AIMode string `json:"ai_mode"`
-	// MaxCallsPerChat 是单个会话内允许的模型调用次数上限；0 表示不限制。
+	// SalesStrategy 是对话策略：standard 保持既有关键词与议价逻辑，smart_sales 启用受价格边界与本地事实约束的智能销售链路。
+	SalesStrategy string `json:"sales_strategy"`
+	// MaxCallsPerChat 是单个会话内允许的模型调用次数上限，0 表示不限制。
 	MaxCallsPerChat int `json:"max_calls_per_chat"`
 	// MaxCallsPerMessage 是单条买家消息允许的模型调用次数上限；0 表示不限制。
 	MaxCallsPerMessage int `json:"max_calls_per_message"`

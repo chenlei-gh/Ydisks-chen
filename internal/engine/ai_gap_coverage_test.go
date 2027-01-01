@@ -49,11 +49,13 @@ func TestAIReplyStoreFailures(t *testing.T) {
 		itemID, chatID string
 		// want 是期望错误中包含的片段。
 		want string
+		// deferCommit 为 true 表示故障发生在发送确认后的历史提交阶段，Reply 本身应成功。
+		deferCommit bool
 	}{
 		{name: "账号配置", breakSQL: `DROP TABLE ai_reply_settings`, want: "读取账号 AI 配置失败"},
 		{name: "全局配置", breakSQL: `DROP TABLE system_settings`, want: "读取全局 AI 配置失败"},
 		{name: "对话历史", breakSQL: `DROP TABLE ai_conversations`, itemID: "item", chatID: "chat", want: "读取 AI 对话历史失败"},
-		{name: "保存对话", breakSQL: `CREATE TRIGGER block_ai_insert BEFORE INSERT ON ai_conversations BEGIN SELECT RAISE(ABORT, 'blocked'); END`, itemID: "item", chatID: "chat", want: "保存 AI 对话失败"},
+		{name: "保存对话", breakSQL: `CREATE TRIGGER block_ai_insert BEFORE INSERT ON ai_conversations BEGIN SELECT RAISE(ABORT, 'blocked'); END`, itemID: "item", chatID: "chat", want: "保存 AI 对话失败", deferCommit: true},
 	}
 	// tc 是当前故障注入用例。
 	for _, tc := range cases {
@@ -66,6 +68,19 @@ func TestAIReplyStoreFailures(t *testing.T) {
 			}
 			// result、err 是故障下的回复结果。
 			result, err := replier.Reply(ctx, chatMsg("能便宜点吗", tc.itemID, tc.chatID))
+			if tc.deferCommit {
+				// 对话保存已延迟到平台确认发送成功后执行，Reply 必须先返回可发送结果，
+				// 且提交失败由 aiCommit 上报供投递层记录日志，绝不重发给买家。
+				if err != nil || result == nil || result.aiCommit == nil {
+					t.Fatalf("延迟保存场景 Reply 应成功返回提交回调: result=%+v err=%v", result, err)
+				}
+				// commitErr 保存模拟平台确认发送后触发历史落库回调的错误。
+				commitErr := result.aiCommit(ctx, result.Text, result.AutoPriceQuote)
+				if commitErr == nil || !strings.Contains(commitErr.Error(), tc.want) {
+					t.Fatalf("提交阶段应返回 %q 错误: err=%v", tc.want, commitErr)
+				}
+				return
+			}
 			if err == nil || result != nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("应返回 %q 错误: result=%+v err=%v", tc.want, result, err)
 			}

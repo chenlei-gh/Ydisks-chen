@@ -98,7 +98,7 @@ const defaultReplyTransport = {
   reply_once: true,
 };
 
-// aiSettingsTransport 是账号 AI 设置读取测试使用的整行事实；十三个字段全部有值。
+// aiSettingsTransport 是账号 AI 设置读取测试使用的整行事实；十四个字段全部有值。
 const aiSettingsTransport = {
   ai_enabled: true,
   auto_adjust_price_enabled: true,
@@ -109,6 +109,7 @@ const aiSettingsTransport = {
   max_completion_tokens: 512,
   custom_prompts: '旧店铺规则',
   ai_mode: 'full_service',
+  sales_strategy: 'smart_sales',
   max_calls_per_chat: 8,
   max_calls_per_message: 2,
   max_duration_ms_per_chat: 30_000,
@@ -460,7 +461,7 @@ describe('店铺规则整行覆盖', /* 当前测试组验证店铺规则写入�
     putMock.mockResolvedValue({ data: { success: true } });
   });
 
-  test('读取账号 AI 设置把十三个字段映射为整行事实', /* 当前回调验证写入基底覆盖了全部同行字段。 */ async () => {
+  test('读取账号 AI 设置把十四个字段映射为整行事实', /* 当前回调验证写入基底覆盖了全部同行字段。 */ async () => {
     // row 是读取返回的账号 AI 设置整行事实。
     const row = await readAccountAISettings('cookie-1');
     expect(getMock).toHaveBeenCalledWith('/api/v1/settings/ai-reply/{cookie_id}', expect.objectContaining({ params: { path: { cookie_id: 'cookie-1' } } }));
@@ -474,6 +475,7 @@ describe('店铺规则整行覆盖', /* 当前测试组验证店铺规则写入�
       maxCompletionTokens: 512,
       customPrompts: '旧店铺规则',
       aiMode: 'full_service',
+      salesStrategy: 'smart_sales',
       maxCallsPerChat: 8,
       maxCallsPerMessage: 2,
       maxDurationMsPerChat: 30_000,
@@ -490,6 +492,7 @@ describe('店铺规则整行覆盖', /* 当前测试组验证店铺规则写入�
     expect(row.maxDiscountAmount).toBe(100);
     expect(row.maxBargainRounds).toBe(3);
     expect(row.aiMode).toBe('bargain_only');
+    expect(row.salesStrategy).toBe('standard');
     expect(row.customPrompts).toBe('');
   });
 
@@ -509,6 +512,7 @@ describe('店铺规则整行覆盖', /* 当前测试组验证店铺规则写入�
       max_completion_tokens: 512,
       custom_prompts: '新的店铺规则',
       ai_mode: 'full_service',
+      sales_strategy: 'smart_sales',
       max_calls_per_chat: 8,
       max_calls_per_message: 2,
       max_duration_ms_per_chat: 30_000,
@@ -516,11 +520,11 @@ describe('店铺规则整行覆盖', /* 当前测试组验证店铺规则写入�
     });
   });
 
-  test('写入体不依赖服务端的省略保留语义', /* 当前回调验证十三个字段全部显式给出，避免旧响应把开关静默关闭。 */ async () => {
+  test('写入体不依赖服务端的省略保留语义', /* 当前回调验证十四个字段全部显式给出，避免旧响应把开关静默关闭。 */ async () => {
     await saveAccountShopRules('cookie-1', '新的店铺规则');
     // body 是店铺规则写入实际提交的请求体。
     const body = putMock.mock.calls[0][1].body;
-    expect(Object.keys(body)).toHaveLength(13);
+    expect(Object.keys(body)).toHaveLength(14);
     for (const field /* field 是写入体中的单个字段名。 */ of Object.keys(body)) {
       expect(body[field]).not.toBeUndefined();
     }

@@ -43,6 +43,8 @@ type AIReplySettings struct {
 	// 它必须与 AutoAdjustPriceEnabled 同时为真才生效，且刻意不参与 AI 议价与固定规则改价的互斥判定：
 	// 关闭时既不接管任何事件，也不影响既有正向「拍下改价」行为。
 	ReversePriceEnabled bool `json:"reverse_price_enabled"`
+	// SalesStrategy 是账号级对话策略：standard（默认，完全保持原逻辑）或 smart_sales（AI 销售与议价记忆链路）。
+	SalesStrategy string `json:"sales_strategy"`
 }
 
 // AIBargainQuote 保存一条已经成功发送给买家的、可用于订单改价的 AI 报价。
@@ -152,12 +154,12 @@ func (a *AIReply) Get(ctx context.Context, cookieID string) (*AIReplySettings, e
 		`SELECT cookie_id, ai_enabled, auto_adjust_price_enabled, COALESCE(model_name, ''), COALESCE(api_key, ''), COALESCE(base_url, ''),
 		        max_discount_percent, max_discount_amount, max_bargain_rounds, max_completion_tokens,
 		        max_calls_per_chat, max_calls_per_message, max_duration_ms_per_chat, max_duration_ms_per_message,
-		        custom_prompts, COALESCE(ai_mode, 'bargain_only'), reverse_price_enabled
+		        custom_prompts, COALESCE(ai_mode, 'bargain_only'), reverse_price_enabled, COALESCE(sales_strategy, 'standard')
 		 FROM ai_reply_settings WHERE cookie_id=?`, cookieID).Scan(
 		&s.CookieID, &enabled, &autoAdjustEnabled, &s.ModelName, &apiKey, &s.BaseURL,
 		&s.MaxDiscountPercent, &s.MaxDiscountAmount, &s.MaxBargainRounds, &s.MaxCompletionTokens,
 		&s.MaxCallsPerChat, &s.MaxCallsPerMessage, &s.MaxDurationMSPerChat, &s.MaxDurationMSPerMessage,
-		&customPrompts, &s.AIMode, &reversePriceEnabled)
+		&customPrompts, &s.AIMode, &reversePriceEnabled, &s.SalesStrategy)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -181,7 +183,29 @@ func (a *AIReply) Get(ctx context.Context, cookieID string) (*AIReplySettings, e
 	if s.AIMode == "" {
 		s.AIMode = "bargain_only"
 	}
+	if s.SalesStrategy == "" {
+		s.SalesStrategy = "standard"
+	}
 	return &s, nil
+}
+
+// SalesStrategy 只读取账号对话策略列，不读取或解密 APIKey 等敏感字段，供回复优先级判定零秘密开销查询。
+// cookieID 是账号标识；无配置行或空值时返回 "standard" 且不报错。
+func (a *AIReply) SalesStrategy(ctx context.Context, cookieID string) (string, error) {
+	// strategy 是数据库保存的对话策略字符串。
+	var strategy string
+	// err 保存策略列查询结果；无配置行按 standard 处理。
+	err := a.DB.QueryRowContext(ctx, `SELECT COALESCE(sales_strategy, 'standard') FROM ai_reply_settings WHERE cookie_id=?`, cookieID).Scan(&strategy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "standard", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if strategy == "" {
+		return "standard", nil
+	}
+	return strategy, nil
 }
 
 // ListForUser 查询用户账号的 AI 回复配置，不读取或返回 API 密钥。
@@ -191,7 +215,7 @@ func (a *AIReply) ListForUser(ctx context.Context, userID int64) ([]AIReplySetti
 		SELECT a.cookie_id, a.ai_enabled, a.auto_adjust_price_enabled, a.reverse_price_enabled, a.max_discount_percent, a.max_discount_amount,
 		       a.max_bargain_rounds, a.max_completion_tokens,
 		       a.max_calls_per_chat, a.max_calls_per_message, a.max_duration_ms_per_chat, a.max_duration_ms_per_message,
-		       COALESCE(a.custom_prompts, ''), COALESCE(a.ai_mode, 'bargain_only')
+		       COALESCE(a.custom_prompts, ''), COALESCE(a.ai_mode, 'bargain_only'), COALESCE(a.sales_strategy, 'standard')
 		  FROM ai_reply_settings a JOIN cookies c ON c.id=a.cookie_id WHERE c.user_id=?`, userID)
 	if err != nil {
 		return nil, err
@@ -206,12 +230,15 @@ func (a *AIReply) ListForUser(ctx context.Context, userID int64) ([]AIReplySetti
 		var enabled, autoAdjustEnabled, reversePriceEnabled int
 		// err 是当前配置行的扫描错误；它只在本次循环内有效，不与外层查询错误混淆。
 		if err := rows.Scan(&item.CookieID, &enabled, &autoAdjustEnabled, &reversePriceEnabled, &item.MaxDiscountPercent, &item.MaxDiscountAmount, &item.MaxBargainRounds, &item.MaxCompletionTokens,
-			&item.MaxCallsPerChat, &item.MaxCallsPerMessage, &item.MaxDurationMSPerChat, &item.MaxDurationMSPerMessage, &item.CustomPrompts, &item.AIMode); err != nil {
+			&item.MaxCallsPerChat, &item.MaxCallsPerMessage, &item.MaxDurationMSPerChat, &item.MaxDurationMSPerMessage, &item.CustomPrompts, &item.AIMode, &item.SalesStrategy); err != nil {
 			return nil, err
 		}
 		item.AIEnabled = enabled != 0
 		item.AutoAdjustPriceEnabled = autoAdjustEnabled != 0
 		item.ReversePriceEnabled = reversePriceEnabled != 0
+		if item.SalesStrategy == "" {
+			item.SalesStrategy = "standard"
+		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -221,13 +248,18 @@ func (a *AIReply) ListForUser(ctx context.Context, userID int64) ([]AIReplySetti
 // settings.ReversePriceEnabled 随本方法一同写入：它是独立能力开关，不参与任何互斥判定，
 // 因此调用方未显式开启时一律落为关闭。
 func (a *AIReply) UpsertSettings(ctx context.Context, cookieID string, settings AIReplySettings) error {
+	// strategy 是归一后的对话策略；空值按默认 standard 落库，保证旧内部调用方不意外清空策略。
+	strategy := settings.SalesStrategy
+	if strategy == "" {
+		strategy = "standard"
+	}
 	// err 保存配置写入错误；INSERT 列、占位符、冲突更新 map 与实参四处必须始终保持一一对应。
 	_, err := a.DB.ExecContext(ctx,
 		`INSERT INTO ai_reply_settings
 		 (cookie_id, ai_enabled, auto_adjust_price_enabled, reverse_price_enabled, max_discount_percent, max_discount_amount,
 		  max_bargain_rounds, max_completion_tokens, max_calls_per_chat, max_calls_per_message,
-		  max_duration_ms_per_chat, max_duration_ms_per_message, custom_prompts, ai_mode, updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`+dialectUpsert(a.Dialect, []string{"cookie_id"}, map[string]string{
+		  max_duration_ms_per_chat, max_duration_ms_per_message, custom_prompts, ai_mode, sales_strategy, updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`+dialectUpsert(a.Dialect, []string{"cookie_id"}, map[string]string{
 			"ai_enabled":                  "EXCLUDED.ai_enabled",
 			"auto_adjust_price_enabled":   "EXCLUDED.auto_adjust_price_enabled",
 			"reverse_price_enabled":       "EXCLUDED.reverse_price_enabled",
@@ -241,11 +273,12 @@ func (a *AIReply) UpsertSettings(ctx context.Context, cookieID string, settings 
 			"max_duration_ms_per_message": "EXCLUDED.max_duration_ms_per_message",
 			"custom_prompts":              "EXCLUDED.custom_prompts",
 			"ai_mode":                     "EXCLUDED.ai_mode",
+			"sales_strategy":              "EXCLUDED.sales_strategy",
 			"updated_at":                  "CURRENT_TIMESTAMP",
 		}), cookieID, boolToInt(settings.AIEnabled), boolToInt(settings.AutoAdjustPriceEnabled), boolToInt(settings.ReversePriceEnabled), settings.MaxDiscountPercent,
 		settings.MaxDiscountAmount, settings.MaxBargainRounds, settings.MaxCompletionTokens,
 		settings.MaxCallsPerChat, settings.MaxCallsPerMessage, settings.MaxDurationMSPerChat, settings.MaxDurationMSPerMessage,
-		nullableAIString(settings.CustomPrompts), settings.AIMode)
+		nullableAIString(settings.CustomPrompts), settings.AIMode, strategy)
 	return err
 }
 

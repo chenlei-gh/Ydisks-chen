@@ -373,6 +373,13 @@ func (s *Service) sendText(ctx context.Context, input OutgoingInput, recordManua
 	return s.sendTextWithVerify(ctx, input, recordManualContext, nil)
 }
 
+// SendVerifiedAutoReplyText 供卖家 AI 自动回复在会话操作锁内先执行 verify 复核未人工接管再发送纯文字。
+// 与人工 SendText 不同，recordManualContext 固定为 false：不会把 AI 回复登记成人工上下文，
+// 也不会触发人工接管暂停；verify 失败时立即返回且不产生任何本地或平台消息。
+func (s *Service) SendVerifiedAutoReplyText(ctx context.Context, input OutgoingInput, verify func(context.Context) error) (*Message, error) {
+	return s.sendTextWithVerify(ctx, input, false, verify)
+}
+
 // sendTextWithVerify 在会话操作锁内于 CreateOutgoing 之前执行可选 verify；verify 失败时不产生任何本地或平台消息。
 func (s *Service) sendTextWithVerify(ctx context.Context, input OutgoingInput, recordManualContext bool, verify func(context.Context) error) (*Message, error) {
 	// session 和 text 保存规范化后的会话及消息内容。

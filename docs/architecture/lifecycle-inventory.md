@@ -49,7 +49,7 @@
 | Automation 运行租约/动作检查点 | 由数据库租约拥有跨进程 worker 的唯一执行权；结果通知以 `runID + status` 写入持久化 outbox | 不得在本地互斥锁内持有外部动作；不确定结果不得自动重放或重新入队 | `StartRunAction` 后执行外部动作；通知 outbox 的成功/失败/不确定隔离与重复恢复测试 |
 | `ReplyService` 反向改价旁路锁边界 | `ReplyService` 只在调用 `beginTask` 时短暂进入 `accountLifecycle.mu` 登记任务计数；旁路 goroutine 内不持有任何 engine 互斥锁或凭证锁 | 不得持有 `ReplyService`/`accountLifecycle` 锁执行改价或通知 I/O；不得用 `context.Background()` 脱离 `runtimeCtx`；锁顺序固定为 `beginTask`（短暂获取并释放 `lifecycle.mu`）→ 锁外 `HandleAIReversePricing`（内部 MTOP 凭证锁仅在仓储快照读取时短暂持有后释放） | `accepted=false` 不启动、停止取消后旁路退出并由 `waitContext` Join 测试与 `-race` 验证 |
 | `BuyerAssistant.mu` | 只保护内存 `recentAI` 本进程 AI 已发文本标记表（60 秒窗口一次性消费） | 持锁期间禁止任何数据库、网络、通知或平台发送 I/O | 独立短临界区；锁内只做切片增删，已由并发接管与 `-race` 测试验证 |
-| `chat.Service.sessionOperations`（采购助手核验发送） | 同一会话串行化人工 Web 发送、人工模式切换与 `SendVerifiedBuyerText` 的锁内 `verify` + 平台发送 | 锁内禁止调用 `SetAutoReplyMode`（避免重入同一把会话锁）；人工接管数据库 CAS 更新可在会话锁内完成 | 锁顺序固定为 `sessionOperations` 会话锁 → 短 DB 复核查询/状态 CAS → 释放 DB 连接后平台 WS 发送；`buyer_assistant_test.go` 覆盖锁互斥与 `verify` 失败零副作用 |
+| `chat.Service.sessionOperations`（采购助手核验发送、卖家 AI 自动回复核验发送） | 同一会话串行化人工 Web 发送、人工模式切换、`SendVerifiedBuyerText` 与 `SendVerifiedAutoReplyText` 的锁内 `verify` + 平台发送 | 锁内禁止调用 `SetAutoReplyMode`（避免重入同一把会话锁）；人工接管数据库 CAS 更新与 `auto_reply_mode` 短 DB 复核可在会话锁内完成；会话锁不跨出外部发送边界（与既有 `SendVerifiedBuyerText` 一致） | 锁顺序固定为 `sessionOperations` 会话锁 → 短 DB 复核查询/状态 CAS → 平台 WS 发送；`buyer_assistant_test.go` 与 `auto_reply_verify_test.go` 覆盖锁互斥、人工接管复核与 `verify` 失败零副作用 |
 
 ## 使用规则
 

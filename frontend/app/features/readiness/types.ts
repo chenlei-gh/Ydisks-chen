@@ -151,6 +151,8 @@ export interface ReadinessAISettingsRow {
   customPrompts: string;
   /** aiMode 是 AI 工作模式；bargain_only 只议价，full_service 提供完整客服。 */
   aiMode: 'bargain_only' | 'full_service';
+  /** salesStrategy 是账号对话策略；写入店铺规则时必须原样回填，避免整行覆盖把 smart_sales 静默重置为 standard。 */
+  salesStrategy: 'standard' | 'smart_sales';
   /** maxCallsPerChat 是单会话允许的模型调用次数上限；0 表示不限制。 */
   maxCallsPerChat: number;
   /** maxCallsPerMessage 是单条买家消息允许的模型调用次数上限；0 表示不限制。 */

@@ -271,6 +271,7 @@ export const readAccountAISettings = async (cookieId: string, options?: RequestC
     maxCompletionTokens: typeof raw.max_completion_tokens === 'number' ? raw.max_completion_tokens : 0,
     customPrompts: typeof raw.custom_prompts === 'string' ? raw.custom_prompts : '',
     aiMode: raw.ai_mode === 'full_service' ? 'full_service' : 'bargain_only',
+    salesStrategy: raw.sales_strategy === 'smart_sales' ? 'smart_sales' : 'standard',
     maxCallsPerChat: typeof raw.max_calls_per_chat === 'number' ? raw.max_calls_per_chat : 0,
     maxCallsPerMessage: typeof raw.max_calls_per_message === 'number' ? raw.max_calls_per_message : 0,
     maxDurationMsPerChat: typeof raw.max_duration_ms_per_chat === 'number' ? raw.max_duration_ms_per_chat : 0,
@@ -287,7 +288,7 @@ export const readAccountAISettings = async (cookieId: string, options?: RequestC
 export const saveAccountShopRules = async (cookieId: string, shopRules: string, options?: RequestControlOptions): Promise<void> => {
   // current 是该账号当前已保存的 AI 回复设置整行，作为整行覆盖的基底。
   const current = await readAccountAISettings(cookieId, options);
-  // payload 是整行提交体；十三个字段全部显式给出，不依赖服务端的省略保留语义。
+  // payload 是整行提交体；十四个字段全部显式给出，不依赖服务端的省略保留语义。
   const payload = {
     ai_enabled: current.aiEnabled,
     auto_adjust_price_enabled: current.autoAdjustPriceEnabled,
@@ -298,6 +299,7 @@ export const saveAccountShopRules = async (cookieId: string, shopRules: string, 
     max_completion_tokens: current.maxCompletionTokens,
     custom_prompts: shopRules,
     ai_mode: current.aiMode,
+    sales_strategy: current.salesStrategy,
     max_calls_per_chat: current.maxCallsPerChat,
     max_calls_per_message: current.maxCallsPerMessage,
     max_duration_ms_per_chat: current.maxDurationMsPerChat,
