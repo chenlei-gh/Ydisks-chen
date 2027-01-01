@@ -544,7 +544,16 @@ func (s *Service) SetAutoReplyMode(ctx context.Context, userID int64, accountID,
 	if errors.Is(err, ErrChatSessionNotFound) {
 		return ErrChatSessionNotFound
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if mode == "manual" {
+		// unlockOperation 与正在 verify 的采购助手发送串行化，避免切到人工模式后仍有在途 AI 文字发出。
+		unlockOperation := s.sessionOperations.lock(accountID, chatID)
+		s.pauseBuyerAssistantForManual(ctx, accountID, chatID)
+		unlockOperation()
+	}
+	return nil
 }
 
 // DeleteConversation 隐藏当前用户拥有的会话并物理清空聊天页消息，保留自动化定位和独立 AI 记忆。

@@ -67,6 +67,72 @@ export interface AccountDetail {
 	last_polish_at?: number;
 }
 
+/** 买家侧采购助手的服务端生命周期状态。 */
+export type BuyerAssistantStatus = 'active' | 'paused' | 'completed' | 'stopped';
+
+/** 采购助手支持的用户动作；save 会同时提交完整表单草稿。 */
+export type BuyerAssistantAction = 'save' | 'pause' | 'resume' | 'handoff';
+
+/** 买家侧采购助手的只读 UI 快照，字段已由 feature adapter 转为 camelCase。 */
+export interface BuyerAssistantSettings {
+  /** 数据库中是否已有用户显式保存的配置。 */
+  configured: boolean;
+  /** 当前自动跟进生命周期状态。 */
+  status: BuyerAssistantStatus;
+  /** 暂停或结束原因代码；空串表示没有需要展示的原因。 */
+  pauseReason: string;
+  /** 用户设置的采购跟进目标。 */
+  goalPrompt: string;
+  /** 用户设置的重点关注事项。 */
+  focusPoints: string;
+  /** 仅供本地安全阀使用的心理预算上限，单位为分，绝不直接渲染到面板。 */
+  budgetCents: number;
+  /** 是否允许 AI 主动询问商品细节。 */
+  allowInquiry: boolean;
+  /** 是否允许 AI 在心理预算内主动出价。 */
+  allowOffer: boolean;
+  /** 自动文字跟进允许的最大轮次。 */
+  maxRounds: number;
+  /** 已成功发送的 AI 文字跟进轮次。 */
+  usedRounds: number;
+  /** 两次 AI 回复之间的最小间隔，单位为毫秒。 */
+  minIntervalMs: number;
+  /** 配置有效期的截止 Unix 秒；零值表示未提供有效截止时间。 */
+  expiresAtUnix: number;
+  /** 最近识别到的卖家报价，单位为分。 */
+  quotedPriceCents: number;
+  /** 已确认的商品事实；适配器把缺省或 null 归一为空数组。 */
+  confirmedFacts: string[];
+  /** 当前采购跟进阶段的摘要。 */
+  summary: string;
+  /** 最近一次成功发送 AI 回复的 Unix 毫秒时间。 */
+  lastReplyAtMs: number;
+  /** 配置代数，用于识别服务端配置更新顺序。 */
+  generation: number;
+}
+
+/** 采购助手可编辑表单草稿；预算使用元、最小间隔使用秒以便用户输入。 */
+export interface BuyerAssistantDraft {
+  /** 用户正在编辑的采购跟进目标。 */
+  goalPrompt: string;
+  /** 用户正在编辑的重点关注事项。 */
+  focusPoints: string;
+  /** 心理预算的元单位输入文本；空串代表不限预算，保存时换算为分。 */
+  budgetYuan: string;
+  /** 是否允许 AI 主动询问商品细节。 */
+  allowInquiry: boolean;
+  /** 是否允许 AI 在心理预算内主动出价。 */
+  allowOffer: boolean;
+  /** 自动文字跟进允许的最大轮次。 */
+  maxRounds: number;
+  /** 两次 AI 回复之间的最小间隔，UI 使用秒，保存时精确换算为毫秒。 */
+  minIntervalSeconds: number;
+  /** 本次保存生效的有效期小时数。 */
+  ttlHours: number;
+  /** 是否在本次 save 中清空既有跟进进度；服务端回填后始终复位为 false。 */
+  resetProgress: boolean;
+}
+
 /** 由当前 feature adapter 归一后的 ChatSession UI 模型；不直接暴露 HTTP DTO。 */
 export interface ChatSession {
 	/** 账号稳定标识。 */

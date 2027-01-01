@@ -7,6 +7,7 @@ import Lightbox from 'yet-another-react-lightbox';
 import 'yet-another-react-lightbox/styles.css';
 import { AudioMessage } from '../components/AudioMessage';
 import BrowserNotificationToggle from '../components/BrowserNotificationToggle';
+import { BuyerAssistantPanel } from '../components/BuyerAssistantPanel';
 import { ChatItemPickerDialog } from '../components/ChatItemPickerDialog';
 import ChatMetadataFeature from '../components/ChatMetadataFeature';
 import { ConversationListItem } from '../components/ConversationListItem';
@@ -191,6 +192,11 @@ const Chat: React.FC<ChatProps> = ({ libraryImageChooser: LibraryChooser }) => {
                   </span>
                 </div>
                 {replyModeError && <p role="alert" className="border-b border-red-100 bg-red-50 px-5 py-2 text-xs text-red-700">{replyModeError}</p>}
+                {selectedSession.account_role === 'buyer' && <BuyerAssistantPanel
+                  key={`${selectedSession.account_id}:${selectedSession.chat_id}`}
+                  accountId={selectedSession.account_id}
+                  chatId={selectedSession.chat_id}
+                />}
                 <div ref={scrollRef} onScroll={handleMessageScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
                   {messagesLoading ? <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-sky-500" /></div> : <>
                     {hasOlder && <div className="flex justify-center pb-1">

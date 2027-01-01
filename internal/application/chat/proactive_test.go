@@ -528,3 +528,136 @@ func TestStartProactiveChatSendRejectedAndRiskKeepChatID(t *testing.T) {
 		t.Fatal("阻断写入失败未正确反馈")
 	}
 }
+
+// proactiveMarkerRepo 在主动开聊归属仓储基础上实现买家角色持久化端口，记录标记入参或返回预设错误。
+type proactiveMarkerRepo struct {
+	// fakeProactiveRepo 提供账号归属与基础会话仓储能力。
+	*fakeProactiveRepo
+	// marked 按调用顺序保存角色标记收到的会话。
+	marked []Session
+	// markErr 是角色标记需要返回的错误。
+	markErr error
+}
+
+// MarkProactiveBuyerSession 记录待持久化的会话角色字段并返回预设错误。
+func (r *proactiveMarkerRepo) MarkProactiveBuyerSession(_ context.Context, session Session) error {
+	r.marked = append(r.marked, session)
+	return r.markErr
+}
+
+// newProactiveMarkerService 构造带角色标记仓储、内存主动开聊仓储与在线发送器的聊天应用服务。
+func newProactiveMarkerService(repo *proactiveMarkerRepo, store *fakeProactiveStore, outgoing *fakeProactiveOutgoing, sender *fakeProactiveSender, cfg ProactiveChatConfig) *Service {
+	cfg.Store = store
+	return WithProactiveChat(
+		NewWithSending(repo, outgoing, fakeProactiveSenderProvider{sender: sender}, nil),
+		cfg,
+	)
+}
+
+// assertProactiveMarkerSession 断言角色标记与外发仓储收到的会话均为 buyer/manual/proactive_outreach 且身份字段一致。
+func assertProactiveMarkerSession(t *testing.T, session Session, stage string) {
+	t.Helper()
+	if session.AccountRole != "buyer" || session.AutoReplyMode != "manual" || session.RoleSource != "proactive_outreach" {
+		t.Fatalf("%s 角色字段错误: role=%q mode=%q source=%q", stage, session.AccountRole, session.AutoReplyMode, session.RoleSource)
+	}
+	if session.RoleItemID != "item-1" || session.SellerUserID != "seller-9" || session.PeerUserID != "seller-9" || session.BuyerUserID != "10001" {
+		t.Fatalf("%s 身份字段错误: roleItem=%q seller=%q peer=%q buyer=%q", stage, session.RoleItemID, session.SellerUserID, session.PeerUserID, session.BuyerUserID)
+	}
+}
+
+// TestStartProactiveChatMarksExistingSessionAsBuyerManual 验证复用已有 unknown/auto 会话时先持久化买家角色与人工模式再发信。
+func TestStartProactiveChatMarksExistingSessionAsBuyerManual(t *testing.T) {
+	// repo 是带角色标记能力的归属仓储替身。
+	repo := &proactiveMarkerRepo{fakeProactiveRepo: &fakeProactiveRepo{owned: true}}
+	// store、outgoing、sender 是内存主动开聊仓储、外发仓储与平台发送器替身。
+	store, outgoing, sender := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}, &fakeProactiveOutgoing{}, &fakeProactiveSender{}
+	// service 复用本地已有会话并提供账号自身平台用户 ID。
+	service := newProactiveMarkerService(repo, store, outgoing, sender, ProactiveChatConfig{
+		SellerReader:     &fakeSellerReader{sellerID: "seller-9"},
+		SelfUserReader:   fakeSelfUserReader{userID: "10001"},
+		ExistingSessions: fakeExistingFinder{found: true, session: Session{AccountID: "acc-1", ChatID: "cid-existing", PeerUserID: "seller-9", ItemID: "item-1", AccountRole: "unknown", AutoReplyMode: "auto"}},
+		Now:              func() time.Time { return time.Unix(1700000000, 0) },
+	})
+	// result、err 保存复用已有会话的主动开聊结果。
+	result, err := service.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", RequestKey: "req-mark-existing", Text: "你好，请问还在吗",
+	})
+	if err != nil || !result.Reused || result.Record.Status != ProactiveStatusReused {
+		t.Fatalf("复用已有会话应成功: result=%+v err=%v", result, err)
+	}
+	if len(repo.marked) != 1 {
+		t.Fatalf("应恰好标记一次买家角色，实际 %d", len(repo.marked))
+	}
+	assertProactiveMarkerSession(t, repo.marked[0], "已有会话标记")
+	if outgoing.created != 1 || sender.sent != 1 {
+		t.Fatalf("标记后应发送一条消息: created=%d sent=%d", outgoing.created, sender.sent)
+	}
+	assertProactiveMarkerSession(t, outgoing.lastSession, "外发仓储收到的会话")
+	if outgoing.aiContext != 0 {
+		t.Fatalf("主动开聊不得写入 AI 上下文: %d", outgoing.aiContext)
+	}
+}
+
+// TestStartProactiveChatMarksCreatedSessionWithoutGoofishSuffix 验证新建会话路径下去掉平台后缀后再标记角色并发信。
+func TestStartProactiveChatMarksCreatedSessionWithoutGoofishSuffix(t *testing.T) {
+	// repo 是带角色标记能力的归属仓储替身。
+	repo := &proactiveMarkerRepo{fakeProactiveRepo: &fakeProactiveRepo{owned: true}}
+	// store、outgoing、sender 是内存主动开聊仓储、外发仓储与平台发送器替身。
+	store, outgoing, sender := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}, &fakeProactiveOutgoing{}, &fakeProactiveSender{}
+	// service 不命中已有会话，由 SessionCreator 返回带平台后缀的新会话标识。
+	service := newProactiveMarkerService(repo, store, outgoing, sender, ProactiveChatConfig{
+		SellerReader:     &fakeSellerReader{sellerID: "seller-9"},
+		SelfUserReader:   fakeSelfUserReader{userID: "10001@goofish"},
+		ExistingSessions: fakeExistingFinder{},
+		SessionCreator:   &fakeSessionCreator{chatID: "chat-123@goofish"},
+		Now:              func() time.Time { return time.Unix(1700000000, 0) },
+	})
+	// result、err 保存新建会话的主动开聊结果。
+	result, err := service.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", RequestKey: "req-mark-created", Text: "你好",
+	})
+	if err != nil || result.Reused || result.Record.Status != ProactiveStatusSent || result.Record.ChatID != "chat-123" {
+		t.Fatalf("新建会话应成功且记录去掉后缀: result=%+v err=%v", result, err)
+	}
+	if len(repo.marked) != 1 || repo.marked[0].ChatID != "chat-123" {
+		t.Fatalf("标记会话应去掉 @goofish 后缀: marked=%+v", repo.marked)
+	}
+	assertProactiveMarkerSession(t, repo.marked[0], "新建会话标记")
+	if outgoing.created != 1 || outgoing.lastSession.ChatID != "chat-123" {
+		t.Fatalf("外发会话应去掉后缀: created=%d session=%+v", outgoing.created, outgoing.lastSession)
+	}
+	assertProactiveMarkerSession(t, outgoing.lastSession, "新建会话外发")
+}
+
+// TestStartProactiveChatMarkerFailureSkipsSendAndPersistsFailed 验证角色标记失败时不发信、不建外发消息并回写 session_role_save_failed 终态。
+func TestStartProactiveChatMarkerFailureSkipsSendAndPersistsFailed(t *testing.T) {
+	// markErr 是角色标记失败原因。
+	markErr := errors.New("role write failed")
+	// repo 是角色标记失败的归属仓储替身。
+	repo := &proactiveMarkerRepo{fakeProactiveRepo: &fakeProactiveRepo{owned: true}, markErr: markErr}
+	// store、outgoing、sender 是内存主动开聊仓储、外发仓储与平台发送器替身。
+	store, outgoing, sender := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}, &fakeProactiveOutgoing{}, &fakeProactiveSender{}
+	// service 复用本地已有会话，使标记失败发生在建会之后、发信之前。
+	service := newProactiveMarkerService(repo, store, outgoing, sender, ProactiveChatConfig{
+		SellerReader:     &fakeSellerReader{sellerID: "seller-9"},
+		SelfUserReader:   fakeSelfUserReader{userID: "10001"},
+		ExistingSessions: fakeExistingFinder{found: true, session: Session{AccountID: "acc-1", ChatID: "cid-mark-fail", PeerUserID: "seller-9", ItemID: "item-1"}},
+		Now:              func() time.Time { return time.Unix(1700000000, 0) },
+	})
+	// result、err 保存角色标记失败时的主动开聊结果。
+	result, err := service.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", RequestKey: "req-mark-fail", Text: "你好",
+	})
+	if !errors.Is(err, ErrSessionUnavailable) {
+		t.Fatalf("标记失败应返回 ErrSessionUnavailable，实际 %v", err)
+	}
+	if len(repo.marked) != 1 || outgoing.created != 0 || sender.sent != 0 || len(outgoing.statuses) != 0 {
+		t.Fatalf("标记失败不得建外发消息或发信: marked=%d created=%d sent=%d statuses=%v", len(repo.marked), outgoing.created, sender.sent, outgoing.statuses)
+	}
+	if result.Record.Status != ProactiveStatusFailed || result.Record.ErrorKind != "session_role_save_failed" || result.Record.ChatID != "cid-mark-fail" {
+		t.Fatalf("返回记录终态错误: %+v", result.Record)
+	}
+	if store.last.Status != ProactiveStatusFailed || store.last.ErrorKind != "session_role_save_failed" || store.last.ChatID != "cid-mark-fail" {
+		t.Fatalf("持久化记录终态错误: %+v", store.last)
+	}
+}

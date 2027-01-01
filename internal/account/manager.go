@@ -35,6 +35,8 @@ type Manager struct {
 	floorProvider func() engine.FloorReader
 	// reversePricerProvider 在每个账号运行实例构造时提供反向改价旁路评估端口；nil 表示不启用反向改价旁路。
 	reversePricerProvider func() engine.AIReversePricer
+	// buyerNotifierProvider 在每个账号运行实例构造时提供采购助手脱敏通知端口；nil 表示不装配通知出口。
+	buyerNotifierProvider func() engine.BuyerAssistantNotifier
 
 	mu       sync.Mutex
 	accounts map[string]*managedAccount
@@ -77,9 +79,14 @@ func NewManagerWithReplyDelivery(store *db.Store, handler engine.Handler, logger
 // NewManagerWithRuntimePorts 构造同时装配回复发送、冻结底价与反向改价旁路端口的账号管理器。
 // provider、floorProvider、reversePricerProvider 都只在账号实例创建时读取；组合根须在启动管理器前完成闭包引用的服务装配。
 // 返回值是尚未启动任何账号实例的管理器。
-func NewManagerWithRuntimePorts(store *db.Store, handler engine.Handler, logger *slog.Logger, provider func() engine.ReplyDelivery, floorProvider func() engine.FloorReader, reversePricerProvider func() engine.AIReversePricer) *Manager {
+func NewManagerWithRuntimePorts(store *db.Store, handler engine.Handler, logger *slog.Logger, provider func() engine.ReplyDelivery, floorProvider func() engine.FloorReader, reversePricerProvider func() engine.AIReversePricer, buyerNotifier ...func() engine.BuyerAssistantNotifier) *Manager {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	// buyerProvider 是变参中的首个采购助手通知端口提供函数；未传时保持未装配状态。
+	var buyerProvider func() engine.BuyerAssistantNotifier
+	if len(buyerNotifier) > 0 {
+		buyerProvider = buyerNotifier[0]
 	}
 	return &Manager{
 		store:                 store,
@@ -88,6 +95,7 @@ func NewManagerWithRuntimePorts(store *db.Store, handler engine.Handler, logger 
 		replyDeliveryProvider: provider,
 		floorProvider:         floorProvider,
 		reversePricerProvider: reversePricerProvider,
+		buyerNotifierProvider: buyerProvider,
 		accounts:              make(map[string]*managedAccount),
 		stopping:              make(map[string]struct{}),
 	}
@@ -173,16 +181,22 @@ func (m *Manager) Start(ctx context.Context, cookieID, cookieValue string) error
 	if m.reversePricerProvider != nil {
 		reversePricer = m.reversePricerProvider()
 	}
-	// acc 用于本次流程后续判断的acc
+	// buyerNotifier 保存构造该账号时固定的采购助手脱敏通知端口；未装配时为 nil。
+	var buyerNotifier engine.BuyerAssistantNotifier
+	if m.buyerNotifierProvider != nil {
+		buyerNotifier = m.buyerNotifierProvider()
+	}
+	// acc 是本次启动创建的账号运行时实例，构造后由下方 goroutine 运行。
 	acc := engine.New(engine.Config{
-		CookieID:        cookieID,
-		CookieStr:       cookieValue,
-		Store:           m.store,
-		Handler:         m.handler,
-		Logger:          m.logger,
-		ReplyDelivery:   replyDelivery,
-		Floors:          floors,
-		AIReversePricer: reversePricer,
+		CookieID:               cookieID,
+		CookieStr:              cookieValue,
+		Store:                  m.store,
+		Handler:                m.handler,
+		Logger:                 m.logger,
+		ReplyDelivery:          replyDelivery,
+		Floors:                 floors,
+		AIReversePricer:        reversePricer,
+		BuyerAssistantNotifier: buyerNotifier,
 	})
 	// accCtx、cancel 用于本次流程后续判断的accCtx、cancel
 	accCtx, cancel := context.WithCancel(ctx)

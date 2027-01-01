@@ -22,6 +22,8 @@ func (s *Server) mountVersionedChatTaskRoutes(r chi.Router) {
 		r.Get("/api/v1/chat/items", s.listChatItems)
 		r.Post("/api/v1/chat/item-cards", s.sendChatItemCard)
 		r.Post("/api/v1/chat/proactive", s.startProactiveChat)
+		r.Get("/api/v1/chat/buyer-assistant", s.getChatBuyerAssistant)
+		r.Put("/api/v1/chat/buyer-assistant", s.putChatBuyerAssistant)
 		r.Post("/api/v1/chat/read", s.markChatRead)
 		r.Get("/api/v1/chat/ws", s.chatWebSocket)
 		r.Get("/api/v1/chat/quick-replies", s.listChatQuickReplies)

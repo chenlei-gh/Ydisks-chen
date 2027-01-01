@@ -97,6 +97,12 @@ type SessionCreator interface {
 	CreateSession(ctx context.Context, accountID, itemID, sellerID string) (string, error)
 }
 
+// ProactiveBuyerSessionMarker 定义在发送主动开聊首条消息前持久化买家角色与人工接管模式的可选端口。
+type ProactiveBuyerSessionMarker interface {
+	// MarkProactiveBuyerSession 将给定会话的 account_role 设为 buyer、auto_reply_mode 设为 manual 并标记 proactive_outreach 来源。
+	MarkProactiveBuyerSession(ctx context.Context, session Session) error
+}
+
 // ProactiveOutreachRecord 是主动开聊应用层返回的非敏感持久化摘要。
 type ProactiveOutreachRecord struct {
 	// ID 是数据库记录主键。
@@ -375,8 +381,22 @@ func (s *Service) sendProactiveFirstMessage(ctx context.Context, req normalizedP
 		// 显式写入买家角色和人工接管模式，确保首条消息与卖家回复落入同一会话且不会误触发卖家 AI 客服。
 		targetSession = Session{
 			AccountID: req.accountID, ChatID: chatID, PeerUserID: sellerID, ItemID: req.itemID,
-			AccountRole: "buyer", BuyerUserID: selfUserID, SellerUserID: sellerID,
-			RoleItemID: req.itemID, RoleSource: "proactive_outreach", AutoReplyMode: "manual",
+		}
+	}
+	// 不论复用旧会话还是刚建会话，统一写入买家角色、人工接管模式与 proactive_outreach 来源，
+	// 避免会话列表同步或入站消息落库时因 role_item_id 不一致把角色重置为 unknown。
+	targetSession.AccountRole = "buyer"
+	targetSession.BuyerUserID = selfUserID
+	targetSession.SellerUserID = sellerID
+	targetSession.RoleItemID = req.itemID
+	targetSession.RoleSource = "proactive_outreach"
+	targetSession.AutoReplyMode = "manual"
+	// marker 是支持主动开聊买家角色持久化的仓储能力；supported 表示当前仓储实现了该可选接口。
+	if marker, supported := s.repository.(ProactiveBuyerSessionMarker); supported {
+		// 持久化失败不盲目发送，避免空间中会话以错误角色进入后续自动回复。
+		if markErr := marker.MarkProactiveBuyerSession(ctx, targetSession); markErr != nil {
+			s.updateProactiveStatus(ctx, reserved.ID, ProactiveStatusFailed, targetSession.ChatID, "", "session_role_save_failed")
+			return StartProactiveChatResult{Record: withProactiveStatus(reserved, ProactiveStatusFailed, targetSession.ChatID, "", "session_role_save_failed")}, ErrSessionUnavailable
 		}
 	}
 	// successStatus 区分复用已有会话与新建会话成功。

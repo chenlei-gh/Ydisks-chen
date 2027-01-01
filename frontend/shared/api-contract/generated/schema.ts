@@ -810,6 +810,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/chat/buyer-assistant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询指定买家会话的 AI 采购助手配置与跟进状态（仅账号拥有者可见） */
+        get: operations["getApiV1ChatBuyerAssistant"];
+        /** 开启、暂停、恢复或人工接管指定买家会话的 AI 采购助手 */
+        put: operations["putApiV1ChatBuyerAssistant"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chat/images": {
         parameters: {
             query?: never;
@@ -4692,6 +4710,73 @@ export interface components {
             idempotent_replay: boolean;
             message_key?: string;
             message?: components["schemas"]["ChatMessage"];
+        };
+        BuyerAssistantDTO: {
+            /** @description 执行采购跟进的闲鱼账号标识 */
+            account_id: string;
+            /** @description 平台会话标识 */
+            chat_id: string;
+            /** @description 绑定的目标商品标识 */
+            item_id: string;
+            /** @description 会话对端平台用户标识 */
+            peer_user_id: string;
+            /**
+             * @description 生命周期状态
+             * @enum {string}
+             */
+            status: "active" | "paused" | "completed" | "stopped";
+            /** @description 暂停或收口原因代码 */
+            pause_reason: string;
+            /** @description 采购跟进目标 */
+            goal_prompt: string;
+            /** @description 重点关注事项 */
+            focus_points: string;
+            /** @description 心理预算上限（分），仅供拥有者本人查看与本地安全阀使用，不告知模型或卖家 */
+            budget_cents: number;
+            /** @description 是否允许主动询问细节 */
+            allow_inquiry: boolean;
+            /** @description 是否允许在预算内主动出价 */
+            allow_offer: boolean;
+            /** @description 最大自动文字轮次 */
+            max_rounds: number;
+            /** @description 已成功发送的 AI 文字轮次 */
+            used_rounds: number;
+            /** @description 两次 AI 回复最小间隔毫秒数 */
+            min_interval_ms: number;
+            /** @description 有效期截止 Unix 秒 */
+            expires_at_unix: number;
+            /** @description 最近识别到的卖家报价（分） */
+            quoted_price_cents: number;
+            /** @description 已确认商品事实列表 */
+            confirmed_facts: string[];
+            /** @description 阶段跟进摘要 */
+            summary: string;
+            /** @description 最近成功发送的 Unix 毫秒时间 */
+            last_reply_at_ms: number;
+            /** @description 配置代数 */
+            generation: number;
+            /** @description 最近更新时间（Unix 秒） */
+            updated_at_unix: number;
+        };
+        BuyerAssistantEnvelope: {
+            /** @description 数据库中是否已存在显式保存的采购助手配置 */
+            configured: boolean;
+            assistant: components["schemas"]["BuyerAssistantDTO"];
+        };
+        BuyerAssistantSaveRequest: {
+            account_id: string;
+            chat_id: string;
+            /** @enum {string} */
+            action: "save" | "pause" | "resume" | "handoff";
+            goal_prompt?: string;
+            focus_points?: string;
+            budget_cents?: number;
+            allow_inquiry?: boolean;
+            allow_offer?: boolean;
+            max_rounds?: number;
+            min_interval_ms?: number;
+            ttl_hours?: number;
+            reset_progress?: boolean;
         };
         ChatReadRequest: {
             account_id: string;
@@ -12184,6 +12269,161 @@ export interface operations {
                 };
             };
             /** @description 主动开聊未启用或新建会话能力尚未接入 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1ChatBuyerAssistant: {
+        parameters: {
+            query: {
+                account_id: string;
+                chat_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 采购助手配置或默认未开启模板 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuyerAssistantEnvelope"];
+                };
+            };
+            /** @description 参数无效 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 未登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 无权访问该账号 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 会话不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 查询失败 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 采购助手服务未装配 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putApiV1ChatBuyerAssistant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BuyerAssistantSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的采购助手配置 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuyerAssistantEnvelope"];
+                };
+            };
+            /** @description 参数无效、非买家角色会话或未配置 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 未登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 无权访问该账号 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 会话不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 更新失败 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 采购助手服务未装配 */
             503: {
                 headers: {
                     [name: string]: unknown;

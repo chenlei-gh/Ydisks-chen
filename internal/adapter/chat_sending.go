@@ -316,6 +316,28 @@ func (d chatReplyDelivery) SendReply(ctx context.Context, message engine.ReplyMe
 	return result, sendErr
 }
 
+// SendVerifiedText 在聊天应用会话锁内通过 verify 复核后发送纯文字，供买家采购助手避免发送过期决策。
+func (d chatReplyDelivery) SendVerifiedText(ctx context.Context, message engine.ReplyMessage, verify func(context.Context) error) (engine.ReplySendResult, error) {
+	if d.service == nil {
+		return engine.ReplySendResult{}, chatapp.ErrUnavailable
+	}
+	// sent 和 sendErr 保存应用层核验后文字发送结果与错误。
+	sent, sendErr := d.service.SendVerifiedBuyerText(ctx, chatapp.OutgoingInput{
+		Session: chatapp.Session{AccountID: message.AccountID, ChatID: message.ChatID, PeerUserID: message.ToUserID},
+		Text:    message.Text,
+	}, verify)
+	// result 保存分段确认与不确定状态；ErrStatusSave 代表平台已发但本地状态落库失败。
+	result := engine.ReplySendResult{
+		TextSent:  sent != nil && (sendErr == nil || errors.Is(sendErr, chatapp.ErrStatusSave)),
+		Uncertain: errors.Is(sendErr, chatapp.ErrSendUncertain) || errors.Is(sendErr, chatapp.ErrStatusSave),
+	}
+	// 把平台 401/403/429 风控拒绝映射为 engine 自有哨兵，避免 engine 依赖 application 包。
+	if errors.Is(sendErr, chatapp.ErrProactiveRiskBlocked) || errors.Is(sendErr, chatapp.ErrSendRejected) {
+		return result, fmt.Errorf("%w: %v", engine.ErrReplyRiskBlocked, sendErr)
+	}
+	return result, sendErr
+}
+
 // classifyChatPlatformError 将平台发送结果映射为聊天应用错误，同时保留自动化未发送语义与底层 *ws.SendError 错误码。
 func classifyChatPlatformError(err error) error {
 	if err == nil {
@@ -596,6 +618,7 @@ var (
 	_ chatapp.SenderProvider     = chatSenderProvider{}
 	_ chatapp.Sender             = chatSender{}
 	_ chatapp.ImageUploader      = chatImageUploader{}
-	_ chatapp.ChatItemCatalog    = chatItemCatalog{}
-	_ engine.ReplyDelivery       = chatReplyDelivery{}
+	_ chatapp.ChatItemCatalog       = chatItemCatalog{}
+	_ engine.ReplyDelivery          = chatReplyDelivery{}
+	_ engine.BuyerAssistantDelivery = chatReplyDelivery{}
 )

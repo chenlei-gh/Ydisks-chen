@@ -77,6 +77,13 @@ export default defineConfig({
           if (modulePath.includes('/app/features/chat/api.')) {
             return 'chat-api';
           }
+          // 买家侧采购助手面板与独立 Hook 归入小写专用分片，避免低频采购配置挤占 50 KiB 的聊天主页面预算。
+          if (
+            modulePath.includes('/app/features/chat/components/BuyerAssistantPanel.') ||
+            modulePath.includes('/app/features/chat/useBuyerAssistant.')
+          ) {
+            return 'chat-buyer-assistant';
+          }
           // 聊天状态 Hook 含有分页与并发收口逻辑，独立分片避免状态机增长挤压页面预算。
           if (modulePath.includes('/app/features/chat/hooks.')) {
             return 'chat-runtime';

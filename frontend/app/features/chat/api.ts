@@ -1,5 +1,8 @@
 import {
 AccountDetail,
+BuyerAssistantAction,
+BuyerAssistantDraft,
+BuyerAssistantSettings,
 ChatBuyerNote,
 ChatItem,
 ChatItemPage,
@@ -9,10 +12,153 @@ ChatSession,
 OperationResponse
 } from './models';
 import { contractClient, contractMultipartBody, runContractRequest } from '../../../shared/api-contract/client';
+import { requestBuyerAssistant, requestBuyerAssistantUpdate, type BuyerAssistantEnvelopeTransport, type BuyerAssistantSaveTransport } from '../../../shared/api-contract/chat';
 import { type RequestControlOptions } from '../../../shared/http/client';
 import { ApiError } from '../../../shared/http/client';
 export type * from './models';
 import type { ChatReadReceipt } from './types';
+
+/** 采购助手更新目标；save 必须携带草稿，其余动作不提交配置字段。 */
+export type BuyerAssistantUpdateInput = {
+  /** accountId 是采购助手所属的闲鱼账号标识。 */
+  accountId: string;
+  /** chatId 是目标采购会话标识。 */
+  chatId: string;
+  /** action 为 save 时提交完整配置并开启跟进。 */
+  action: 'save';
+  /** draft 是等待服务端规范化并保存的表单草稿。 */
+  draft: BuyerAssistantDraft;
+} | {
+  /** accountId 是采购助手所属的闲鱼账号标识。 */
+  accountId: string;
+  /** chatId 是目标采购会话标识。 */
+  chatId: string;
+  /** action 为暂停、恢复或人工接管时不修改既有配置。 */
+  action: Exclude<BuyerAssistantAction, 'save'>;
+};
+
+/** 把采购助手 envelope 的 snake_case DTO 归一为 UI 快照，并兼容 confirmed_facts 的运行时 null 或缺省。 */
+const toBuyerAssistantSettings = (
+  /** envelope 是共享契约客户端返回的配置状态与采购助手快照。 */
+  envelope: BuyerAssistantEnvelopeTransport,
+): BuyerAssistantSettings => {
+  // assistant 是服务端返回的采购助手 DTO，所有敏感预算字段仅保留在 UI 模型中供 adapter 换算。
+  const assistant = envelope.assistant;
+  return {
+    configured: envelope.configured,
+    status: assistant.status,
+    pauseReason: assistant.pause_reason,
+    goalPrompt: assistant.goal_prompt,
+    focusPoints: assistant.focus_points,
+    budgetCents: assistant.budget_cents,
+    allowInquiry: assistant.allow_inquiry,
+    allowOffer: assistant.allow_offer,
+    maxRounds: assistant.max_rounds,
+    usedRounds: assistant.used_rounds,
+    minIntervalMs: assistant.min_interval_ms,
+    expiresAtUnix: assistant.expires_at_unix,
+    quotedPriceCents: assistant.quoted_price_cents,
+    confirmedFacts: assistant.confirmed_facts ?? [],
+    summary: assistant.summary,
+    lastReplyAtMs: assistant.last_reply_at_ms,
+    generation: assistant.generation,
+  };
+};
+
+/** 创建尚未读取服务端配置时的本地草稿；空预算代表不限预算。 */
+export const createDefaultBuyerAssistantDraft = (): BuyerAssistantDraft => ({
+  goalPrompt: '',
+  focusPoints: '',
+  budgetYuan: '',
+  allowInquiry: true,
+  allowOffer: false,
+  maxRounds: 8,
+  minIntervalSeconds: 10,
+  ttlHours: 24,
+  resetProgress: false,
+});
+
+/** 用服务端规范值回填表单；有效期按当前时间向上取整，并限制在 UI 允许的 1 至 720 小时。 */
+export const buyerAssistantDraftFromSettings = (
+  /** settings 是服务端读取或更新后返回的采购助手快照。 */
+  settings: BuyerAssistantSettings,
+  /** nowMs 是计算剩余有效期所用的当前 Unix 毫秒时间，测试可注入固定值。 */
+  nowMs = Date.now(),
+): BuyerAssistantDraft => {
+  // remainingHours 是服务端截止时间与当前时间之间向上取整的小时数，避免回填一个立即过期的零值。
+  const remainingHours = Math.ceil((settings.expiresAtUnix * 1000 - nowMs) / 3_600_000);
+  // ttlHours 在服务端未提供正数截止时间时使用 24 小时默认值，其余情况收敛到输入框边界。
+  const ttlHours = settings.expiresAtUnix > 0 ? Math.min(720, Math.max(1, remainingHours)) : 24;
+  return {
+    goalPrompt: settings.goalPrompt,
+    focusPoints: settings.focusPoints,
+    budgetYuan: settings.budgetCents > 0 ? String(settings.budgetCents / 100) : '',
+    allowInquiry: settings.allowInquiry,
+    allowOffer: settings.allowOffer,
+    maxRounds: settings.maxRounds,
+    minIntervalSeconds: settings.minIntervalMs / 1000,
+    ttlHours,
+    resetProgress: false,
+  };
+};
+
+/** 将预算元文本换算为整数分；空串、负数及含非法尾部的输入都按不限预算的零值处理。 */
+export const buyerAssistantBudgetCents = (
+  /** budgetYuan 是用户在预算输入框中填写的元单位文本。 */
+  budgetYuan: string,
+): number => {
+  // normalizedYuan 去掉输入两端空白，避免纯空白被当成数字零以外的有效配置。
+  const normalizedYuan = budgetYuan.trim();
+  // parsedYuan 是用于最终元转分计算的数值，保留用户输入的小数精度。
+  const parsedYuan = Number.parseFloat(normalizedYuan);
+  if (normalizedYuan === '' || !Number.isFinite(parsedYuan) || parsedYuan < 0 || Number(normalizedYuan) !== parsedYuan) return 0;
+  return Math.round(Number.parseFloat(normalizedYuan) * 100);
+};
+
+/** 读取指定买家会话的采购助手配置，并转换为不暴露生成 DTO 的 UI 快照。 */
+export const fetchBuyerAssistant = async (
+  /** accountId 是采购助手所属的闲鱼账号标识。 */
+  accountId: string,
+  /** chatId 是目标采购会话标识。 */
+  chatId: string,
+  /** signal 在会话切换或组件卸载时取消读取。 */
+  signal?: AbortSignal,
+): Promise<BuyerAssistantSettings> => {
+  // response 是共享契约层返回的原始 envelope，snake_case 字段不会泄漏给组件。
+  const response = await requestBuyerAssistant(accountId, chatId, { signal });
+  return toBuyerAssistantSettings(response);
+};
+
+/** 执行保存、暂停、恢复或人工接管；仅 save 将元与秒单位草稿转换为后端请求字段。 */
+export const updateBuyerAssistant = async (
+  /** input 指定目标会话、动作以及 save 所需的完整表单草稿。 */
+  input: BuyerAssistantUpdateInput,
+  /** signal 在会话切换、重新加载或组件卸载时取消更新。 */
+  signal?: AbortSignal,
+): Promise<BuyerAssistantSettings> => {
+  // body 是最终 PUT 请求体；非 save 分支只含身份与动作，避免意外改写采购配置。
+  const body: BuyerAssistantSaveTransport = input.action === 'save' ? {
+    account_id: input.accountId,
+    chat_id: input.chatId,
+    action: input.action,
+    goal_prompt: input.draft.goalPrompt,
+    focus_points: input.draft.focusPoints,
+    budget_cents: buyerAssistantBudgetCents(input.draft.budgetYuan),
+    allow_inquiry: input.draft.allowInquiry,
+    allow_offer: input.draft.allowOffer,
+    max_rounds: input.draft.maxRounds,
+    min_interval_ms: Math.round(input.draft.minIntervalSeconds * 1000),
+    ttl_hours: input.draft.ttlHours,
+    reset_progress: input.draft.resetProgress,
+  } : {
+    account_id: input.accountId,
+    chat_id: input.chatId,
+    action: input.action,
+  };
+  // response 是服务端规范化后的采购助手 envelope，用于统一回填服务端快照与草稿。
+  const response = await requestBuyerAssistantUpdate(body, { signal });
+  return toBuyerAssistantSettings(response);
+};
 
 /** 聊天账号选择器读取非敏感账号摘要。 */
 export const getAccountDetails = async (options?: RequestControlOptions): Promise<AccountDetail[]> => {

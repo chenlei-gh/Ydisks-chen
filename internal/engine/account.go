@@ -334,6 +334,10 @@ type Config struct {
 	WSDialer WSDialer
 	// ReplyDelivery 可选：生产自动回复使用的聊天应用完整发送端口；为空时不装配自动回复发送副作用。
 	ReplyDelivery ReplyDelivery
+	// BuyerAssistant 可选：显式注入的买家侧 AI 采购助手；为空且 Store/ReplyDelivery 支持时自动构造。
+	BuyerAssistant BuyerAssistantHandler
+	// BuyerAssistantNotifier 可选：采购助手暂停或完成时的脱敏通知端口。
+	BuyerAssistantNotifier BuyerAssistantNotifier
 	// Floors 可选：AI 议价读取上架商品冻结成本底价的只读端口；为空时议价下界只由账号折扣上限决定。
 	Floors FloorReader
 	// AIReversePricer 可选：AI 报价发送并落库后的反向改价旁路评估器；为空时不启用反向改价旁路。
@@ -391,6 +395,8 @@ func New(cfg Config) *Account {
 	}
 	// echoTracker 保存当前账号自动化出站消息的回显等待项；其生命周期与账号 facade 一致。
 	echoTracker := newOutgoingEchoTracker()
+	// buyerAssistant 保存买家侧采购助手入口；仅依赖齐备且未显式注入时自动装配。
+	buyerAssistant := cfg.BuyerAssistant
 	if cfg.Store != nil {
 		// aiReplier 保存当前账号的 AI 回复生成能力；底价端口由组合根在构造期固定注入。
 		aiReplier := NewAIReplier(cfg.CookieID, cfg.Store, logger, cfg.Floors)
@@ -399,6 +405,12 @@ func New(cfg Config) *Account {
 			a.reply.reversePricer = cfg.AIReversePricer
 			a.reply.beginTask = a.lifecycle.beginTask
 		}
+		if buyerAssistant == nil && cfg.Store.BuyerAssistant != nil && cfg.ReplyDelivery != nil {
+			// delivery 是自动回复发送端口的窄核验文字发送能力；ok 表示当前实现支持在会话锁内复核后发送。
+			if delivery, ok := cfg.ReplyDelivery.(BuyerAssistantDelivery); ok {
+				buyerAssistant = NewBuyerAssistant(cfg.CookieID, cfg.Store, a.currentCookieStr, delivery, cfg.BuyerAssistantNotifier, logger)
+			}
+		}
 	}
 	a.messageDispatcher = newMessageDispatcher(messageDispatcherConfig{
 		CookieID:        cfg.CookieID,
@@ -406,6 +418,7 @@ func New(cfg Config) *Account {
 		CurrentHandler:  func() Handler { return a.handler },
 		ObserveOutgoing: echoTracker.observeMessage,
 		Reply:           a.reply,
+		BuyerAssistant:  buyerAssistant,
 		Logger:          logger,
 		BeginTask:       a.lifecycle.beginTask,
 		RecordMessage:   a.recordMessageReceived,

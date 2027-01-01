@@ -97,9 +97,11 @@ type Store struct {
 	Chats         *ChatStore
 	// ProactiveChat 保存主动开聊底座的幂等预留、频控熔断与审计仓储。
 	ProactiveChat *ProactiveChatOutreach
-	AccountTasks  *AccountTaskStore
-	Admin         *AdminQueries
-	Analytics     *AnalyticsQueries
+	// BuyerAssistant 保存买家侧 AI 采购助手的按会话配置、预算安全阀参数与跟进状态。
+	BuyerAssistant *BuyerAssistantStore
+	AccountTasks   *AccountTaskStore
+	Admin          *AdminQueries
+	Analytics      *AnalyticsQueries
 
 	credentialMu    sync.Mutex
 	credentialLocks map[string]*credentialLockEntry
@@ -190,6 +192,7 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		SecurityAudit:           &SecurityAuditLogs{DB: db},
 		Chats:                   &ChatStore{DB: db, Dialect: dialect},
 		ProactiveChat:           &ProactiveChatOutreach{DB: db, Dialect: dialect},
+		BuyerAssistant:          &BuyerAssistantStore{DB: db, Dialect: dialect},
 		AccountTasks:            &AccountTaskStore{DB: db, Dialect: dialect},
 		Admin:                   &AdminQueries{DB: db},
 		Analytics:               &AnalyticsQueries{DB: db},

@@ -205,7 +205,7 @@ func (s *Service) SendReply(ctx context.Context, input ReplyInput) (*ReplyResult
 	result := &ReplyResult{}
 	if input.LibraryImageID > 0 {
 		// imageMessage 和 imageErr 保存图片库图片发送入口的结果及错误。
-		imageMessage, imageErr := s.SendLibraryImage(ctx, LibraryImageInput{Session: session, ImageID: input.LibraryImageID})
+		imageMessage, imageErr := s.sendLibraryImage(ctx, LibraryImageInput{Session: session, ImageID: input.LibraryImageID}, false)
 		result.Image = imageMessage
 		result.ImageSent = replyPartDelivered(imageMessage, imageErr)
 		if imageErr != nil {
@@ -214,7 +214,7 @@ func (s *Service) SendReply(ctx context.Context, input ReplyInput) (*ReplyResult
 	}
 	if imageURL != "" {
 		// imageMessage 和 imageErr 保存公开 URL 图片发送入口的结果及错误。
-		imageMessage, imageErr := s.SendImageURL(ctx, ImageURLInput{Session: session, ImageURL: imageURL})
+		imageMessage, imageErr := s.sendImageURL(ctx, ImageURLInput{Session: session, ImageURL: imageURL}, false)
 		result.Image = imageMessage
 		result.ImageSent = replyPartDelivered(imageMessage, imageErr)
 		if imageErr != nil {
@@ -236,6 +236,11 @@ func (s *Service) SendReply(ctx context.Context, input ReplyInput) (*ReplyResult
 // SendImageURL 下载并通过消息页面的 SendImage 入口发送 URL 图片。
 // 调用方不需要自行读取图片尺寸，上传适配器会从实际图片内容和平台响应中得到真实宽高。
 func (s *Service) SendImageURL(ctx context.Context, input ImageURLInput) (*Message, error) {
+	return s.sendImageURL(ctx, input, true)
+}
+
+// sendImageURL 下载并通过 SendImage 链路发送 URL 图片；manual 仅允许 Web 人工入口传 true。
+func (s *Service) sendImageURL(ctx context.Context, input ImageURLInput, manual bool) (*Message, error) {
 	// session、imageURL 保存规范化后的图片会话和来源地址。
 	session := input.Session
 	session.AccountID = strings.TrimSpace(session.AccountID)
@@ -249,12 +254,12 @@ func (s *Service) SendImageURL(ctx context.Context, input ImageURLInput) (*Messa
 	if s == nil || s.outgoing == nil || s.senders == nil || s.uploader == nil || s.imageDownloader == nil {
 		return nil, ErrUnavailable
 	}
-	// imageInput 和 downloadErr 保存 URL 图片转换后的消息页面输入及下载错误。
+	// imageInput、downloadErr 保存 URL 图片转换后的消息页面输入及下载错误。
 	imageInput, downloadErr := s.downloadImageInput(ctx, session, imageURL)
 	if downloadErr != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSend, downloadErr)
 	}
-	return s.SendImage(ctx, imageInput)
+	return s.sendImage(ctx, imageInput, manual)
 }
 
 // LibraryImageInput 是通过统一消息页面入口发送图片库图片的应用层输入。
@@ -268,6 +273,11 @@ type LibraryImageInput struct {
 // SendLibraryImage 读取图片库图片并通过消息页面的 SendImage 入口发送。
 // 读取失败发生在任何平台请求之前，调用方可视为确定未发送；上传、真实宽高与状态收口完全复用 SendImage。
 func (s *Service) SendLibraryImage(ctx context.Context, input LibraryImageInput) (*Message, error) {
+	return s.sendLibraryImage(ctx, input, true)
+}
+
+// sendLibraryImage 读取图片库图片并通过 sendImage 发送；manual 仅允许 Web 人工入口传 true。
+func (s *Service) sendLibraryImage(ctx context.Context, input LibraryImageInput, manual bool) (*Message, error) {
 	// session 保存规范化后的会话摘要。
 	session := input.Session
 	session.AccountID = strings.TrimSpace(session.AccountID)
@@ -287,7 +297,7 @@ func (s *Service) SendLibraryImage(ctx context.Context, input LibraryImageInput)
 	if len(data) == 0 || strings.TrimSpace(contentType) == "" {
 		return nil, ErrSendInvalidInput
 	}
-	return s.SendImage(ctx, ImageInput{Session: session, Filename: filename, ContentType: contentType, Data: data})
+	return s.sendImage(ctx, ImageInput{Session: session, Filename: filename, ContentType: contentType, Data: data}, manual)
 }
 
 // ImageURLInput 是通过统一消息页面入口发送远程图片的应用层输入。
@@ -358,8 +368,13 @@ func (s *Service) SendText(ctx context.Context, input OutgoingInput) (*Message, 
 	return s.sendText(ctx, input, true)
 }
 
-// sendText 统一执行文字发送；recordManualContext 只允许人工消息进入后续 AI 上下文。
+// sendText 统一执行文字发送；recordManualContext 只允许人工消息进入后续 AI 上下文并触发采购助手人工接管。
 func (s *Service) sendText(ctx context.Context, input OutgoingInput, recordManualContext bool) (*Message, error) {
+	return s.sendTextWithVerify(ctx, input, recordManualContext, nil)
+}
+
+// sendTextWithVerify 在会话操作锁内于 CreateOutgoing 之前执行可选 verify；verify 失败时不产生任何本地或平台消息。
+func (s *Service) sendTextWithVerify(ctx context.Context, input OutgoingInput, recordManualContext bool, verify func(context.Context) error) (*Message, error) {
 	// session 和 text 保存规范化后的会话及消息内容。
 	session, text, err := normalizeOutgoingInput(input.Session, input.Text)
 	if err != nil {
@@ -371,6 +386,15 @@ func (s *Service) sendText(ctx context.Context, input OutgoingInput, recordManua
 	// unlockOperation 阻止同一会话的本地删除在平台发送和状态收口之间穿插执行。
 	unlockOperation := s.sessionOperations.lock(session.AccountID, session.ChatID)
 	defer unlockOperation()
+	if recordManualContext {
+		s.pauseBuyerAssistantForManual(ctx, session.AccountID, session.ChatID)
+	}
+	if verify != nil {
+		// verifyErr 保存会话锁内复核采购助手状态返回的错误；非空时立即放弃本次发送。
+		if verifyErr := verify(ctx); verifyErr != nil {
+			return nil, verifyErr
+		}
+	}
 	// sender 和 ok 保存目标账号的在线发送句柄及存在性。
 	sender, ok := s.senders.Sender(session.AccountID)
 	if !ok || sender == nil {
@@ -422,8 +446,13 @@ func (s *Service) sendText(ctx context.Context, input OutgoingInput, recordManua
 	return messagePointer(sent, message), nil
 }
 
-// SendImage 上传并发送一条图片消息，失败时尽力保留本地 failed 状态。
+// SendImage 上传并发送一条 Web 人工图片消息，失败时尽力保留本地 failed 状态。
 func (s *Service) SendImage(ctx context.Context, input ImageInput) (*Message, error) {
+	return s.sendImage(ctx, input, true)
+}
+
+// sendImage 统一执行图片上传与发送；manual 仅对 Web 人工入口为真并触发采购助手人工接管暂停。
+func (s *Service) sendImage(ctx context.Context, input ImageInput, manual bool) (*Message, error) {
 	// session 保存规范化后的会话摘要。
 	session, _, err := normalizeOutgoingInput(input.Session, "图片")
 	if err != nil {
@@ -438,6 +467,9 @@ func (s *Service) SendImage(ctx context.Context, input ImageInput) (*Message, er
 	// unlockOperation 覆盖上传、平台发送和状态收口，使随后到达的删除能够清空本次完整操作。
 	unlockOperation := s.sessionOperations.lock(session.AccountID, session.ChatID)
 	defer unlockOperation()
+	if manual {
+		s.pauseBuyerAssistantForManual(ctx, session.AccountID, session.ChatID)
+	}
 	// sender 和 ok 保存目标账号的在线发送句柄及存在性。
 	sender, ok := s.senders.Sender(session.AccountID)
 	if !ok || sender == nil {

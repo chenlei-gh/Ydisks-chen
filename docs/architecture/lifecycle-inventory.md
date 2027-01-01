@@ -21,6 +21,7 @@
 | 通知 outbox worker | `lifecycle.Coordinator`（由 `cmd/server` 装配） | 协调器共享应用生命周期 Context | 协调器逆序调用 `WaitContext`，由共享 Context 停止拉取与发送 | `WaitContext`、uncertain 状态查询 | notify worker、uncertain 状态和三库测试 | 运维重试与人工核对流程属于通知业务迭代 |
 | WebSocket/聊天后台发送任务 | `chat.Service` 与请求级连接 owner | 请求 Context 和连接关闭信号；不继承 Server 业务 worker Context | 请求取消或连接关闭时先取消发送/读取任务，再由连接 owner 等待 Join | WebSocket handler 显式等待读取 goroutine，发送结果和连接状态保留可观测字段 | WebSocket 事件流测试、Server race；`chatWebSocket` 已显式 Wait/Join 读取任务 | 更细的消息分发状态由正式总计划安排，不新增 Server 生命周期入口 |
 | `ReplyService` 反向改价旁路 goroutine（`triggerAIReversePricing`） | 账号 `ReplyService` / `accountLifecycle`（账号 `engine.Account` 拥有） | `accountLifecycle.beginTask` 返回的账号 `runtimeCtx`（随 `Run` 上下文派生；未 `Run` 时为有限 `bootstrapTaskTimeout` 上下文） | 账号 `StopContext`/`stopContext` 关闭 `accepting` 并取消 `runtimeCtx`；`accepted=false` 时直接不启动 goroutine | `defer finish()` 递减 `activeTasks` 并在最后一个任务退出时关闭 `stopDone`；`accountLifecycle.waitContext`/`Wait` 完成 Wait/Join；失败仅记 Warn 日志 | `reverse_pricing_test.go` 覆盖 `accepted=false` 拒绝、字段映射、`finish` 恰好一次、停止取消与 `waitContext` Join 收束、旁路错误不阻塞回复 | 平台改价最坏耗时受既有 MTOP client 超时与节流约束；取消依赖 HTTP Context 传播 |
+| 买家侧 AI 采购助手（`BuyerAssistant`） | 账号 `engine.Account`（组合根在 `engine.New` 按 `Store.BuyerAssistant` 与 `ReplyDelivery` 装配） | 无自有 goroutine，同步运行于 `messageDispatcher.deliverAggregateRound` 的 `beginTask` 任务内；Context 来自账号生命周期 `beginTask`，通知 outbox 入队使用 `context.WithoutCancel` 加 5 秒硬超时 | 随账号 `StopContext` 取消 `runtimeCtx` 退出模型 HTTP 与最小间隔 `timer` 等待；不单独注册关闭钩子 | 复用 `deliverAggregateRound` 所属任务的 `finish()` 与 `accountLifecycle.waitContext` Join | `buyer_assistant*_test.go` 覆盖取消、节流复核、代次复核、并发人工接管与 `-race` | 模型单次尝试 30 秒硬超时、最多 2 次尝试；发送结果不确定时暂停为 `send_uncertain` 不自动重放 |
 
 ## 外部调用取消与超时审计
 
@@ -47,6 +48,8 @@
 | Automation `cardLocks` | 保护同一卡密组库存消费与确定未发送时恢复 | 不得覆盖 WebSocket 消息发送、图片发送或人工等待 | 每次库存操作独立加锁；并发卡密发送阻塞测试 |
 | Automation 运行租约/动作检查点 | 由数据库租约拥有跨进程 worker 的唯一执行权；结果通知以 `runID + status` 写入持久化 outbox | 不得在本地互斥锁内持有外部动作；不确定结果不得自动重放或重新入队 | `StartRunAction` 后执行外部动作；通知 outbox 的成功/失败/不确定隔离与重复恢复测试 |
 | `ReplyService` 反向改价旁路锁边界 | `ReplyService` 只在调用 `beginTask` 时短暂进入 `accountLifecycle.mu` 登记任务计数；旁路 goroutine 内不持有任何 engine 互斥锁或凭证锁 | 不得持有 `ReplyService`/`accountLifecycle` 锁执行改价或通知 I/O；不得用 `context.Background()` 脱离 `runtimeCtx`；锁顺序固定为 `beginTask`（短暂获取并释放 `lifecycle.mu`）→ 锁外 `HandleAIReversePricing`（内部 MTOP 凭证锁仅在仓储快照读取时短暂持有后释放） | `accepted=false` 不启动、停止取消后旁路退出并由 `waitContext` Join 测试与 `-race` 验证 |
+| `BuyerAssistant.mu` | 只保护内存 `recentAI` 本进程 AI 已发文本标记表（60 秒窗口一次性消费） | 持锁期间禁止任何数据库、网络、通知或平台发送 I/O | 独立短临界区；锁内只做切片增删，已由并发接管与 `-race` 测试验证 |
+| `chat.Service.sessionOperations`（采购助手核验发送） | 同一会话串行化人工 Web 发送、人工模式切换与 `SendVerifiedBuyerText` 的锁内 `verify` + 平台发送 | 锁内禁止调用 `SetAutoReplyMode`（避免重入同一把会话锁）；人工接管数据库 CAS 更新可在会话锁内完成 | 锁顺序固定为 `sessionOperations` 会话锁 → 短 DB 复核查询/状态 CAS → 释放 DB 连接后平台 WS 发送；`buyer_assistant_test.go` 覆盖锁互斥与 `verify` 失败零副作用 |
 
 ## 使用规则
 

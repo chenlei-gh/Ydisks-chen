@@ -2915,6 +2915,39 @@ paths:
         '500': {description: 平台已发送但本地状态保存失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '502': {description: 平台详情读取、建会或发信失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '503': {description: 主动开聊未启用或新建会话能力尚未接入, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+  "/api/v1/chat/buyer-assistant":
+    get:
+      operationId: getApiV1ChatBuyerAssistant
+      summary: 查询指定买家会话的 AI 采购助手配置与跟进状态（仅账号拥有者可见）
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: account_id, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {name: chat_id, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200': {description: 采购助手配置或默认未开启模板, content: {application/json: {schema: {$ref: '#/components/schemas/BuyerAssistantEnvelope'}}}}
+        '400': {description: 参数无效, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '401': {description: 未登录, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '403': {description: 无权访问该账号, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '404': {description: 会话不存在, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '500': {description: 查询失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '503': {description: 采购助手服务未装配, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+    put:
+      operationId: putApiV1ChatBuyerAssistant
+      summary: 开启、暂停、恢复或人工接管指定买家会话的 AI 采购助手
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BuyerAssistantSaveRequest'}
+      responses:
+        '200': {description: 更新后的采购助手配置, content: {application/json: {schema: {$ref: '#/components/schemas/BuyerAssistantEnvelope'}}}}
+        '400': {description: 参数无效、非买家角色会话或未配置, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '401': {description: 未登录, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '403': {description: 无权访问该账号, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '404': {description: 会话不存在, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '500': {description: 更新失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '503': {description: 采购助手服务未装配, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
   "/api/v1/chat/images":
     post:
       operationId: postApiV1ChatImages
@@ -13217,6 +13250,53 @@ components:
         idempotent_replay: {type: boolean}
         message_key: {type: string}
         message: {$ref: '#/components/schemas/ChatMessage'}
+    BuyerAssistantDTO:
+      type: object
+      required: [account_id, chat_id, item_id, peer_user_id, status, pause_reason, goal_prompt, focus_points, budget_cents, allow_inquiry, allow_offer, max_rounds, used_rounds, min_interval_ms, expires_at_unix, quoted_price_cents, confirmed_facts, summary, last_reply_at_ms, generation, updated_at_unix]
+      properties:
+        account_id: {type: string, description: 执行采购跟进的闲鱼账号标识}
+        chat_id: {type: string, description: 平台会话标识}
+        item_id: {type: string, description: 绑定的目标商品标识}
+        peer_user_id: {type: string, description: 会话对端平台用户标识}
+        status: {type: string, enum: ['active', 'paused', 'completed', 'stopped'], description: 生命周期状态}
+        pause_reason: {type: string, description: 暂停或收口原因代码}
+        goal_prompt: {type: string, description: 采购跟进目标}
+        focus_points: {type: string, description: 重点关注事项}
+        budget_cents: {type: integer, minimum: 0, description: 心理预算上限（分），仅供拥有者本人查看与本地安全阀使用，不告知模型或卖家}
+        allow_inquiry: {type: boolean, description: 是否允许主动询问细节}
+        allow_offer: {type: boolean, description: 是否允许在预算内主动出价}
+        max_rounds: {type: integer, description: 最大自动文字轮次}
+        used_rounds: {type: integer, description: 已成功发送的 AI 文字轮次}
+        min_interval_ms: {type: integer, description: 两次 AI 回复最小间隔毫秒数}
+        expires_at_unix: {type: integer, description: 有效期截止 Unix 秒}
+        quoted_price_cents: {type: integer, description: 最近识别到的卖家报价（分）}
+        confirmed_facts: {type: array, items: {type: string}, description: 已确认商品事实列表}
+        summary: {type: string, description: 阶段跟进摘要}
+        last_reply_at_ms: {type: integer, description: 最近成功发送的 Unix 毫秒时间}
+        generation: {type: integer, description: 配置代数}
+        updated_at_unix: {type: integer, description: 最近更新时间（Unix 秒）}
+    BuyerAssistantEnvelope:
+      type: object
+      required: [configured, assistant]
+      properties:
+        configured: {type: boolean, description: 数据库中是否已存在显式保存的采购助手配置}
+        assistant: {$ref: '#/components/schemas/BuyerAssistantDTO'}
+    BuyerAssistantSaveRequest:
+      type: object
+      required: [account_id, chat_id, action]
+      properties:
+        account_id: {type: string, minLength: 1, maxLength: 128}
+        chat_id: {type: string, minLength: 1, maxLength: 128}
+        action: {type: string, enum: ['save', 'pause', 'resume', 'handoff']}
+        goal_prompt: {type: string, maxLength: 1000}
+        focus_points: {type: string, maxLength: 1000}
+        budget_cents: {type: integer, minimum: 0}
+        allow_inquiry: {type: boolean}
+        allow_offer: {type: boolean}
+        max_rounds: {type: integer, minimum: 0, maximum: 50}
+        min_interval_ms: {type: integer, minimum: 0, maximum: 300000}
+        ttl_hours: {type: integer, minimum: 0, maximum: 720}
+        reset_progress: {type: boolean}
     ChatReadRequest:
       type: object
       required: [account_id, chat_id]

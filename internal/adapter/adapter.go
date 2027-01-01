@@ -186,21 +186,23 @@ func NewRuntimeBundle(store *db.Store, bm *browser.Manager, logger *slog.Logger,
 	floorPort := NewEngineFloorReader(NewResaleRepository(store))
 	// reversePricer 保存自动化中心构造完成后赋值的反向改价端口，账号实例创建时经闭包读取。
 	var reversePricer engine.AIReversePricer
+	// notifier 是自动化、账号告警与采购助手共用的通知出口，构造完成后不可替换。
+	notifier := notify.New("", store, logger)
 	// manager 是自动化中心的在线发送器来源，同时在启动期把 Adapter 固定为账号事件处理器。
 	// 底价端口在每个账号实例构造时固定注入；台账不可用时由 validate 返回错误，议价自动退回折扣边界。
-	// 反向改价端口同理在账号实例创建时读取，此时 autoCenter 已完成赋值。
+	// 反向改价端口同理在账号实例创建时读取，此时 autoCenter 已完成赋值；采购助手通知闭包捕获已构造的 notifier。
 	manager := accountmanager.NewManagerWithRuntimePorts(store, runtimeAdapter, logger, func() engine.ReplyDelivery {
 		return replyDelivery
 	}, func() engine.FloorReader {
 		return floorPort
 	}, func() engine.AIReversePricer {
 		return reversePricer
+	}, func() engine.BuyerAssistantNotifier {
+		return NewBuyerAssistantNotifier(notifier)
 	})
 	// chatApplication 是人工消息页面和自动回复共用的聊天应用服务；同时传入 bm 以默认启用内置 Playwright 主动开聊破冰。
 	chatApplication := NewChatSendingApplicationWithBrowser(chatService, store, manager, bm, func() mtop.Client { return mtop.NewClient() })
 	replyDelivery = NewChatReplyDelivery(chatApplication)
-	// notifier 是自动化与账号告警共用的通知出口，构造完成后不可替换。
-	notifier := notify.New("", store, logger)
 	// automationSenders 为自动化图片卡密注入“临时下载、平台上传、WebSocket 发送”链路，不在本地保存图片。
 	automationSenders := NewAutomationImageSenderProvider(store, manager, func() mtop.Client { return mtop.NewClient() })
 	// autoCenter 依赖已构造但尚未启动的 manager 与 adapter，避免运行期形成部分可用状态。

@@ -109,6 +109,9 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   // settings-ai-usage 是第十六批从 Settings 路由分片拆出的 AI 用量面板与请求 Hook 独立分片，只追加该 key，不改任何既有预算。
   // 本批生产构建实测 9076 字节，超过 8 KiB 故取 10 KiB（余量 1164 字节）；拆分后 Settings 主分片实测降至 24455 字节，Settings 预算保持 32 KiB 不变。
   'settings-ai-usage': 10 * 1024,
+  // chat-buyer-assistant 是买家侧 AI 采购助手面板与独立 Hook 共享分片，只追加该 key，不改任何既有预算。
+  // 本批生产构建实测 8218 字节，10 KiB 预算保留 2022 字节余量；Chat 主分片预算保持 50 KiB 不变。
+  'chat-buyer-assistant': 10 * 1024,
 };
 
 describe('frontend production bundle boundary', /* 当前回调验证生产入口包体和页面分片。 */ () => {

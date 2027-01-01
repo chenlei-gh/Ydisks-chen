@@ -35,8 +35,10 @@ type messageDispatcher struct {
 	currentHandler func() Handler
 	// observeOutgoing 将账号自身回显交给账号级发送确认器；回调不得执行不可控外部 I/O。
 	observeOutgoing func(OutgoingChatMessage)
-	// reply 负责自动回复链，可能为空。
+	// reply 负责卖家侧自动回复链，可能为空。
 	reply *ReplyService
+	// buyerAssistant 负责独立买家侧 AI 采购助手，仅在会话角色为 buyer 且显式开启时响应，可能为空。
+	buyerAssistant BuyerAssistantHandler
 	// logger 记录消息分发和防抖错误。
 	logger *slog.Logger
 	// beginTask 登记账号生命周期任务，并返回该任务唯一的释放函数。
@@ -55,8 +57,10 @@ type messageDispatcherConfig struct {
 	CurrentHandler func() Handler
 	// ObserveOutgoing 接收账号自身 WebSocket 回显，供自动化发送确认使用。
 	ObserveOutgoing func(OutgoingChatMessage)
-	// Reply 是自动回复服务。
+	// Reply 是卖家侧自动回复服务。
 	Reply *ReplyService
+	// BuyerAssistant 是买家侧 AI 采购助手入口；nil 时不启用采购跟进。
+	BuyerAssistant BuyerAssistantHandler
 	// Logger 记录分发过程中的错误和诊断信息。
 	Logger *slog.Logger
 	// BeginTask 登记账号生命周期任务，并返回该任务唯一的释放函数。
@@ -111,6 +115,7 @@ func newMessageDispatcher(config messageDispatcherConfig) messageDispatcher {
 		currentHandler:  currentHandler,
 		observeOutgoing: observeOutgoing,
 		reply:           config.Reply,
+		buyerAssistant:  config.BuyerAssistant,
 		logger:          logger,
 		beginTask:       beginTask,
 		recordMessage:   recordMessage,
@@ -207,6 +212,10 @@ func (d *messageDispatcher) handleMessageContext(ctx context.Context, decrypted 
 		ownEcho.ObservedAt = observedAt
 		// observeOutgoing 先于业务旁路执行，确保等待中的自动化发送不受数据库写入延迟影响。
 		d.observeOutgoing(*ownEcho)
+		if d.buyerAssistant != nil {
+			// 采购助手只读取会话角色与采购状态；非 active 或非本进程 AI 回显不匹配的会话不会被改写。
+			d.buyerAssistant.HandleExternalOutgoing(ctx, *ownEcho)
+		}
 		// handler 保存当前可选业务处理器；旧集成未实现出站观察能力时保持原有仅过滤语义。
 		if handler := d.currentHandler(); handler != nil {
 			// observer、supported 保存出站观察接口及其实现判断，避免扩大基础 Handler 的必选职责。
@@ -423,6 +432,11 @@ func (d *messageDispatcher) deliverAggregateRound(chatID string, aggregate ChatM
 		// err 保存自动回复链错误；失败仅记录日志，不影响下一轮聚合。
 		if err := d.reply.Handle(ctx, aggregate); err != nil {
 			d.logger.ErrorContext(ctx, "处理自动回复失败", "err", err)
+		}
+	} else if d.buyerAssistant != nil {
+		// 双身份互斥：只有未进入卖家自动回复链的消息才交给买家采购助手，且其内部仍会复核 account_role='buyer'。
+		if err := d.buyerAssistant.HandleIncoming(ctx, aggregate); err != nil {
+			d.logger.Warn("买家采购助手处理入站失败", "chat_id", chatID)
 		}
 	}
 	return true

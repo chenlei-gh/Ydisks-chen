@@ -143,6 +143,7 @@ func (s *Service) SendItemCard(ctx context.Context, input ItemCardInput) (*Messa
 	// unlockOperation 阻止删除事务在商品卡片的平台投递和本地状态收口之间执行。
 	unlockOperation := s.sessionOperations.lock(accountID, chatID)
 	defer unlockOperation()
+	s.pauseBuyerAssistantForManual(ctx, accountID, chatID)
 	// session 是按归属精确解析的会话，其 PeerUserID 不从 HTTP 请求接收。
 	session, lookupErr := s.lookupOwnedSession(ctx, input.UserID, accountID, chatID)
 	if lookupErr != nil {
