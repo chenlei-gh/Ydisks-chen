@@ -70,6 +70,25 @@ func (f *fakeProactiveBrowserOpener) CreateProactiveChatSession(_ context.Contex
 	return f.chatID, f.err
 }
 
+// TestBrowserSessionCreatorQueueDeadline 验证排队超时不调用浏览器，也不释放其他请求占用的名额。
+func TestBrowserSessionCreatorQueueDeadline(t *testing.T) {
+	// opener 只统计是否进入浏览器。
+	opener := &fakeProactiveBrowserOpener{}
+	// creator 复用管理器日志，使用本地依赖。
+	creator := &BrowserSessionCreator{cookies: fakeProactiveCookieLoader{}, opener: opener, logger: (&browser.Manager{}).ProactiveLogger()}
+	// 模拟尚未退出的前一请求。
+	creator.once.Do(func() { creator.slot = make(chan struct{}, 1) })
+	creator.slot <- struct{}{}
+	// ctx、cancel 确保测试不依赖等待时间。
+	ctx, cancel := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel()
+	// err 必须保留超时分类而非平台风控。
+	_, err := creator.CreateSession(ctx, "fixture", "fixture", "")
+	if !errors.Is(err, context.DeadlineExceeded) || len(creator.slot) != 1 || opener.calls.Load() != 0 {
+		t.Fatal("排队取消未生效")
+	}
+}
+
 // TestBrowserSessionCreatorSuccessAndStripSuffix 验证 Cookie 与快照透传、返回 chat_id 去除 @goofish 后缀。
 func TestBrowserSessionCreatorSuccessAndStripSuffix(t *testing.T) {
 	// snapshot 是含双域的测试 Cookie 快照。
@@ -103,6 +122,10 @@ func TestBrowserSessionCreatorSuccessAndStripSuffix(t *testing.T) {
 
 // TestBrowserSessionCreatorRiskAndAuthMapping 验证空 Cookie、登录失效、风控页触发熔断，超时不可用不触发熔断。
 func TestBrowserSessionCreatorRiskAndAuthMapping(t *testing.T) {
+	// safeErr 验证未知浏览器错误只能返回固定分类，不能拼接底层地址。
+	if safeErr := mapBrowserSessionError(errors.New("https://example.invalid/?private=redaction-marker")); safeErr != ErrBrowserSessionUnavailable {
+		t.Fatal("未知浏览器错误未脱敏")
+	}
 	// emptyOpener 验证账号无有效 Cookie 时直接拦截而不启动浏览器。
 	emptyOpener := &fakeProactiveBrowserOpener{}
 	// emptyCreator 是注入空凭据的测试实例。
@@ -223,7 +246,7 @@ func TestStoreAccountCookieLoaderReadsSQLiteSnapshot(t *testing.T) {
 		t.Fatalf("load account cookies failed: %v", loadErr)
 	}
 	if creds.header != "fake_g=val-g" {
-		t.Fatalf("unexpected header: %q", creds.header)
+		t.Fatal("账号凭据读取结果不符合预期")
 	}
 	if len(creds.snapshot) != 2 {
 		t.Fatalf("expected 2 snapshot cookies, got %d", len(creds.snapshot))

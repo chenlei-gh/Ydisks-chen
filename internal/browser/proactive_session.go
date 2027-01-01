@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// defaultProactiveSessionTimeout 是内置浏览器打开商品页并等待会话建立的默认总超时（18 秒）。
-	defaultProactiveSessionTimeout = 18 * time.Second
+	// defaultProactiveSessionTimeout 是内置浏览器打开商品页并等待会话建立的默认总超时（40 秒）。
+	defaultProactiveSessionTimeout = 40 * time.Second
 	// proactivePollInterval 是点击「聊一聊」后轮询检查页面跳转、接口响应与风控弹窗的间隔。
 	proactivePollInterval = 300 * time.Millisecond
 	// proactiveClickTimeout 是查找并点击「聊一聊 / 我想要」按钮的上限超时。
@@ -53,13 +53,13 @@ type ProactiveSessionRequest struct {
 	CookieHeader string
 	// CookieSnapshot 是加密 metadata 中可选的权威浏览器 Cookie 快照（保留 .goofish.com/.taobao.com 等域）。
 	CookieSnapshot []cookierefresh.BrowserCookie
-	// Timeout 是本次破冰操作的超时预算；非正数时默认 18 秒。
+	// Timeout 是本次破冰操作的超时预算；非正数时使用环境配置。
 	Timeout time.Duration
 }
 
 // CreateProactiveChatSession 使用临时隔离的 BrowserContext 注入账号 Cookie，打开商品页并点击「聊一聊」提取 chat_id。
 // 该方法纳入 Manager 生命周期管理，通过 proactiveMu 串行执行，并在退出时无条件释放页面、上下文和浏览器。
-func (m *Manager) CreateProactiveChatSession(ctx context.Context, req ProactiveSessionRequest) (string, error) {
+func (m *Manager) CreateProactiveChatSession(ctx context.Context, req ProactiveSessionRequest) (chatID string, err error) {
 	if m == nil {
 		return "", errors.New("浏览器管理器未初始化")
 	}
@@ -73,31 +73,39 @@ func (m *Manager) CreateProactiveChatSession(ctx context.Context, req ProactiveS
 	if len(cookies) == 0 {
 		return "", fmt.Errorf("%w: 账号缺少有效 Cookie", ErrProactiveAuthExpired)
 	}
-	// timeout 为本次破冰操作限定 15–20 秒区间内的默认预算。
+	// timeout 受上游请求的更短期限约束。
 	timeout := req.Timeout
 	if timeout <= 0 {
-		timeout = defaultProactiveSessionTimeout
+		timeout = ProactiveTimeout()
 	}
 	// opCtx、cancel 将请求取消与操作超时统一收敛到单次生命周期。
 	opCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// trace 只在当前请求协程推进，退出时保留最后工作阶段。
+	trace := &proactiveTrace{logger: m.ProactiveLogger(), started: time.Now()}
+	trace.enter(opCtx, "manager_wait")
+	// 统一脱敏驱动错误，清理不改变最后工作阶段。
+	defer func() { err = trace.finish(opCtx, err) }()
 	// beginErr 在 Manager 已关闭或 Context 已取消时拒绝启动新浏览器任务。
 	if beginErr := m.beginOperation(opCtx); beginErr != nil {
 		return "", beginErr
 	}
 	defer m.endOperation()
 	// 通过全局互斥锁串行化临时浏览器破冰操作，避免并发抢占本机 Chromium 资源。
+	trace.enter(opCtx, "browser_lock")
 	m.proactiveMu.Lock()
 	defer m.proactiveMu.Unlock()
 	// ctxErr 复核排队等锁期间调用方是否已取消或超时。
 	if ctxErr := opCtx.Err(); ctxErr != nil {
 		return "", ctxErr
 	}
+	trace.enter(opCtx, "playwright_init")
 	// initErr 复用主服务已初始化的 Playwright 实例；若尚未就绪则按需串行启动。
 	if initErr := m.initContext(opCtx); initErr != nil {
 		return "", initErr
 	}
-	return m.runIsolatedProactiveSession(opCtx, itemID, cookies)
+	trace.event(opCtx, "playwright_ready", "ok")
+	return m.runIsolatedProactiveSession(opCtx, itemID, cookies, trace)
 }
 
 // BuildProactiveCookies 将权威 Cookie 快照或扁平 Cookie 字符串转换为待注入临时 BrowserContext 的 Playwright Cookie 列表。
@@ -123,9 +131,11 @@ func BuildProactiveCookies(cookieHeader string, snapshot []cookierefresh.Browser
 }
 
 // runIsolatedProactiveSession 在独立无头 Chromium 与隔离临时 BrowserContext 中完成商品页打开、风控检测与 chat_id 提取。
-func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string, cookies []playwright.OptionalCookie) (string, error) {
+func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string, cookies []playwright.OptionalCookie, trace *proactiveTrace) (string, error) {
+	trace.enter(ctx, "chromium_launch")
 	// b、launchErr 启动隔离的临时无头 Chromium 进程。
 	b, launchErr := m.pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{
+		Timeout:        playwright.Float(min(10000, proactiveRemainingMS(ctx))),
 		Headless:       playwright.Bool(true),
 		Args:           chromiumLaunchArgs(),
 		ExecutablePath: chromiumExecutablePath(),
@@ -133,10 +143,9 @@ func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string
 	if launchErr != nil {
 		return "", fmt.Errorf("启动临时浏览器失败: %w", launchErr)
 	}
-	defer func() {
-		// 无论成功或失败均释放临时浏览器进程。
-		_ = b.Close()
-	}()
+	// 进程最后关闭，即使上下文清理失败也必须执行。
+	defer trace.cleanup(ctx, "browser_close", func() error { return b.Close() })
+	trace.enter(ctx, "context_create")
 	// contextOpts 沿用当前进程实测的浏览器指纹、语言和时区，避免暴露额外异常特征。
 	contextOpts := playwright.BrowserNewContextOptions{
 		Viewport:   &playwright.Size{Width: 1440, Height: 900},
@@ -152,10 +161,9 @@ func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string
 	if ctxErr != nil {
 		return "", fmt.Errorf("创建临时浏览器上下文失败: %w", ctxErr)
 	}
-	defer func() {
-		// 确保退出前清理临时上下文及注入的 Cookie。
-		_ = bctx.Close()
-	}()
+	// 临时上下文拥有所有弹窗，关闭结果独立记录。
+	defer trace.cleanup(ctx, "context_close", func() error { return bctx.Close() })
+	trace.enter(ctx, "credential_apply")
 	// addErr 将数据库中的账号 Cookie 注入隔离上下文（不写任何日志）。
 	if addErr := bctx.AddCookies(cookies); addErr != nil {
 		return "", fmt.Errorf("注入账号 Cookie 失败: %w", addErr)
@@ -164,16 +172,15 @@ func (m *Manager) runIsolatedProactiveSession(ctx context.Context, itemID string
 	state := newProactiveObserverState()
 	bctx.OnPage(state.addPage)
 	bctx.OnResponse(state.observeResponse)
+	trace.enter(ctx, "page_create")
 	// page、pageErr 打开临时商品详情标签页。
 	page, pageErr := bctx.NewPage()
 	if pageErr != nil {
 		return "", fmt.Errorf("创建临时页面失败: %w", pageErr)
 	}
-	defer func() {
-		// 退出时先关闭临时标签页。
-		_ = page.Close()
-	}()
-	return driveProactiveItemPage(ctx, page, itemID, state)
+	// 优先释放主页面，避免关闭期间继续操作。
+	defer trace.cleanup(ctx, "page_close", func() error { return page.Close() })
+	return driveProactiveItemPage(ctx, page, itemID, state, trace)
 }
 
 // proactiveObserverState 使用互斥锁保护 Playwright 回调写入的标签页列表和聊天接口提取的 chat_id。
@@ -255,21 +262,29 @@ func (s *proactiveObserverState) observeResponse(resp playwright.Response) {
 }
 
 // driveProactiveItemPage 打开商品页、拦截登录或风控状态、点击「聊一聊」并轮询等待真实 chat_id。
-func driveProactiveItemPage(ctx context.Context, page playwright.Page, itemID string, state *proactiveObserverState) (string, error) {
+func driveProactiveItemPage(ctx context.Context, page playwright.Page, itemID string, state *proactiveObserverState, trace *proactiveTrace) (string, error) {
+	trace.enter(ctx, "page_loading")
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	// targetURL 是待打开的闲鱼商品详情页地址。
 	targetURL := fmt.Sprintf(goofishItemURLTemplate, url.QueryEscape(itemID))
 	// gotoErr 保存导航到商品详情页的错误。
 	if _, gotoErr := page.Goto(targetURL, playwright.PageGotoOptions{
 		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
-		Timeout:   playwright.Float(proactiveRemainingMS(ctx)),
+		Timeout:   playwright.Float(min(12000, proactiveRemainingMS(ctx))),
 	}); gotoErr != nil {
 		return "", fmt.Errorf("打开商品详情页失败: %w", gotoErr)
 	}
 	// preErr 在点击前检查是否已重定向或弹出登录框、安全验证页。
+	trace.enter(ctx, "pre_click_check")
+	// preErr 优先终止已要求验证的页面。
 	if preErr := inspectProactivePage(page); preErr != nil {
 		return "", preErr
 	}
 	// chatButton 定位商品页「聊一聊」或「我想要」按钮。
+	trace.enter(ctx, "button_lookup")
+	// chatButton 是原有入口定位器，实际等待在点击阶段执行。
 	chatButton := page.Locator(`button:has-text("聊一聊"), a:has-text("聊一聊"), button:has-text("我想要"), a:has-text("我想要")`).First()
 	// clickTimeoutMS 是按钮点击超时，不超过剩余预算与单步上限。
 	clickTimeoutMS := proactiveRemainingMS(ctx)
@@ -279,6 +294,11 @@ func driveProactiveItemPage(ctx context.Context, page playwright.Page, itemID st
 		clickTimeoutMS = maxClickMS
 	}
 	// clickErr 保存点击入口按钮时的失败原因；失败后复核是否被登录或风控弹窗遮挡。
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	trace.enter(ctx, "click")
+	// clickErr 由外层统一分类，不能回显驱动跟踪信息。
 	if clickErr := chatButton.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(clickTimeoutMS)}); clickErr != nil {
 		// afterClickErr 优先返回登录失效或风控拦截语义，以便主服务触发账号熔断。
 		if afterClickErr := inspectProactivePage(page); afterClickErr != nil {
@@ -286,7 +306,11 @@ func driveProactiveItemPage(ctx context.Context, page playwright.Page, itemID st
 		}
 		return "", fmt.Errorf("未找到或无法点击「聊一聊」入口: %w", clickErr)
 	}
-	return pollForProactiveChatID(ctx, page, state)
+	trace.enter(ctx, "session_confirmation")
+	// waitCtx、cancel 将轮询限制在剩余预算与二十秒中较短者。
+	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return pollForProactiveChatID(waitCtx, page, state)
 }
 
 // pollForProactiveChatID 在总超时预算内轮询页面 URL、路由和聊天接口响应，直到提取到 chat_id 或检测到登录/风控。
@@ -515,8 +539,6 @@ func proactiveRemainingMS(ctx context.Context) float64 {
 	}
 	// remaining 是剩余可用时长。
 	remaining := time.Until(deadline)
-	if remaining <= 0 {
-		return 100
-	}
-	return float64(remaining / time.Millisecond)
+	// Playwright 将零解释成禁用超时，最后不足一毫秒也必须有界。
+	return float64(max(1, remaining.Milliseconds()))
 }

@@ -8,6 +8,25 @@ import (
 	"time"
 )
 
+// ProactiveBlock 是调用方可消费的阻断分类和剩余冷却，不包含平台原文。
+type ProactiveBlock struct {
+	// Kind 区分详情拥堵、登录失效和安全验证。
+	Kind string
+	// Seconds 是本次检查时仍需等待的整秒数。
+	Seconds int64
+}
+
+// Error 返回固定分类描述而不拼接外部错误。
+func (b *ProactiveBlock) Error() string { return b.Unwrap().Error() }
+
+// Unwrap 保持普通限流与安全验证走不同的应用错误分支。
+func (b *ProactiveBlock) Unwrap() error {
+	if b.Kind == "detail_busy" {
+		return ErrProactiveRateLimited
+	}
+	return ErrProactiveRiskBlocked
+}
+
 var (
 	// ErrProactiveUnavailable 表示主动开聊底座所需仓储或发送端口尚未装配。
 	ErrProactiveUnavailable = errors.New("主动开聊服务未启用")
@@ -279,12 +298,20 @@ func (s *Service) resolveProactiveSellerAndSelf(ctx context.Context, req normali
 	// fetchedSellerID、fetchErr 是按需单次调用 ItemDetailReader 的结果。
 	fetchedSellerID, fetchErr := cfg.SellerReader.FetchSellerID(ctx, req.accountID, req.itemID)
 	if fetchErr != nil {
-		if errors.Is(fetchErr, ErrProactiveRiskBlocked) {
-			// 详情命中风控或会话失效时立刻落库 24 小时熔断记录，确保后续请求被拦在平台调用前。
-			blocked := s.recordProactiveRiskBlock(ctx, req.userID, req.accountID, req.itemID, sellerID, req.requestKey, "item_detail_risk_blocked")
-			return "", selfUserID, &blocked, fmt.Errorf("%w: %v", ErrProactiveRiskBlocked, fetchErr)
+		// block 只接收受控分类；未知风控按完整窗口处理。
+		var block *ProactiveBlock
+		if errors.As(fetchErr, &block) || errors.Is(fetchErr, ErrProactiveRiskBlocked) {
+			if block == nil {
+				block = &ProactiveBlock{Kind: "item_detail_risk_blocked", Seconds: 86400}
+			}
+			// blocked、saveErr 确认本次阻断已持久化，不在失败时伪造成功记录。
+			blocked, saveErr := s.recordProactiveRiskBlock(ctx, req.userID, req.accountID, req.itemID, sellerID, req.requestKey, block.Kind)
+			if saveErr != nil {
+				return "", selfUserID, nil, ErrProactiveUnavailable
+			}
+			return "", selfUserID, &blocked, block
 		}
-		return "", selfUserID, nil, fmt.Errorf("%w: %v", ErrProactiveSellerLookup, fetchErr)
+		return "", selfUserID, nil, ErrProactiveSellerLookup
 	}
 	sellerID = normalizeGoofishID(fetchedSellerID)
 	if sellerID == "" {
@@ -332,11 +359,10 @@ func (s *Service) sendProactiveFirstMessage(ctx context.Context, req normalizedP
 		if createErr != nil {
 			// failureStatus 与 errorKind 按是否风控/平台拒绝分类落库。
 			failureStatus, errorKind := classifyProactiveFailure(createErr, "session_create_failed")
-			s.updateProactiveStatus(ctx, reserved.ID, failureStatus, "", "", errorKind)
 			if failureStatus == ProactiveStatusBlockedRisk {
-				return StartProactiveChatResult{Record: withProactiveStatus(reserved, failureStatus, "", "", errorKind)},
-					fmt.Errorf("%w: %v", ErrProactiveRiskBlocked, createErr)
+				return s.persistProactiveBlock(ctx, reserved, "", "", false, errorKind)
 			}
+			s.updateProactiveStatus(ctx, reserved.ID, failureStatus, "", "", errorKind)
 			return StartProactiveChatResult{Record: withProactiveStatus(reserved, failureStatus, "", "", errorKind)},
 				fmt.Errorf("%w: %v", ErrProactiveSessionCreate, createErr)
 		}
@@ -394,6 +420,9 @@ func (s *Service) handleProactiveSendFailure(ctx context.Context, reserved Proac
 	}
 	// failureStatus 与 errorKind 决定是否触发账号级熔断或计入频控配额。
 	failureStatus, errorKind := classifyProactiveFailure(sendErr, "send_failed")
+	if failureStatus == ProactiveStatusBlockedRisk {
+		return s.persistProactiveBlock(ctx, reserved, chatID, msgKey, foundExisting, errorKind)
+	}
 	s.updateProactiveStatus(ctx, reserved.ID, failureStatus, chatID, msgKey, errorKind)
 	return StartProactiveChatResult{
 		Record:  withProactiveStatus(reserved, failureStatus, chatID, msgKey, errorKind),
@@ -426,6 +455,16 @@ func (s *Service) StartProactiveChat(ctx context.Context, input StartProactiveCh
 	// existingRecord、getErr 先行检查 request_key 幂等，避免重复读取平台商品详情。
 	existingRecord, getErr := cfg.Store.GetByRequestKey(ctx, req.userID, req.requestKey)
 	if getErr == nil {
+		if existingRecord.Status == ProactiveStatusBlockedRisk {
+			if existingRecord.AccountID != req.accountID || existingRecord.ItemID != req.itemID {
+				return StartProactiveChatResult{}, ErrProactiveInvalid
+			}
+			// blockErr 按当前时间重算剩余阻断，过期的失败键也不能当作发送成功。
+			if blockErr := cfg.Store.CheckQuota(ctx, req.accountID, cfg.Now().UTC().Unix()); blockErr != nil {
+				return StartProactiveChatResult{Record: existingRecord}, blockErr
+			}
+			return StartProactiveChatResult{}, ErrProactiveDuplicate
+		}
 		return StartProactiveChatResult{
 			Record:           existingRecord,
 			Reused:           existingRecord.Status == ProactiveStatusReused,
@@ -508,28 +547,33 @@ func isReusableProactiveSession(session Session, targetSellerID string) bool {
 }
 
 // recordProactiveRiskBlock 在独立有界上下文内写入前置阶段的风控熔断记录，并返回落库后的摘要。
-func (s *Service) recordProactiveRiskBlock(ctx context.Context, userID int64, accountID, itemID, sellerID, requestKey, errorKind string) ProactiveOutreachRecord {
-	if s == nil || s.proactive == nil || s.proactive.Store == nil {
-		return ProactiveOutreachRecord{}
-	}
+func (s *Service) recordProactiveRiskBlock(ctx context.Context, userID int64, accountID, itemID, sellerID, requestKey, errorKind string) (ProactiveOutreachRecord, error) {
 	// statusCtx、cancel 为熔断落库提供独立五秒窗口。
 	statusCtx, cancel := outgoingStatusContext(ctx)
 	defer cancel()
 	// nowUnix 是熔断记录写入时间戳（Unix 秒）。
 	nowUnix := s.proactive.Now().UTC().Unix()
-	// rec、err 保存持久化熔断记录的结果。
-	rec, err := s.proactive.Store.RecordRiskBlock(statusCtx, ProactiveOutreachRiskBlockInput{
+	return s.proactive.Store.RecordRiskBlock(statusCtx, ProactiveOutreachRiskBlockInput{
 		UserID: userID, AccountID: accountID, ItemID: itemID, SellerID: sellerID,
 		RequestKey: requestKey, ErrorKind: errorKind, NowUnix: nowUnix,
 	})
-	if err != nil {
-		return ProactiveOutreachRecord{
-			UserID: userID, AccountID: accountID, ItemID: itemID, SellerID: sellerID,
-			RequestKey: requestKey, Status: ProactiveStatusBlockedRisk, ErrorKind: errorKind,
-			CreatedAtUnix: nowUnix, UpdatedAtUnix: nowUnix,
-		}
+
+}
+
+// persistProactiveBlock 仅在建会或首发阻断写入成功后返回完整冷却时间，写入失败仍保留会话供人工核对。
+func (s *Service) persistProactiveBlock(ctx context.Context, reserved ProactiveOutreachRecord, chatID, messageKey string, reused bool, kind string) (StartProactiveChatResult, error) {
+	// statusCtx、cancel 将阻断写入与请求取消解耦，限制数据库等待时间。
+	statusCtx, cancel := outgoingStatusContext(ctx)
+	defer cancel()
+	// result 初始状态仍为预留，未确认持久化之前不能宣称账号已熔断。
+	result := StartProactiveChatResult{Record: reserved, Reused: reused}
+	result.Record.ChatID = normalizeGoofishID(chatID)
+	// saveErr 表示平台已拒绝但本地未能记录阻断。
+	if saveErr := s.proactive.Store.UpdateStatus(statusCtx, reserved.ID, ProactiveStatusBlockedRisk, result.Record.ChatID, messageKey, kind, s.proactive.Now().UTC().Unix()); saveErr != nil {
+		return result, ErrProactiveUnavailable
 	}
-	return rec
+	result.Record = withProactiveStatus(result.Record, ProactiveStatusBlockedRisk, "", messageKey, kind)
+	return result, &ProactiveBlock{Kind: kind, Seconds: 86400}
 }
 
 // updateProactiveStatus 在有界上下文内回写主动开聊记录状态，避免请求取消后卡死在 reserved。
@@ -546,6 +590,11 @@ func (s *Service) updateProactiveStatus(ctx context.Context, id int64, status, c
 // classifyProactiveFailure 将风控/会话失效归类为 blocked_risk，将平台明确拒绝归类为计入频控的 platform_rejected。
 func classifyProactiveFailure(err error, defaultKind string) (string, string) {
 	if errors.Is(err, ErrProactiveRiskBlocked) {
+		// block 只保留已知登录失效分类，其他错误一律不透传外部内容。
+		var block *ProactiveBlock
+		if errors.As(err, &block) && block.Kind == "session_expired" {
+			return ProactiveStatusBlockedRisk, "session_expired"
+		}
 		return ProactiveStatusBlockedRisk, "risk_blocked"
 	}
 	if errors.Is(err, ErrSendRejected) {

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	chatapp "xianyu-go/internal/application/chat"
 	"xianyu-go/internal/browser"
@@ -84,8 +86,12 @@ type BrowserSessionCreator struct {
 	cookies proactiveAccountCookieLoader
 	// opener 提供隔离临时 BrowserContext 打开商品页并提取 chat_id 的能力。
 	opener proactiveBrowserOpener
-	// mu 串行化破冰请求，避免并发抢占本机 Chromium 资源。
-	mu sync.Mutex
+	// once 仅在首次使用时初始化串行队列，兼容测试直接构造。
+	once sync.Once
+	// slot 由当前创建请求占用，退出归还；队列随创建器回收，不关闭。
+	slot chan struct{}
+	// logger 复用浏览器管理器的脱敏日志出口。
+	logger *slog.Logger
 }
 
 // NewBrowserSessionCreator 构造绑定主数据库与浏览器管理器的内置主动开聊会话创建器。
@@ -96,6 +102,7 @@ func NewBrowserSessionCreator(store *db.Store, bm *browser.Manager) *BrowserSess
 	return &BrowserSessionCreator{
 		cookies: storeAccountCookieLoader{store: store},
 		opener:  bm,
+		logger:  bm.ProactiveLogger(),
 	}
 }
 
@@ -124,21 +131,45 @@ func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, it
 	if trimmedAccountID == "" || trimmedItemID == "" {
 		return "", fmt.Errorf("%w: 缺少账号或商品标识", ErrBrowserSessionUnavailable)
 	}
-	// 先加串行互斥锁再检查取消状态，避免并发创建多个临时 Chromium 实例。
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	// started 统计排队和本地读取耗时。
+	started := time.Now()
+	// ctx、cancel 将队列等待计入同一个总预算。
+	ctx, cancel := context.WithTimeout(ctx, browser.ProactiveTimeout())
+	defer cancel()
+	// logStage 只接收固定阶段 stage 和结果 result。
+	logStage := func(stage, result string) {
+		if c.logger != nil {
+			// deadline 取父请求与配置中较早的截止时间。
+			deadline, _ := ctx.Deadline()
+			c.logger.InfoContext(ctx, "主动开聊", "stage", stage, "elapsed_ms", time.Since(started).Milliseconds(), "remaining_ms", max(0, time.Until(deadline).Milliseconds()), "result", result)
+		}
+	}
+	logStage("queue_wait", "start")
+	// 每个创建器只有一个浏览器操作名额。
+	c.once.Do(func() { c.slot = make(chan struct{}, 1) })
+	select {
+	case c.slot <- struct{}{}:
+		// 所有退出路径都归还名额。
+		defer func() { <-c.slot }()
+	case <-ctx.Done():
+		logStage("queue_wait", "interrupted")
+		return "", fmt.Errorf("%w: queue_wait: %w", ErrBrowserSessionUnavailable, ctx.Err())
+	}
 	// cancelErr 防止已取消或等待锁期间超时的请求继续启动浏览器。
 	if cancelErr := ctx.Err(); cancelErr != nil {
 		return "", fmt.Errorf("%w: %v", ErrBrowserSessionUnavailable, cancelErr)
 	}
+	logStage("credential_read", "start")
 	// creds、loadErr 从主数据库加载账号当前有效 Cookie 与可选完整域快照。
 	creds, loadErr := c.cookies.loadAccountCookies(ctx, trimmedAccountID)
 	if loadErr != nil {
-		return "", loadErr
+		logStage("credential_read", "failed")
+		return "", ErrBrowserSessionUnavailable
 	}
 	if strings.TrimSpace(creds.header) == "" && len(creds.snapshot) == 0 {
-		return "", fmt.Errorf("%w: %w: 账号缺少有效登录 Cookie", chatapp.ErrProactiveRiskBlocked, ErrBrowserSessionAuthExpired)
+		return "", mapBrowserSessionError(browser.ErrProactiveAuthExpired)
 	}
+	logStage("credential_read", "ok")
 	// rawChatID、openErr 调用内置 Playwright 在隔离上下文中创建会话并提取 chat_id。
 	rawChatID, openErr := c.opener.CreateProactiveChatSession(ctx, browser.ProactiveSessionRequest{
 		ItemID:         trimmedItemID,
@@ -159,10 +190,14 @@ func (c *BrowserSessionCreator) CreateSession(ctx context.Context, accountID, it
 // mapBrowserSessionError 将内置浏览器返回的登录失效、风控拦截与其他异常映射为标准应用层错误。
 func mapBrowserSessionError(err error) error {
 	if errors.Is(err, browser.ErrProactiveAuthExpired) {
-		return fmt.Errorf("%w: %w", chatapp.ErrProactiveRiskBlocked, ErrBrowserSessionAuthExpired)
+		return errors.Join(&chatapp.ProactiveBlock{Kind: "session_expired", Seconds: db.ProactiveChatRiskCooldownSeconds}, ErrBrowserSessionAuthExpired)
 	}
 	if errors.Is(err, browser.ErrProactiveRiskBlocked) {
 		return fmt.Errorf("%w: %w", chatapp.ErrProactiveRiskBlocked, ErrBrowserSessionRiskBlocked)
 	}
-	return fmt.Errorf("%w: %v", ErrBrowserSessionUnavailable, err)
+	// 浏览器原始错误可能包含请求地址、页面文本或凭据，不透传给上层。
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.Join(ErrBrowserSessionUnavailable, context.DeadlineExceeded)
+	}
+	return ErrBrowserSessionUnavailable
 }

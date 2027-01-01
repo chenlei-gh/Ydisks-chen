@@ -77,7 +77,7 @@ func TestChatItemSellerReaderSuccessAndRiskMapping(t *testing.T) {
 	// latest、loadErr 复核更新后的 Cookie 已持久化。
 	latest, loadErr := store.Cookies.GetCookiePlatformRuntimeData(ctx, "acc-1")
 	if loadErr != nil || latest.Value != "old_cookie=2" {
-		t.Fatalf("期望 Cookie 已乐观写回: value=%q err=%v", latest.Value, loadErr)
+		t.Fatal("期望 Cookie 已乐观写回")
 	}
 
 	// riskClient 模拟风控验证错误。
@@ -86,6 +86,35 @@ func TestChatItemSellerReaderSuccessAndRiskMapping(t *testing.T) {
 	}
 	// riskReader 验证风控错误被映射为 chatapp.ErrProactiveRiskBlocked 且不泄露 Cookie。
 	riskReader := NewChatItemSellerReader(store, func() mtop.Client { return riskClient })
+	// busy 模拟仅有拥堵文案的结构化返回。
+	busy := &mtop.RiskVerificationError{Ret: []string{"RGV587_ERROR::SM::被挤爆，请稍后重试"}}
+	// original 保存原风控样例以继续验证未知风控不降级。
+	original := riskClient.err
+	riskClient.err = busy
+	// busyErr 单一明确拥堵只触发短冷却。
+	if _, busyErr := riskReader.FetchSellerID(ctx, "acc-1", "item-busy"); !errors.Is(busyErr, chatapp.ErrProactiveRateLimited) {
+		t.Fatal("未区分详情拥堵")
+	}
+	busy.Ret = []string{"RGV587_ERROR::SM::哎哟喂,被挤爆啦,请稍后重试"}
+	// actualErr 用真实文案的标点样式验证纯拥堵只停止本次请求并返回短冷却。
+	_, actualErr := riskReader.FetchSellerID(ctx, "acc-1", "item-busy")
+	// block 验证调用方收到的原因及秒数，不输出平台原文。
+	var block *chatapp.ProactiveBlock
+	if !errors.As(actualErr, &block) || block.Kind != "detail_busy" || block.Seconds != 300 || riskClient.calls != 2 {
+		t.Fatal("单条明确拥堵应返回 300 秒冷却，且每次只请求一次")
+	}
+	busy.VerificationURL = "https://example.invalid/verify?private=redaction-marker"
+	// verifyErr 有验证链接时即使文案相同也必须长熔断且不回显地址。
+	if _, verifyErr := riskReader.FetchSellerID(ctx, "acc-1", "item-check"); !errors.Is(verifyErr, chatapp.ErrProactiveRiskBlocked) || strings.Contains(verifyErr.Error(), "redaction-marker") {
+		t.Fatal("验证错误降级或泄露")
+	}
+	busy.VerificationURL = ""
+	busy.Ret = append(busy.Ret, "RGV587_ERROR::SM::安全验证")
+	// mixedErr 确认混合错误不会因第一条是拥堵而缩短阻断。
+	if _, mixedErr := riskReader.FetchSellerID(ctx, "acc-1", "item-check"); !errors.Is(mixedErr, chatapp.ErrProactiveRiskBlocked) {
+		t.Fatal("混合错误不应降级")
+	}
+	riskClient.err = original
 	// riskErr 保存风控验证拦截经适配器映射后的错误。
 	if _, riskErr := riskReader.FetchSellerID(ctx, "acc-1", "item-2"); !errors.Is(riskErr, chatapp.ErrProactiveRiskBlocked) || strings.Contains(riskErr.Error(), "old_cookie") {
 		t.Fatalf("期望风控映射且无凭证泄露: err=%v", riskErr)

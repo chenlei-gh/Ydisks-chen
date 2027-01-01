@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	chatapp "xianyu-go/internal/application/chat"
@@ -122,8 +123,20 @@ func (s *Server) writeProactiveChatError(w http.ResponseWriter, r *http.Request,
 	writeError := func(status int, code, message string) {
 		// normalizedChatID 是去除首尾空白后的会话标识。
 		normalizedChatID := strings.TrimSpace(chatID)
+		// details 沿用错误包可选详情，保留首发失败后的会话标识。
+		details := map[string]any{}
 		if normalizedChatID != "" {
-			httpapi.WriteErrorDetails(w, status, code, message, "", map[string]any{"chat_id": normalizedChatID})
+			details["chat_id"] = normalizedChatID
+		}
+		// block 只携带应用层脱敏原因及剩余秒数，不回显原始错误。
+		var block *chatapp.ProactiveBlock
+		if errors.As(err, &block) && block.Seconds > 0 {
+			details["error_kind"] = block.Kind
+			details["retry_after_seconds"] = block.Seconds
+			w.Header().Set("Retry-After", strconv.FormatInt(block.Seconds, 10))
+		}
+		if len(details) > 0 {
+			httpapi.WriteErrorDetails(w, status, code, message, "", details)
 			return
 		}
 		writeErrCode(w, status, code, message, "")
@@ -140,7 +153,7 @@ func (s *Server) writeProactiveChatError(w http.ResponseWriter, r *http.Request,
 	case errors.Is(err, chatapp.ErrProactiveRateLimited):
 		writeError(http.StatusTooManyRequests, "chat_proactive_rate_limited", "主动开聊触发冷却或配额上限，请稍后再试")
 	case errors.Is(err, chatapp.ErrProactiveRiskBlocked):
-		_ = s.recoverExpiredSession(r.Context(), strings.TrimSpace(accountID), err)
+		// 熔断只返回状态，不触发额外平台访问。
 		writeError(http.StatusTooManyRequests, "chat_proactive_risk_blocked", "触发平台风控或会话失效，已暂停该账号主动开聊")
 	case errors.Is(err, chatapp.ErrSessionCreatorUnavailable):
 		writeError(http.StatusServiceUnavailable, "chat_session_creator_unavailable", "新建闲鱼会话能力尚未接入，且未找到可复用的已有会话")

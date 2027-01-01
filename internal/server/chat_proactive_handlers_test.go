@@ -11,6 +11,18 @@ import (
 	chatapp "xianyu-go/internal/application/chat"
 )
 
+// TestProactiveBlockDetails 验证阻断响应保留会话提示和标准等待时间。
+func TestProactiveBlockDetails(t *testing.T) {
+	// response 只捕获内存响应，不连接平台。
+	response := httptest.NewRecorder()
+	(&Server{}).writeProactiveChatError(response, httptest.NewRequest(http.MethodPost, "/", nil), "", "test-chat", &chatapp.ProactiveBlock{Kind: "session_expired", Seconds: 42})
+	// body 保存统一错误包，核对既有和新增详情共存。
+	body := response.Body.String()
+	if response.Code != 429 || response.Header().Get("Retry-After") != "42" || !strings.Contains(body, `"retry_after_seconds":42`) || !strings.Contains(body, `"error_kind":"session_expired"`) || !strings.Contains(body, "test-chat") {
+		t.Fatal("熔断响应详情不完整")
+	}
+}
+
 // proactiveChatHandlerPort 在测试默认聊天端口上实现主动开聊扩展接口。
 type proactiveChatHandlerPort struct {
 	// contractChatPort 提供无关聊天端口的默认实现。

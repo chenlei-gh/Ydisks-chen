@@ -79,10 +79,21 @@ func (r *ChatItemSellerReader) FetchSellerID(ctx context.Context, accountID, ite
 	persistErr := r.persistCookies(ctx, initial, session, updatedCookies)
 	if fetchErr != nil {
 		if mtop.IsRiskVerificationErr(fetchErr) || mtop.IsSessionExpiredErr(fetchErr) {
-			if persistErr != nil {
-				return "", errors.Join(fmt.Errorf("%w: %v", chatapp.ErrProactiveRiskBlocked, fetchErr), persistErr)
+			// risk 仅使用结构化返回码分类，验证链接、混合错误及未知文案不降级。
+			var risk *mtop.RiskVerificationError
+			if mtop.IsSessionExpiredErr(fetchErr) {
+				return "", &chatapp.ProactiveBlock{Kind: "session_expired", Seconds: db.ProactiveChatRiskCooldownSeconds}
 			}
-			return "", fmt.Errorf("%w: %v", chatapp.ErrProactiveRiskBlocked, fetchErr)
+			if persistErr == nil && errors.As(fetchErr, &risk) && risk != nil && risk.VerificationURL == "" && len(risk.Ret) == 1 {
+				// code 只允许明确的拥堵提示，不能仅凭 RGV587 判定短暂限流。
+				code := strings.TrimRight(strings.TrimSpace(risk.Ret[0]), "！!。")
+				switch code {
+				case "RGV587_ERROR::SM::哎哟喂,被挤爆啦,请稍后重试",
+					"RGV587_ERROR::SM::被挤爆，请稍后重试", "RGV587_ERROR::SM::被挤爆了，请稍后重试", "RGV587_ERROR::被挤爆，请稍后重试":
+					return "", &chatapp.ProactiveBlock{Kind: "detail_busy", Seconds: 300}
+				}
+			}
+			return "", chatapp.ErrProactiveRiskBlocked
 		}
 		if persistErr != nil {
 			return "", errors.Join(fetchErr, persistErr)
@@ -320,7 +331,18 @@ func mapProactiveQuotaError(err error) error {
 	case errors.Is(err, db.ErrProactiveChatDuplicate):
 		return fmt.Errorf("%w: %v", chatapp.ErrProactiveDuplicate, err)
 	case errors.Is(err, db.ErrProactiveChatRiskBlocked):
-		return fmt.Errorf("%w: %v", chatapp.ErrProactiveRiskBlocked, err)
+		// block 的原始分类可能来自历史数据，禁止直接回显。
+		var block *db.ProactiveChatBlock
+		if !errors.As(err, &block) {
+			return chatapp.ErrProactiveRiskBlocked
+		}
+		// kind 仅放行受控业务分类。
+		kind := "risk_blocked"
+		switch block.Kind {
+		case "detail_busy", "session_expired", "item_detail_risk_blocked", "risk_verification":
+			kind = block.Kind
+		}
+		return &chatapp.ProactiveBlock{Kind: kind, Seconds: block.Seconds}
 	case errors.Is(err, db.ErrProactiveChatCooldown),
 		errors.Is(err, db.ErrProactiveChatHourlyLimit),
 		errors.Is(err, db.ErrProactiveChatDailyLimit):

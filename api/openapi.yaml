@@ -2905,7 +2905,13 @@ paths:
         '401': {description: 未登录, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '403': {description: 无权操作该执行账号, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '409': {description: 目标重复开聊或账号离线, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
-        '429': {description: 触发冷却、配额上限或风控熔断, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '429':
+          description: 触发冷却、配额上限或风控熔断。持久阻断时 details.error_kind 为脱敏原因，details.retry_after_seconds 为剩余秒数。
+          headers:
+            Retry-After:
+              description: 持久阻断剩余秒数
+              schema: {type: integer, minimum: 1}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
         '500': {description: 平台已发送但本地状态保存失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '502': {description: 平台详情读取、建会或发信失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '503': {description: 主动开聊未启用或新建会话能力尚未接入, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}

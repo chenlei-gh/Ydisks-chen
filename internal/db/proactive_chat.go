@@ -214,20 +214,36 @@ type proactiveQuotaQueryRow interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// checkProactiveAccountLimits 校验账号级 24 小时风控熔断、冷却间隔、滚动 1 小时和滚动 24 小时上限。
+// ProactiveChatBlock 携带持久化阻断的原因及剩余窗口，不包含账号标识。
+type ProactiveChatBlock struct {
+	// Kind 仅用于适配层白名单映射，不直接展示数据库内容。
+	Kind string
+	// Seconds 是按调用方时钟计算的剩余秒数。
+	Seconds int64
+}
+
+// Error 仅返回固定描述，避免日志泄露历史分类内容。
+func (b *ProactiveChatBlock) Error() string { return ErrProactiveChatRiskBlocked.Error() }
+
+// Unwrap 使预检和事务内复查保留原有阻断优先级。
+func (b *ProactiveChatBlock) Unwrap() error { return ErrProactiveChatRiskBlocked }
+
+// checkProactiveAccountLimits 优先检查最晚到期的账号阻断，再检查普通冷却及滚动配额。
 func checkProactiveAccountLimits(ctx context.Context, q proactiveQuotaQueryRow, cookieID string, nowUnix int64, policy ProactiveChatPolicy) error {
-	// riskSinceUnix 是熔断检查窗口起点（Unix 秒）。
-	riskSinceUnix := nowUnix - policy.RiskCooldownSeconds
-	// riskCount 保存窗口内触发风控或会话失效熔断的记录数。
-	var riskCount int
-	// scanErr 保存风控熔断计数查询的扫描错误。
-	if scanErr := q.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM proactive_chat_outreach WHERE cookie_id=? AND status=? AND updated_at_unix>=?`,
-		cookieID, ProactiveChatStatusBlockedRisk, riskSinceUnix).Scan(&riskCount); scanErr != nil {
+	// block 保存最晚到期的原因和剩余窗口，避免较新的拥堵记录遮蔽验证熔断。
+	var block ProactiveChatBlock
+	// scanErr 区分无历史阻断和无法确认账号状态的数据库故障。
+	scanErr := q.QueryRowContext(ctx, `SELECT COALESCE(error_kind,''), updated_at_unix +
+ CASE WHEN error_kind='detail_busy' THEN 300 ELSE ? END AS expires_at
+ FROM proactive_chat_outreach WHERE cookie_id=? AND status=? AND updated_at_unix>?
+ ORDER BY expires_at DESC, id DESC LIMIT 1`, policy.RiskCooldownSeconds, cookieID, ProactiveChatStatusBlockedRisk,
+		nowUnix-max(policy.RiskCooldownSeconds, 300)).Scan(&block.Kind, &block.Seconds)
+	if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
 		return fmt.Errorf("检查主动开聊风控熔断失败: %w", scanErr)
 	}
-	if riskCount > 0 {
-		return ErrProactiveChatRiskBlocked
+	if block.Seconds > nowUnix {
+		block.Seconds -= nowUnix
+		return &block
 	}
 	// latestCreated 保存同账号最近一次占用配额（含已被平台拒绝）的主动开聊时间（Unix 秒）。
 	var latestCreated sql.NullInt64
@@ -322,6 +338,11 @@ func (r *ProactiveChatOutreach) RecordRiskBlock(ctx context.Context, input Proac
 		`SELECT `+proactiveChatColumns+` FROM proactive_chat_outreach WHERE user_id=? AND request_key=?`,
 		input.UserID, requestKey))
 	if existingErr == nil {
+		// 同键并发不得覆盖正常发送记录、其他目标或将长熔断缩短为拥堵冷却。
+		if existing.CookieID != cookieID || existing.ItemID != itemID || existing.Status != ProactiveChatStatusBlockedRisk ||
+			(errorKind == "detail_busy" && existing.ErrorKind != "detail_busy") {
+			return ProactiveChatRecord{}, ErrProactiveChatDuplicate
+		}
 		// updateErr 将已有记录更新为 blocked_risk 并刷新熔断窗口起点。
 		if _, updateErr := tx.ExecContext(ctx,
 			`UPDATE proactive_chat_outreach SET status=?, seller_id=CASE WHEN ?<>'' THEN ? ELSE seller_id END, error_kind=?, updated_at_unix=? WHERE id=?`,

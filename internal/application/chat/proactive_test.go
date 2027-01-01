@@ -158,8 +158,10 @@ type fakeProactiveStore struct {
 	records       map[string]ProactiveOutreachRecord
 	reserves      int
 	checkQuotaErr error
-	riskBlocks    []ProactiveOutreachRiskBlockInput
-	last          ProactiveOutreachRecord
+	// updateErr 模拟预留后无法写入阻断状态的数据库故障。
+	updateErr  error
+	riskBlocks []ProactiveOutreachRiskBlockInput
+	last       ProactiveOutreachRecord
 }
 
 // CheckQuota 模拟调用平台前的前置风控熔断与频控只读检查。
@@ -212,6 +214,9 @@ func (s *fakeProactiveStore) Reserve(_ context.Context, input ProactiveOutreachR
 
 // UpdateStatus 更新模拟记录状态。
 func (s *fakeProactiveStore) UpdateStatus(_ context.Context, id int64, status, chatID, messageKey, errorKind string, nowUnix int64) error {
+	if s.updateErr != nil {
+		return s.updateErr
+	}
 	for key /* rec 是当前遍历的记录。 */, rec := range s.records {
 		if rec.ID == id {
 			rec.Status = status
@@ -304,7 +309,9 @@ func TestStartProactiveChatCreatorRiskAndUncertain(t *testing.T) {
 	// store 是风控与不确定状态测试共用的模拟仓储。
 	store := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
 	// creator 是模拟返回风控拦截的会话创建器。
-	creator := &fakeSessionCreator{err: ErrProactiveRiskBlocked}
+	creator := &fakeSessionCreator{err: &ProactiveBlock{Kind: "session_expired", Seconds: 86400}}
+	// block 对应建会触发的首次阻断，不能等下一次请求才返回期限。
+	var block *ProactiveBlock
 	// outgoing 是模拟本地外发消息仓储。
 	outgoing := &fakeProactiveOutgoing{}
 	// sender 是模拟平台消息发送器。
@@ -320,7 +327,7 @@ func TestStartProactiveChatCreatorRiskAndUncertain(t *testing.T) {
 	// err 保存建会触发风控时的返回错误。
 	if _, err := riskService.StartProactiveChat(context.Background(), StartProactiveChatInput{
 		UserID: 1, AccountID: "acc-1", ItemID: "item-1", SellerID: "seller-1", RequestKey: "req-risk", Text: "你好",
-	}); !errors.Is(err, ErrProactiveRiskBlocked) || store.last.Status != ProactiveStatusBlockedRisk {
+	}); !errors.Is(err, ErrProactiveRiskBlocked) || store.last.Status != ProactiveStatusBlockedRisk || !errors.As(err, &block) || block.Seconds != 86400 || store.last.ErrorKind != "session_expired" {
 		t.Fatalf("期望风控熔断落库: err=%v status=%s", err, store.last.Status)
 	}
 	// uncertainSender 模拟发信结果不确定。
@@ -364,6 +371,34 @@ func TestStartProactiveChatPrecheckSkipsSellerLookupAndPersistsRisk(t *testing.T
 		t.Fatalf("命中限流时应跳过详情请求: err=%v sellerCalls=%d", limitedErr, seller.calls)
 	}
 
+	// supplied 模拟已提供目标的请求，账号阻断必须优先于详情与会话操作。
+	supplied := StartProactiveChatInput{UserID: 1, AccountID: "acc-1", ItemID: "item-1", SellerID: "seller-1", RequestKey: "req-supplied", Text: "你好"}
+	limitedStore.checkQuotaErr = &ProactiveBlock{Kind: "session_expired", Seconds: 42}
+	// blockedErr 应完整保留预检倒计时。
+	if _, blockedErr := limitedSvc.StartProactiveChat(context.Background(), supplied); blockedErr != limitedStore.checkQuotaErr || seller.calls != 0 {
+		t.Fatal("传入卖家时未保留账号阻断")
+	}
+	limitedStore.checkQuotaErr = nil
+	// nextErr 应到达未装配会话端口分支，不能重新查询详情。
+	if _, nextErr := limitedSvc.StartProactiveChat(context.Background(), supplied); !errors.Is(nextErr, ErrSessionCreatorUnavailable) || seller.calls != 0 {
+		t.Fatal("提供卖家后不应调用详情")
+	}
+	seller.err = &ProactiveBlock{Kind: "detail_busy", Seconds: 300}
+	supplied.SellerID = ""
+	// busyErr 对应单次详情拥堵，不应预留发信配额。
+	if _, busyErr := limitedSvc.StartProactiveChat(context.Background(), supplied); !errors.Is(busyErr, ErrProactiveRateLimited) || limitedStore.last.ErrorKind != "detail_busy" || seller.calls != 1 || limitedStore.reserves != 0 {
+		t.Fatal("详情拥堵应持久化短冷却并停止")
+	}
+	limitedStore.checkQuotaErr = &ProactiveBlock{Kind: "detail_busy", Seconds: 21}
+	// replayErr 应按当前时间返回阻断，不重复读取详情或返回成功。
+	if _, replayErr := limitedSvc.StartProactiveChat(context.Background(), supplied); replayErr != limitedStore.checkQuotaErr || seller.calls != 1 {
+		t.Fatal("阻断键重放未返回当前阻断")
+	}
+	limitedStore.checkQuotaErr = nil
+	// expiredErr 防止已过期的阻断键被复用或伪报成功。
+	if _, expiredErr := limitedSvc.StartProactiveChat(context.Background(), supplied); !errors.Is(expiredErr, ErrProactiveDuplicate) {
+		t.Fatal("历史失败记录不应作为成功回放")
+	}
 	// riskStore 记录详情触发风控时的落库调用。
 	riskStore := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
 	// riskSeller 模拟详情接口触发风控。
@@ -477,8 +512,19 @@ func TestStartProactiveChatSendRejectedAndRiskKeepChatID(t *testing.T) {
 	riskRes, riskErr := riskSvc.StartProactiveChat(context.Background(), StartProactiveChatInput{
 		UserID: 1, AccountID: "acc-1", ItemID: "item-risk", SellerID: "seller-risk", RequestKey: "req-send-risk", Text: "你好",
 	})
-	if !errors.Is(riskErr, ErrProactiveRiskBlocked) || riskRes.Record.ChatID != "cid-risk-keep" ||
+	// block 校验首次发信被拒时的结构化原因和冷却时间。
+	var block *ProactiveBlock
+	if !errors.As(riskErr, &block) || block.Seconds != 86400 || block.Kind != "risk_blocked" ||
+		!errors.Is(riskErr, ErrProactiveRiskBlocked) || riskRes.Record.ChatID != "cid-risk-keep" ||
 		store.last.Status != ProactiveStatusBlockedRisk {
 		t.Fatalf("发信风控应落库 blocked_risk 并保留 ChatID: res=%+v last=%+v err=%v", riskRes, store.last, riskErr)
+	}
+	store.updateErr = errors.New("模拟写入失败")
+	// failed、saveErr 验证写入失败不能误报阻断已生效，也不能丢失会话。
+	failed, saveErr := riskSvc.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-save", SellerID: "seller-save", RequestKey: "req-save", Text: "测试",
+	})
+	if !errors.Is(saveErr, ErrProactiveUnavailable) || failed.Record.ChatID != "cid-risk-keep" || failed.Record.Status == ProactiveStatusBlockedRisk {
+		t.Fatal("阻断写入失败未正确反馈")
 	}
 }

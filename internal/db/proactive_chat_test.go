@@ -169,6 +169,24 @@ func TestProactiveChatQuotaCheckRiskBlockAndNormalization(t *testing.T) {
 		t.Fatalf("platform_rejected 应计入冷却配额，实际: %v", cooldownErr)
 	}
 
+	// busy 是独立的拥堵记录，用于核对跨仓储实例剩余时间和到期边界。
+	busy := ProactiveChatRiskBlockInput{UserID: 1, CookieID: "acc-q", ItemID: "item-busy", RequestKey: "req-busy", ErrorKind: "detail_busy", NowUnix: baseUnix + 15}
+	// saveErr 验证冷却写入成功后再重建仓储。
+	if _, saveErr := store.ProactiveChat.RecordRiskBlock(ctx, busy); saveErr != nil {
+		t.Fatal(saveErr)
+	}
+	// reopened 不共享原仓储内存，所有期限必须来自数据库。
+	reopened := NewStore(database, dialect).ProactiveChat
+	// block 用于检查最晚到期记录的类型和剩余秒数。
+	var block *ProactiveChatBlock
+	// beforeErr 对应到期前一秒的预检。
+	if beforeErr := reopened.CheckQuota(ctx, "acc-q", baseUnix+314, ProactiveChatPolicy{}); !errors.As(beforeErr, &block) || block.Kind != "detail_busy" || block.Seconds != 1 {
+		t.Fatal("短冷却倒计时错误")
+	}
+	// afterErr 验证到期不多拦截一秒。
+	if afterErr := reopened.CheckQuota(ctx, "acc-q", baseUnix+315, ProactiveChatPolicy{}); afterErr != nil {
+		t.Fatal(afterErr)
+	}
 	// riskRec、riskErr 验证前置风控通过 RecordRiskBlock 立即落库熔断。
 	riskRec, riskErr := store.ProactiveChat.RecordRiskBlock(ctx, ProactiveChatRiskBlockInput{
 		UserID: 1, CookieID: "acc-q", ItemID: "item-risk", SellerID: "seller-risk@goofish",
@@ -180,6 +198,15 @@ func TestProactiveChatQuotaCheckRiskBlockAndNormalization(t *testing.T) {
 	// blockedErr 验证熔断记录写入后 CheckQuota 立即返回风控熔断。
 	if blockedErr := store.ProactiveChat.CheckQuota(ctx, "acc-q", baseUnix+25, ProactiveChatPolicy{}); !errors.Is(blockedErr, ErrProactiveChatRiskBlocked) {
 		t.Fatalf("期望 CheckQuota 返回风控熔断，实际: %v", blockedErr)
+	}
+	// mixedErr 验证短冷却与安全验证并存时仍按完整期限阻断。
+	if mixedErr := reopened.CheckQuota(ctx, "acc-q", baseUnix+25, ProactiveChatPolicy{}); !errors.As(mixedErr, &block) || block.Kind != "risk_verification" || block.Seconds != 86395 {
+		t.Fatal("安全验证熔断期限错误")
+	}
+	busy.RequestKey, busy.ItemID = "req-risk", "item-risk"
+	// conflictErr 防止并发响应把已经生效的验证阻断改成短冷却。
+	if _, conflictErr := store.ProactiveChat.RecordRiskBlock(ctx, busy); !errors.Is(conflictErr, ErrProactiveChatDuplicate) {
+		t.Fatal("短冷却不能覆盖安全验证")
 	}
 	// updatedRisk、updateRiskErr 验证相同 user_id + request_key 会更新既有熔断记录而非冲突失败。
 	updatedRisk, updateRiskErr := store.ProactiveChat.RecordRiskBlock(ctx, ProactiveChatRiskBlockInput{

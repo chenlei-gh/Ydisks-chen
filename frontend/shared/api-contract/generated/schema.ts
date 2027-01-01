@@ -12154,9 +12154,11 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description 触发冷却、配额上限或风控熔断 */
+            /** @description 触发冷却、配额上限或风控熔断。持久阻断时 details.error_kind 为脱敏原因，details.retry_after_seconds 为剩余秒数。 */
             429: {
                 headers: {
+                    /** @description 持久阻断剩余秒数 */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
