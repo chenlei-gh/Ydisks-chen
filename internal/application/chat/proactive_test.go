@@ -696,6 +696,14 @@ type fakeProactiveBlockClearerStore struct {
 	auditClearedCount int64
 	// auditNowUnix 记录最后一次审计写入的 Unix 秒时间戳。
 	auditNowUnix int64
+	// auditItems 保存预设返回的审计记录列表。
+	auditItems []ProactiveRiskBlockAuditRecord
+	// auditListErr 保存预设返回的审计查询错误。
+	auditListErr error
+	// lastAuditAccount 记录最后一次审计查询的账号标识。
+	lastAuditAccount string
+	// lastAuditLimit 记录最后一次审计查询的条数上限。
+	lastAuditLimit int
 }
 
 // ClearRiskBlock 记录账号标识并返回预设结果。
@@ -711,6 +719,16 @@ func (s *fakeProactiveBlockClearerStore) AppendRiskBlockResetAudit(_ context.Con
 	s.auditClearedCount = clearedCount
 	s.auditNowUnix = nowUnix
 	return nil
+}
+
+// ListRiskBlockResetAudits 记录查询参数并返回预设的审计记录或错误。
+func (s *fakeProactiveBlockClearerStore) ListRiskBlockResetAudits(_ context.Context, accountID string, limit int) ([]ProactiveRiskBlockAuditRecord, error) {
+	s.lastAuditAccount = accountID
+	s.lastAuditLimit = limit
+	if s.auditListErr != nil {
+		return nil, s.auditListErr
+	}
+	return s.auditItems, nil
 }
 
 // TestStartProactiveChatDetailBusyFallbackAndEscalate 验证 detail_busy 回退浏览器解析卖家、失败保持短冷却、命中真风控升级 24h 熔断及熔断期间不触发回退。
@@ -859,6 +877,51 @@ func TestClearProactiveRiskBlock(t *testing.T) {
 	}
 	if clearerStore.auditOperatorID != 42 || clearerStore.auditAccountID != "acc-reset" || clearerStore.auditClearedCount != 2 || clearerStore.auditNowUnix <= 0 {
 		t.Fatalf("审计参数转发异常: op=%d account=%q count=%d now=%d", clearerStore.auditOperatorID, clearerStore.auditAccountID, clearerStore.auditClearedCount, clearerStore.auditNowUnix)
+	}
+}
+
+// TestListProactiveRiskBlockResetAudits 验证审计查询的参数校验、能力缺失检测、limit 规范化及正常转发。
+func TestListProactiveRiskBlockResetAudits(t *testing.T) {
+	// unavailSvc 未装配支持 ListRiskBlockResetAudits 的仓储。
+	unavailSvc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{Store: &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}},
+	)
+	// unavailErr 接收未实现审计读取能力时返回的错误。
+	if _, unavailErr := unavailSvc.ListProactiveRiskBlockResetAudits(context.Background(), "acc-1", 10); !errors.Is(unavailErr, ErrProactiveUnavailable) {
+		t.Fatalf("未支持审计查询时应返回 ErrProactiveUnavailable，实际: %v", unavailErr)
+	}
+
+	// clearerStore 实现 ProactiveRiskBlockAuditReader。
+	clearerStore := &fakeProactiveBlockClearerStore{
+		fakeProactiveStore: &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}},
+		auditItems: []ProactiveRiskBlockAuditRecord{
+			{ID: 3, AccountID: "acc-audit", OperatorUserID: 9, ClearedCount: 1, CreatedAtUnix: 1700300000},
+		},
+	}
+	// svc 装配支持审计查询的仓储。
+	svc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{Store: clearerStore},
+	)
+	// invalidErr 校验空账号参数被拒绝。
+	if _, invalidErr := svc.ListProactiveRiskBlockResetAudits(context.Background(), "  ", 10); !errors.Is(invalidErr, ErrProactiveInvalid) {
+		t.Fatalf("空账号查询审计应返回 ErrProactiveInvalid，实际: %v", invalidErr)
+	}
+	// items、err 验证 limit <= 0 时默认按 50 规范化并修剪账号空白。
+	items, err := svc.ListProactiveRiskBlockResetAudits(context.Background(), " acc-audit ", 0)
+	if err != nil || len(items) != 1 || clearerStore.lastAuditAccount != "acc-audit" || clearerStore.lastAuditLimit != 50 {
+		t.Fatalf("审计查询默认 limit 规范化异常: items=%+v account=%q limit=%d err=%v", items, clearerStore.lastAuditAccount, clearerStore.lastAuditLimit, err)
+	}
+	// cappedItems、cappedErr 验证 limit > 200 时回退为默认值 50。
+	cappedItems, cappedErr := svc.ListProactiveRiskBlockResetAudits(context.Background(), "acc-audit", 999)
+	if cappedErr != nil || len(cappedItems) != 1 || clearerStore.lastAuditLimit != 50 {
+		t.Fatalf("审计查询越界回退异常: items=%+v limit=%d err=%v", cappedItems, clearerStore.lastAuditLimit, cappedErr)
+	}
+	// explicitItems、explicitErr 验证合法 limit 值原样透传。
+	explicitItems, explicitErr := svc.ListProactiveRiskBlockResetAudits(context.Background(), "acc-audit", 10)
+	if explicitErr != nil || len(explicitItems) != 1 || clearerStore.lastAuditLimit != 10 {
+		t.Fatalf("审计查询合法 limit 透传异常: items=%+v limit=%d err=%v", explicitItems, clearerStore.lastAuditLimit, explicitErr)
 	}
 }
 

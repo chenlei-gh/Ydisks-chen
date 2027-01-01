@@ -373,6 +373,31 @@ func (r ProactiveOutreachRepository) AppendRiskBlockResetAudit(ctx context.Conte
 	return r.store.ProactiveChat.AppendRiskBlockResetAudit(ctx, operatorUserID, accountID, clearedCount, nowUnix)
 }
 
+// ListRiskBlockResetAudits 按时间倒序查询指定账号最近的解除熔断操作审计记录。
+func (r ProactiveOutreachRepository) ListRiskBlockResetAudits(ctx context.Context, accountID string, limit int) ([]chatapp.ProactiveRiskBlockAuditRecord, error) {
+	if r.store == nil || r.store.ProactiveChat == nil {
+		return nil, chatapp.ErrProactiveUnavailable
+	}
+	// rows、err 读取数据库审计记录。
+	rows, err := r.store.ProactiveChat.ListRiskBlockResetAudits(ctx, accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	// out 保存转换后的应用层非敏感审计列表。
+	out := make([]chatapp.ProactiveRiskBlockAuditRecord, 0, len(rows))
+	// row 是单条数据库审计记录。
+	for _, row := range rows {
+		out = append(out, chatapp.ProactiveRiskBlockAuditRecord{
+			ID:             row.ID,
+			OperatorUserID: row.OperatorUserID,
+			AccountID:      row.CookieID,
+			ClearedCount:   row.ClearedCount,
+			CreatedAtUnix:  row.CreatedAtUnix,
+		})
+	}
+	return out, nil
+}
+
 // toProactiveChatAppRecord 将数据库记录转换为非敏感应用层模型。
 func toProactiveChatAppRecord(rec db.ProactiveChatRecord) chatapp.ProactiveOutreachRecord {
 	return chatapp.ProactiveOutreachRecord{

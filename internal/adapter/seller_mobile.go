@@ -89,7 +89,7 @@ func (a *Adapter) resolveSellerContextSession(ctx context.Context, accountID, ch
 
 // RecordSellerMobileReply 把一条已确认来源为卖家手机的人工文字回复写入 AI 会话历史，并按配置切换人工接管。
 // reply 是引擎已完成来源分类的自身回显；写入失败只返回错误供告警，绝不改变已经由平台确认的发送结果。
-// 接管只在 SELLER_MOBILE_TAKEOVER_ENABLED 显式开启且会话仍处于自动回复时执行；买家协会会话和缺失会话不写入、不接管。
+// 接管只在 SELLER_MOBILE_TAKEOVER_ENABLED 显式开启且会话仍处于自动回复时执行；买家侧会话和缺失会话不写入、不接管。
 func (a *Adapter) RecordSellerMobileReply(ctx context.Context, reply chatapp.SellerMobileReply) error {
 	// text 是去除首尾空白后的人工回复正文；空文本不是有效的人工回复。
 	text := strings.TrimSpace(reply.Text)
@@ -125,7 +125,7 @@ func (a *Adapter) RecordSellerMobileReply(ctx context.Context, reply chatapp.Sel
 
 // recordAutomationReplySummary 把一条本进程自动化出站消息的安全摘要写入 AI 会话历史，绝不写入原文。
 // 自动化发卡或发货模板的原文可能含卡密等敏感内容，因此这里只写入固定摘要。
-// accountID 和 chatID 定位作用域；买家协会会话和缺失会话不写入。返回的错误同样只用于告警。
+// accountID 和 chatID 定位作用域；买家侧会话和缺失会话不写入。返回的错误同样只用于告警。
 func (a *Adapter) recordAutomationReplySummary(ctx context.Context, accountID, chatID string) error {
 	// scope 是已通过归属、角色和商品校验的写入作用域；ok 为 false 时静默跳过。
 	scope, ok, err := a.resolveSellerContextSession(ctx, accountID, chatID)

@@ -192,6 +192,26 @@ type ProactiveRiskBlockAuditor interface {
 	AppendRiskBlockResetAudit(ctx context.Context, operatorUserID int64, accountID string, clearedCount, nowUnix int64) error
 }
 
+// ProactiveRiskBlockAuditRecord 表示一条非敏感的管理员解除主动开聊熔断审计记录。
+type ProactiveRiskBlockAuditRecord struct {
+	// ID 是审计记录主键。
+	ID int64
+	// OperatorUserID 是执行解除操作的用户 ID。
+	OperatorUserID int64
+	// AccountID 是被解除熔断的执行账号标识。
+	AccountID string
+	// ClearedCount 是本次实际解除的 blocked_risk 记录条数。
+	ClearedCount int64
+	// CreatedAtUnix 是操作审计写入的 Unix 秒时间戳。
+	CreatedAtUnix int64
+}
+
+// ProactiveRiskBlockAuditReader 定义按账号查询解除主动开聊熔断操作审计的可选最小端口。
+type ProactiveRiskBlockAuditReader interface {
+	// ListRiskBlockResetAudits 按时间倒序读取指定账号最近的解除熔断操作审计记录。
+	ListRiskBlockResetAudits(ctx context.Context, accountID string, limit int) ([]ProactiveRiskBlockAuditRecord, error)
+}
+
 // ProactiveSellerPageReader 定义详情接口遇短暂限流时通过浏览器打开商品页提取卖家 ID 的可选端口。
 type ProactiveSellerPageReader interface {
 	// ReadSellerIDFromItemPage 在隔离浏览器上下文打开商品页并安全提取卖家数字 ID。
@@ -734,4 +754,28 @@ func (s *Service) RecordProactiveRiskBlockResetAudit(ctx context.Context, operat
 	// nowUnix 是操作审计写入的时间戳（Unix 秒）。
 	nowUnix := s.proactive.Now().UTC().Unix()
 	return auditor.AppendRiskBlockResetAudit(statusCtx, operatorUserID, trimmedAccount, clearedCount, nowUnix)
+}
+
+// ListProactiveRiskBlockResetAudits 按时间倒序查询指定账号最近的解除主动开聊熔断审计记录。
+func (s *Service) ListProactiveRiskBlockResetAudits(ctx context.Context, accountID string, limit int) ([]ProactiveRiskBlockAuditRecord, error) {
+	// trimmedAccount 是去除首尾空白后的目标执行账号标识。
+	trimmedAccount := strings.TrimSpace(accountID)
+	if trimmedAccount == "" {
+		return nil, ErrProactiveInvalid
+	}
+	if s == nil || s.proactive == nil || s.proactive.Store == nil {
+		return nil, ErrProactiveUnavailable
+	}
+	// reader 是支持查询操作审计的可选仓储端口；supported 表示当前实现已提供该能力。
+	reader, supported := s.proactive.Store.(ProactiveRiskBlockAuditReader)
+	if !supported {
+		return nil, ErrProactiveUnavailable
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	// statusCtx、cancel 为审计查询提供独立五秒窗口。
+	statusCtx, cancel := outgoingStatusContext(ctx)
+	defer cancel()
+	return reader.ListRiskBlockResetAudits(statusCtx, trimmedAccount, limit)
 }

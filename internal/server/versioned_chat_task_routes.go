@@ -44,5 +44,6 @@ func (s *Server) mountVersionedChatTaskRoutes(r chi.Router) {
 		r.Use(auth.RequireAdmin)
 
 		r.Post("/api/v1/admin/chat/proactive/blocks/{account_id}/reset", s.resetProactiveRiskBlock)
+		r.Get("/api/v1/admin/chat/proactive/blocks/{account_id}/audits", s.listProactiveRiskBlockAudits)
 	})
 }

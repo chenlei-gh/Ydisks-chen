@@ -286,3 +286,149 @@ for _ /* tc 是当前错误映射场景。 */, tc := range errCases {
 	})
 }
 }
+
+// proactiveRiskAuditListHandlerPort 是管理员查询解除熔断审计列表 handler 的最小桩实现。
+type proactiveRiskAuditListHandlerPort struct {
+	// contractChatPort 提供无关聊天端口默认实现。
+	contractChatPort
+	// items 是预设返回的审计记录切片。
+	items []chatapp.ProactiveRiskBlockAuditRecord
+	// err 是预设返回的错误。
+	err error
+	// lastAccount 记录最近一次查询的账号标识。
+	lastAccount string
+	// lastLimit 记录最近一次查询传入的 limit。
+	lastLimit int
+}
+
+// ListProactiveRiskBlockResetAudits 记录入参并返回预设审计记录或错误。
+func (p *proactiveRiskAuditListHandlerPort) ListProactiveRiskBlockResetAudits(_ context.Context, accountID string, limit int) ([]chatapp.ProactiveRiskBlockAuditRecord, error) {
+	p.lastAccount = accountID
+	p.lastLimit = limit
+	return p.items, p.err
+}
+
+// TestListProactiveRiskBlockAuditsHandler 验证管理员查询解除熔断审计的鉴权、参数校验、空数组序列化与错误映射。
+func TestListProactiveRiskBlockAuditsHandler(t *testing.T) {
+	// server、store、cleanup 创建独立测试服务与 SQLite 存储。
+	server, store, cleanup := newTestServer(t)
+	defer cleanup()
+	// handler 是完整路由器。
+	handler := server.Router()
+	// adminCookie 是管理员会话 Cookie。
+	adminCookie := loginHelper(t, handler)
+	// _, createErr 创建普通非管理员用户。
+	if _, createErr := store.Users.Create(context.Background(), "member-audit", "member-audit@example.invalid", "pw123456"); createErr != nil {
+		t.Fatalf("创建普通用户失败: %v", createErr)
+	}
+	// loginReq 登录普通用户获取会话 Cookie。
+	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"member-audit","password":"pw123456"}`))
+	// loginRec 记录登录响应。
+	loginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginRec, loginReq)
+	// memberCookie 是普通用户会话 Cookie。
+	memberCookie := loginRec.Result().Cookies()[0]
+
+	// unauthReq 验证未登录返回 401。
+	unauthReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/chat/proactive/blocks/acc1/audits", nil)
+	// unauthRec 记录未登录响应。
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录应返回 401，实际 %d", unauthRec.Code)
+	}
+
+	// forbiddenReq 验证普通用户返回 403。
+	forbiddenReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/chat/proactive/blocks/acc1/audits", nil)
+	forbiddenReq.AddCookie(memberCookie)
+	// forbiddenRec 记录普通用户响应。
+	forbiddenRec := httptest.NewRecorder()
+	handler.ServeHTTP(forbiddenRec, forbiddenReq)
+	if forbiddenRec.Code != http.StatusForbidden {
+		t.Fatalf("普通用户应返回 403，实际 %d", forbiddenRec.Code)
+	}
+
+	// badLimitReq 验证非法 limit 返回 400。
+	for _ /* rawQuery 是当前待校验的非法 limit 查询串。 */, rawQuery := range []string{"?limit=0", "?limit=201", "?limit=abc"} {
+		// badReq 是携带非法 limit 的请求。
+		badReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/chat/proactive/blocks/acc1/audits"+rawQuery, nil)
+		badReq.AddCookie(adminCookie)
+		// badRec 记录非法参数响应。
+		badRec := httptest.NewRecorder()
+		handler.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("非法 limit %s 应返回 400，实际 %d body=%s", rawQuery, badRec.Code, badRec.Body.String())
+		}
+	}
+
+	server.applications.chat = nil
+	// unavailReq 验证未装配审计查询端口时返回 503。
+	unavailReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/chat/proactive/blocks/acc1/audits", nil)
+	unavailReq.AddCookie(adminCookie)
+	// unavailRec 记录 503 响应。
+	unavailRec := httptest.NewRecorder()
+	handler.ServeHTTP(unavailRec, unavailReq)
+	if unavailRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("未启用端口应返回 503，实际 %d", unavailRec.Code)
+	}
+
+	// port 是测试审计查询桩。
+	port := &proactiveRiskAuditListHandlerPort{}
+	server.applications.chat = port
+	// emptyReq 验证空结果返回 items:[] 且默认 limit 为 50。
+	emptyReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/chat/proactive/blocks/acc1/audits", nil)
+	emptyReq.AddCookie(adminCookie)
+	// emptyRec 记录空列表响应。
+	emptyRec := httptest.NewRecorder()
+	handler.ServeHTTP(emptyRec, emptyReq)
+	if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"items":[]`) || port.lastLimit != 50 {
+		t.Fatalf("空结果响应异常: code=%d limit=%d body=%s", emptyRec.Code, port.lastLimit, emptyRec.Body.String())
+	}
+
+	port.items = []chatapp.ProactiveRiskBlockAuditRecord{
+		{ID: 7, OperatorUserID: 2, AccountID: "acc1", ClearedCount: 4, CreatedAtUnix: 1700001234},
+	}
+	// okReq 验证显式 limit 与字段映射。
+	okReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/chat/proactive/blocks/acc1/audits?limit=15", nil)
+	okReq.AddCookie(adminCookie)
+	// okRec 记录成功响应。
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK || port.lastAccount != "acc1" || port.lastLimit != 15 {
+		t.Fatalf("成功响应参数异常: code=%d account=%q limit=%d body=%s", okRec.Code, port.lastAccount, port.lastLimit, okRec.Body.String())
+	}
+	// okBody 保存反序列化后的响应体。
+	var okBody listProactiveRiskBlockAuditsResponse
+	// decodeErr 保存 JSON 反序列化错误。
+	if decodeErr := json.Unmarshal(okRec.Body.Bytes(), &okBody); decodeErr != nil || len(okBody.Items) != 1 || okBody.Items[0].ID != 7 || okBody.Items[0].ClearedCount != 4 {
+		t.Fatalf("审计响应体异常: body=%+v err=%v", okBody, decodeErr)
+	}
+
+	// errCases 覆盖参数错误、服务不可用与内部错误映射。
+	errCases := []struct {
+		// name 是用例名称。
+		name string
+		// err 是端口返回的错误。
+		err error
+		// wantStatus 是期望 HTTP 状态码。
+		wantStatus int
+	}{
+		{name: "invalid", err: chatapp.ErrProactiveInvalid, wantStatus: http.StatusBadRequest},
+		{name: "unavailable", err: chatapp.ErrProactiveUnavailable, wantStatus: http.StatusServiceUnavailable},
+		{name: "internal", err: errors.New("db down"), wantStatus: http.StatusInternalServerError},
+	}
+	for _ /* tc 是当前错误映射场景。 */, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			port.err = tc.err
+			// errReq 构造测试请求。
+			errReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/chat/proactive/blocks/acc1/audits", nil)
+			errReq.AddCookie(adminCookie)
+			// errRec 记录响应状态码。
+			errRec := httptest.NewRecorder()
+			handler.ServeHTTP(errRec, errReq)
+			if errRec.Code != tc.wantStatus {
+				t.Fatalf("%s: got=%d want=%d body=%s", tc.name, errRec.Code, tc.wantStatus, errRec.Body.String())
+			}
+		})
+	}
+}

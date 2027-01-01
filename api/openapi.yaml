@@ -2929,6 +2929,21 @@ paths:
         '403': {description: 需要管理员权限, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '500': {description: 解除熔断失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
         '503': {description: 主动开聊服务未启用, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+  "/api/v1/admin/chat/proactive/blocks/{account_id}/audits":
+    get:
+      operationId: getApiV1AdminChatProactiveBlocksAccountIdAudits
+      summary: 管理员查询指定账号的主动开聊风控熔断解除操作审计记录
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: account_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200': {description: 解除熔断审计记录列表, content: {application/json: {schema: {$ref: '#/components/schemas/ChatProactiveRiskBlockAuditListResponse'}}}}
+        '400': {description: 账号标识或 limit 参数无效, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '401': {description: 未登录, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '403': {description: 需要管理员权限, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '500': {description: 查询审计记录失败, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
+        '503': {description: 主动开聊服务未启用, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}
   "/api/v1/chat/buyer-assistant":
     get:
       operationId: getApiV1ChatBuyerAssistant
@@ -13480,6 +13495,24 @@ components:
       properties:
         account_id: {type: string, description: 被解除熔断的执行账号标识}
         cleared_count: {type: integer, minimum: 0, description: 本次从 blocked_risk 切换为已解除的记录数}
+    ChatProactiveRiskBlockAuditItem:
+      type: object
+      required: [id, operator_user_id, account_id, cleared_count, created_at_unix]
+      properties:
+        id: {type: integer, format: int64, description: 审计记录主键}
+        operator_user_id: {type: integer, format: int64, description: 执行解除操作的管理员用户 ID}
+        account_id: {type: string, description: 被解除熔断的执行账号标识}
+        cleared_count: {type: integer, format: int64, minimum: 0, description: 本次实际解除的 blocked_risk 记录条数}
+        created_at_unix: {type: integer, format: int64, description: 审计记录写入的 Unix 秒时间戳}
+    ChatProactiveRiskBlockAuditListResponse:
+      type: object
+      required: [account_id, items]
+      properties:
+        account_id: {type: string, description: 本次查询的目标执行账号标识}
+        items:
+          type: array
+          description: 按时间倒序排列的解除熔断操作审计记录
+          items: {$ref: '#/components/schemas/ChatProactiveRiskBlockAuditItem'}
     BuyerAssistantDTO:
       type: object
       required: [account_id, chat_id, item_id, peer_user_id, status, pause_reason, goal_prompt, focus_points, budget_cents, allow_inquiry, allow_offer, max_rounds, used_rounds, min_interval_ms, expires_at_unix, quoted_price_cents, confirmed_facts, summary, last_reply_at_ms, generation, updated_at_unix]

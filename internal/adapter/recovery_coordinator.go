@@ -534,15 +534,19 @@ func (c *RecoveryCoordinator) shouldFetchConversationHistory(ctx context.Context
 	if c.deps.Roles != nil {
 		// role、roleErr 检查本地已持久化的角色与人工接管标记，避免浪费平台请求。
 		role, roleErr := c.deps.Roles.SessionRole(ctx, cookieID, summary.ChatID, summary.ItemID)
-		if roleErr == nil {
-			if role.AccountRole == "buyer" {
-				stats.addSkip("buyer_role_session")
-				return false
-			}
-			if role.AutoReplyMode == "manual" {
-				stats.addSkip("manual_takeover")
-				return false
-			}
+		if roleErr != nil {
+			// 仅在数据库查询异常时 fail-closed 跳过（会话不存在会返回 unknown 且 err 为 nil），避免在接管状态未知时浪费平台请求。
+			c.logger.Warn("恢复扫描查询会话角色失败，跳过本轮平台拉取", "account", cookieID, "chat_id", summary.ChatID, "err", roleErr)
+			stats.addSkip("role_lookup_error")
+			return false
+		}
+		if role.AccountRole == "buyer" {
+			stats.addSkip("buyer_role_session")
+			return false
+		}
+		if role.AutoReplyMode == "manual" {
+			stats.addSkip("manual_takeover")
+			return false
 		}
 	}
 	if c.deps.Store != nil && summary.LastMessageID != "" {
@@ -575,7 +579,11 @@ func (c *RecoveryCoordinator) fetchAndBackfillHistory(ctx context.Context, cooki
 			BuyerID:  summary.PeerID,
 			ItemID:   summary.ItemID,
 		}
-		_, _ = c.deps.History.RecordHistoryPage(ctx, cookieID, summary.ChatID, myID, session, body)
+		// recordErr 保存历史落库失败时的错误；仅告警并记录跳过统计，继续交给统一回复链路处理。
+		if _, recordErr := c.deps.History.RecordHistoryPage(ctx, cookieID, summary.ChatID, myID, session, body); recordErr != nil {
+			c.logger.Warn("恢复扫描写入历史消息失败，继续执行回复补偿", "account", cookieID, "chat_id", summary.ChatID, "err", recordErr)
+			stats.addSkip("history_record_error")
+		}
 	}
 	// chronological 是按从旧到新排列的平台历史消息。
 	chronological := domainchat.ExtractHistoryMessages(cookieID, summary.ChatID, myID, body)
@@ -650,7 +658,13 @@ func (c *RecoveryCoordinator) selectUnrepliedBuyerBatch(ctx context.Context, coo
 	// statuses 保存账本中已有消息的处理状态。
 	var statuses map[string]string
 	if c.deps.Store != nil {
-		statuses, _ = c.deps.Store.GetMessageStatuses(ctx, cookieID, keys)
+		// statusErr 保存批量查询账本状态失败时的错误；仅告警，继续交给下游 HandleBackfillMessage 账本幂等兜底。
+		var statusErr error
+		statuses, statusErr = c.deps.Store.GetMessageStatuses(ctx, cookieID, keys)
+		if statusErr != nil {
+			c.logger.Warn("恢复扫描查询回复账本状态失败，交由下游账本兜底", "account", cookieID, "err", statusErr)
+			stats.addSkip("ledger_lookup_error")
+		}
 	}
 	// pending 保存过滤后的未终态消息（时间升序）。
 	pending := make([]db.ChatMessage, 0, len(collected))

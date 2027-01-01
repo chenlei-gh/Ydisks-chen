@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	domainchat "xianyu-go/internal/chat"
 	"xianyu-go/internal/db"
 	"xianyu-go/internal/engine"
 )
@@ -36,6 +37,8 @@ type fakeRecoveryStore struct {
 	localMessages map[string][]db.ChatMessage
 	// statuses 保存账本状态映射。
 	statuses map[string]string
+	// statusErr 注入 GetMessageStatuses 查询错误。
+	statusErr error
 }
 
 // RecordWSHealthy 记录健康时间推进。
@@ -81,8 +84,11 @@ func (f *fakeRecoveryStore) ListRecentSessionMessages(_ context.Context, _, chat
 	return f.localMessages[chatID], nil
 }
 
-// GetMessageStatuses 返回预设账本状态映射。
+// GetMessageStatuses 返回预设账本状态映射或注入的错误。
 func (f *fakeRecoveryStore) GetMessageStatuses(_ context.Context, _ string, keys []string) (map[string]string, error) {
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
 	// out 保存命中的消息键状态。
 	out := make(map[string]string, len(keys))
 	// key 是当前查询的消息键。
@@ -99,15 +105,32 @@ func (f *fakeRecoveryStore) GetMessageStatuses(_ context.Context, _ string, keys
 type fakeRecoveryRoleReader struct {
 	// roles 以 chatID 为键返回持久化角色。
 	roles map[string]db.ChatSession
+	// errByChat 按会话 ID 注入查询错误。
+	errByChat map[string]error
 }
 
-// SessionRole 按会话返回角色快照。
+// SessionRole 按会话返回角色快照或注入的查询错误。
 func (f fakeRecoveryRoleReader) SessionRole(_ context.Context, cookieID, chatID, itemID string) (db.ChatSession, error) {
+	// err、ok 查找预设的角色查询错误。
+	if err, ok := f.errByChat[chatID]; ok {
+		return db.ChatSession{}, err
+	}
 	// role、ok 查找预设的会话角色快照。
 	if role, ok := f.roles[chatID]; ok {
 		return role, nil
 	}
 	return db.ChatSession{CookieID: cookieID, ChatID: chatID, ItemID: itemID, AccountRole: "unknown", AutoReplyMode: "auto"}, nil
+}
+
+// fakeRecoveryHistoryRecorder 是历史消息落库测试桩。
+type fakeRecoveryHistoryRecorder struct {
+	// err 注入落库错误。
+	err error
+}
+
+// RecordHistoryPage 返回预设的历史消息落库错误。
+func (f fakeRecoveryHistoryRecorder) RecordHistoryPage(context.Context, string, string, string, db.ChatSession, map[string]any) (domainchat.HistoryPage, error) {
+	return domainchat.HistoryPage{}, f.err
 }
 
 // fakeRecoveryAccount 是模拟在线账号运行时实例的测试桩。
@@ -347,6 +370,87 @@ func TestRecoveryCoordinatorStopsOnRiskError(t *testing.T) {
 	}
 	if notifier.count.Load() != 1 {
 		t.Fatalf("期望发送 1 次告警，实际 %d", notifier.count.Load())
+	}
+}
+
+// TestRecoveryCoordinatorErrorBranches 验证角色查询失败跳过、历史落库失败告警不阻断、账本查询失败兜底投递。
+func TestRecoveryCoordinatorErrorBranches(t *testing.T) {
+	// now 固定测试时钟。
+	now := time.Unix(1700000000, 0)
+	// store 注入账本查询错误以验证下游兜底分支。
+	store := &fakeRecoveryStore{
+		statusErr: errors.New("ledger read failed"),
+	}
+	// roles 对 chat-role-err 注入数据库读取错误。
+	roles := fakeRecoveryRoleReader{
+		errByChat: map[string]error{
+			"chat-role-err": errors.New("role db failed"),
+		},
+	}
+	// acc 提供两条会话：role 异常会话必须跳过，正常会话继续补拉并在历史写入与账本查询出错时继续投递。
+	acc := &fakeRecoveryAccount{
+		ready: true,
+		myID:  "seller-1",
+		convBody: map[string]any{
+			"userConvs": []any{
+				buildTestConv("chat-role-err", "buyer-1", "item-1", "buyer-1", "m1", now.Add(-2*time.Minute).UnixMilli()),
+				buildTestConv("chat-ok", "buyer-2", "item-2", "buyer-2", "m2", now.Add(-2*time.Minute).UnixMilli()),
+			},
+		},
+		historyByChat: map[string]map[string]any{
+			"chat-ok": {
+				"userMessageModels": []any{
+					map[string]any{
+						"message": map[string]any{
+							"messageId": "m2",
+							"createAt":  now.Add(-2 * time.Minute).UnixMilli(),
+							"extension": map[string]any{"senderUserId": "buyer-2@goofish"},
+							"content":   map[string]any{"custom": map[string]any{"data": encodeHistoryText("在吗")}},
+						},
+					},
+				},
+			},
+		},
+	}
+	// logBuf 捕获告警与跳过统计日志。
+	var logBuf bytes.Buffer
+	// logger 输出文本日志到内存缓冲。
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	// coord 构造无静默等待并注入历史落库错误的协调器。
+	coord := NewRecoveryCoordinator(RecoveryCoordinatorDependencies{
+		Config: RecoveryConfig{
+			Enabled:        true,
+			MessageEnabled: true,
+			OrderEnabled:   false,
+			MessageWindow:  30 * time.Minute,
+			Cooldown:       0,
+			SettleWait:     0,
+		},
+		Store:   store,
+		Roles:   roles,
+		History: fakeRecoveryHistoryRecorder{err: errors.New("history insert failed")},
+		Lookup:  func(string) (RecoveryAccountInstance, bool) { return acc, true },
+		Logger:  logger,
+		Now:     func() time.Time { return now },
+	})
+	_ = coord.Start(context.Background())
+	coord.Schedule("acc-1", "err_branch_test")
+	coord.wg.Wait()
+	_ = coord.CloseContext(context.Background())
+
+	if len(acc.historyCalls) != 1 || acc.historyCalls[0] != "chat-ok" {
+		t.Fatalf("期望 role 查询失败的会话被跳过且仅拉取 chat-ok，实际 %+v", acc.historyCalls)
+	}
+	if len(acc.backfilled) != 1 || acc.backfilled[0].MessageID != "m2" {
+		t.Fatalf("期望历史落库与账本查询失败后仍继续兜底投递 m2，实际 %+v", acc.backfilled)
+	}
+	// logs 保存完整日志文本用于断言告警与 skip 分类。
+	logs := logBuf.String()
+	// key 为必须出现的错误分类标识。
+	for _, key := range []string{"role_lookup_error", "history_record_error", "ledger_lookup_error"} {
+		if !strings.Contains(logs, key) {
+			t.Fatalf("日志缺少预期分类 %q: %s", key, logs)
+		}
 	}
 }
 

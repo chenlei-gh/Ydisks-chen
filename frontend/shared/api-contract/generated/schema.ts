@@ -827,6 +827,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/chat/proactive/blocks/{account_id}/audits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 管理员查询指定账号的主动开聊风控熔断解除操作审计记录 */
+        get: operations["getApiV1AdminChatProactiveBlocksAccountIdAudits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chat/buyer-assistant": {
         parameters: {
             query?: never;
@@ -4812,6 +4829,36 @@ export interface components {
             account_id: string;
             /** @description 本次从 blocked_risk 切换为已解除的记录数 */
             cleared_count: number;
+        };
+        ChatProactiveRiskBlockAuditItem: {
+            /**
+             * Format: int64
+             * @description 审计记录主键
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description 执行解除操作的管理员用户 ID
+             */
+            operator_user_id: number;
+            /** @description 被解除熔断的执行账号标识 */
+            account_id: string;
+            /**
+             * Format: int64
+             * @description 本次实际解除的 blocked_risk 记录条数
+             */
+            cleared_count: number;
+            /**
+             * Format: int64
+             * @description 审计记录写入的 Unix 秒时间戳
+             */
+            created_at_unix: number;
+        };
+        ChatProactiveRiskBlockAuditListResponse: {
+            /** @description 本次查询的目标执行账号标识 */
+            account_id: string;
+            /** @description 按时间倒序排列的解除熔断操作审计记录 */
+            items: components["schemas"]["ChatProactiveRiskBlockAuditItem"][];
         };
         BuyerAssistantDTO: {
             /** @description 执行采购跟进的闲鱼账号标识 */
@@ -12516,6 +12563,75 @@ export interface operations {
                 };
             };
             /** @description 解除熔断失败 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 主动开聊服务未启用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getApiV1AdminChatProactiveBlocksAccountIdAudits: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 解除熔断审计记录列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatProactiveRiskBlockAuditListResponse"];
+                };
+            };
+            /** @description 账号标识或 limit 参数无效 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 未登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 需要管理员权限 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 查询审计记录失败 */
             500: {
                 headers: {
                     [name: string]: unknown;

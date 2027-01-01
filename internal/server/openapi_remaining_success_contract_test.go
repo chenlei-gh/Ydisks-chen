@@ -557,6 +557,13 @@ func testOpenAPIChatSendSuccess(t *testing.T) {
 	resetProactiveRecorder := httptest.NewRecorder()
 	handler.ServeHTTP(resetProactiveRecorder, resetProactiveRequest)
 	assertOpenAPIRecordedSuccessResponse(t, resetProactiveRequest, resetProactiveRecorder)
+	// auditsRequest 是管理员查询解除主动开聊风控熔断审计记录的版本化请求。
+	auditsRequest := httptest.NewRequest(http.MethodGet, "/api/v1/admin/chat/proactive/blocks/acc1/audits?limit=10", nil)
+	auditsRequest.AddCookie(sessionCookie)
+	// auditsRecorder 保存审计列表成功响应。
+	auditsRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(auditsRecorder, auditsRequest)
+	assertOpenAPIRecordedSuccessResponse(t, auditsRequest, auditsRecorder)
 }
 
 // testOpenAPIItemSyncSuccess 使用本地 MTOP 返回商品列表，验证全量和分页同步响应。
@@ -863,6 +870,13 @@ func (contractChatPort) StartProactiveChat(context.Context, chatapp.StartProacti
 // ClearProactiveRiskBlock 返回确定性解除条数，供管理员解除熔断成功响应契约校验使用。
 func (contractChatPort) ClearProactiveRiskBlock(context.Context, string) (int64, error) {
 	return 1, nil
+}
+
+// ListProactiveRiskBlockResetAudits 返回确定性审计记录，供管理员审计查询成功响应契约校验使用。
+func (contractChatPort) ListProactiveRiskBlockResetAudits(context.Context, string, int) ([]chatapp.ProactiveRiskBlockAuditRecord, error) {
+	return []chatapp.ProactiveRiskBlockAuditRecord{
+		{ID: 1, OperatorUserID: 1, AccountID: "acc1", ClearedCount: 1, CreatedAtUnix: 1700000000},
+	}, nil
 }
 
 // ListChatItems 返回确定性商品页，供 OpenAPI 成功响应验证使用。

@@ -308,4 +308,13 @@ func TestProactiveOutreachRepositoryClearRiskBlock(t *testing.T) {
 	if listErr != nil || len(audits) != 1 || audits[0].OperatorUserID != 12 || audits[0].ClearedCount != 1 {
 		t.Fatalf("落库审计不符合预期: audits=%+v err=%v", audits, listErr)
 	}
+	// unavailListErr 验证空仓储查询审计返回 ErrProactiveUnavailable。
+	if _, unavailListErr := emptyRepo.ListRiskBlockResetAudits(ctx, "acc-1", 5); !errors.Is(unavailListErr, chatapp.ErrProactiveUnavailable) {
+		t.Fatalf("空仓储查询审计应返回 ErrProactiveUnavailable，实际: %v", unavailListErr)
+	}
+	// repoAudits、repoListErr 验证适配器查询审计字段映射。
+	repoAudits, repoListErr := repo.ListRiskBlockResetAudits(ctx, "acc-clear", 5)
+	if repoListErr != nil || len(repoAudits) != 1 || repoAudits[0].AccountID != "acc-clear" || repoAudits[0].OperatorUserID != 12 || repoAudits[0].ClearedCount != 1 || repoAudits[0].CreatedAtUnix != 1700200015 {
+		t.Fatalf("适配器查询审计不符合预期: audits=%+v err=%v", repoAudits, repoListErr)
+	}
 }

@@ -252,3 +252,90 @@ func (s *Server) resetProactiveRiskBlock(w http.ResponseWriter, r *http.Request)
 		ClearedCount: clearedCount,
 	})
 }
+
+// proactiveRiskBlockAuditItemResponse 表示单条管理员解除主动开聊风控熔断审计记录的响应字段。
+type proactiveRiskBlockAuditItemResponse struct {
+	// ID 是审计记录主键。
+	ID int64 `json:"id"`
+	// OperatorUserID 是执行解除操作的管理员用户 ID。
+	OperatorUserID int64 `json:"operator_user_id"`
+	// AccountID 是被解除熔断的执行账号标识。
+	AccountID string `json:"account_id"`
+	// ClearedCount 是本次实际解除的 blocked_risk 记录条数。
+	ClearedCount int64 `json:"cleared_count"`
+	// CreatedAtUnix 是审计写入的 Unix 秒时间戳。
+	CreatedAtUnix int64 `json:"created_at_unix"`
+}
+
+// listProactiveRiskBlockAuditsResponse 是管理员查询解除主动开聊熔断审计列表的具名响应体。
+type listProactiveRiskBlockAuditsResponse struct {
+	// AccountID 是本次查询的目标执行账号标识。
+	AccountID string `json:"account_id"`
+	// Items 是按时间倒序排列的非敏感审计记录列表（无记录时序列化为空数组）。
+	Items []proactiveRiskBlockAuditItemResponse `json:"items"`
+}
+
+// proactiveRiskBlockAuditListPort 定义管理端按账号查询解除主动开聊熔断审计记录的可选最小端口。
+type proactiveRiskBlockAuditListPort interface {
+	// ListProactiveRiskBlockResetAudits 按时间倒序读取指定账号最近的解除熔断操作审计记录。
+	ListProactiveRiskBlockResetAudits(ctx context.Context, accountID string, limit int) ([]chatapp.ProactiveRiskBlockAuditRecord, error)
+}
+
+// listProactiveRiskBlockAudits 处理 GET /api/v1/admin/chat/proactive/blocks/{account_id}/audits。
+// 仅管理员可调用，返回指定账号最近的主动开聊熔断解除审计记录，不包含任何凭据或业务消息内容。
+func (s *Server) listProactiveRiskBlockAudits(w http.ResponseWriter, r *http.Request) {
+	// accountID 是路径参数指定的目标执行账号标识。
+	accountID := strings.TrimSpace(chi.URLParam(r, "account_id"))
+	if accountID == "" {
+		writeErrCode(w, http.StatusBadRequest, "chat_proactive_invalid", "执行账号标识不能为空", "")
+		return
+	}
+	// limit 默认 50；显式传入时必须为 1-200 的整数。
+	limit := 50
+	// rawLimit 是查询参数 limit 的原始文本。
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		// parsedLimit、parseErr 解析 limit 整数值。
+		parsedLimit, parseErr := strconv.Atoi(rawLimit)
+		if parseErr != nil || parsedLimit < 1 || parsedLimit > 200 {
+			writeErrCode(w, http.StatusBadRequest, "chat_proactive_invalid", "limit 参数必须为 1-200 的整数", "")
+			return
+		}
+		limit = parsedLimit
+	}
+	// auditApp、supported 校验当前聊天应用是否支持查询解除熔断操作审计。
+	auditApp, supported := s.chatApplication().(proactiveRiskBlockAuditListPort)
+	if !supported {
+		writeErrCode(w, http.StatusServiceUnavailable, "chat_proactive_unavailable", "主动开聊服务未启用", "")
+		return
+	}
+	// rows、err 读取指定账号最近的解除熔断审计记录。
+	rows, err := auditApp.ListProactiveRiskBlockResetAudits(r.Context(), accountID, limit)
+	if err != nil {
+		if errors.Is(err, chatapp.ErrProactiveInvalid) {
+			writeErrCode(w, http.StatusBadRequest, "chat_proactive_invalid", "执行账号标识无效", "")
+			return
+		}
+		if errors.Is(err, chatapp.ErrProactiveUnavailable) {
+			writeErrCode(w, http.StatusServiceUnavailable, "chat_proactive_unavailable", "主动开聊服务未启用", "")
+			return
+		}
+		writeErrCode(w, http.StatusInternalServerError, "chat_proactive_audit_query_failed", "查询解除主动开聊熔断审计失败", "")
+		return
+	}
+	// items 确保空结果序列化为 JSON 数组 [] 而非 null。
+	items := make([]proactiveRiskBlockAuditItemResponse, 0, len(rows))
+	// row 是单条非敏感审计记录。
+	for _, row := range rows {
+		items = append(items, proactiveRiskBlockAuditItemResponse{
+			ID:             row.ID,
+			OperatorUserID: row.OperatorUserID,
+			AccountID:      row.AccountID,
+			ClearedCount:   row.ClearedCount,
+			CreatedAtUnix:  row.CreatedAtUnix,
+		})
+	}
+	writeJSON(w, http.StatusOK, listProactiveRiskBlockAuditsResponse{
+		AccountID: accountID,
+		Items:     items,
+	})
+}
