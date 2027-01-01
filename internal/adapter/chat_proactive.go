@@ -365,6 +365,14 @@ func (r ProactiveOutreachRepository) ClearRiskBlock(ctx context.Context, account
 	return r.store.ProactiveChat.ClearRiskBlock(ctx, accountID, nowUnix)
 }
 
+// AppendRiskBlockResetAudit 将管理员解除主动开聊熔断的操作追加到数据库审计表。
+func (r ProactiveOutreachRepository) AppendRiskBlockResetAudit(ctx context.Context, operatorUserID int64, accountID string, clearedCount, nowUnix int64) error {
+	if r.store == nil || r.store.ProactiveChat == nil {
+		return chatapp.ErrProactiveUnavailable
+	}
+	return r.store.ProactiveChat.AppendRiskBlockResetAudit(ctx, operatorUserID, accountID, clearedCount, nowUnix)
+}
+
 // toProactiveChatAppRecord 将数据库记录转换为非敏感应用层模型。
 func toProactiveChatAppRecord(rec db.ProactiveChatRecord) chatapp.ProactiveOutreachRecord {
 	return chatapp.ProactiveOutreachRecord{

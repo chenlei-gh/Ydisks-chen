@@ -186,6 +186,12 @@ type ProactiveBlockClearer interface {
 	ClearRiskBlock(ctx context.Context, accountID string, nowUnix int64) (int64, error)
 }
 
+// ProactiveRiskBlockAuditor 定义持久化记录管理员解除主动开聊熔断操作审计的可选最小端口。
+type ProactiveRiskBlockAuditor interface {
+	// AppendRiskBlockResetAudit 追加一条不含凭据的解除熔断操作审计记录。
+	AppendRiskBlockResetAudit(ctx context.Context, operatorUserID int64, accountID string, clearedCount, nowUnix int64) error
+}
+
 // ProactiveSellerPageReader 定义详情接口遇短暂限流时通过浏览器打开商品页提取卖家 ID 的可选端口。
 type ProactiveSellerPageReader interface {
 	// ReadSellerIDFromItemPage 在隔离浏览器上下文打开商品页并安全提取卖家数字 ID。
@@ -560,10 +566,12 @@ func (s *Service) StartProactiveChat(ctx context.Context, input StartProactiveCh
 	if !foundExisting && cfg.SessionCreator == nil {
 		return StartProactiveChatResult{}, ErrSessionCreatorUnavailable
 	}
+	// reserveNowUnix 在完成卖家解析（可能含较慢的浏览器回退）后重新采集，避免冷却起点偏早。
+	reserveNowUnix := cfg.Now().UTC().Unix()
 	// reserved、replay、reserveErr 在单个事务内校验熔断、防重、冷却及小时/日上限并写入 reserved 占位。
 	reserved, replay, reserveErr := cfg.Store.Reserve(ctx, ProactiveOutreachReserveInput{
 		UserID: req.userID, AccountID: req.accountID, ItemID: req.itemID, SellerID: sellerID,
-		RequestKey: req.requestKey, NowUnix: nowUnix,
+		RequestKey: req.requestKey, NowUnix: reserveNowUnix,
 	})
 	if reserveErr != nil {
 		return StartProactiveChatResult{}, reserveErr
@@ -703,4 +711,27 @@ func (s *Service) ClearProactiveRiskBlock(ctx context.Context, accountID string)
 	// nowUnix 是解除熔断操作的时间戳（Unix 秒）。
 	nowUnix := s.proactive.Now().UTC().Unix()
 	return clearer.ClearRiskBlock(statusCtx, trimmedAccount, nowUnix)
+}
+
+// RecordProactiveRiskBlockResetAudit 将管理员解除主动开聊熔断的操作追加到持久化审计表；底层未实现审计端口时返回 ErrProactiveUnavailable。
+func (s *Service) RecordProactiveRiskBlockResetAudit(ctx context.Context, operatorUserID int64, accountID string, clearedCount int64) error {
+	// trimmedAccount 是去除首尾空白后的目标执行账号标识。
+	trimmedAccount := strings.TrimSpace(accountID)
+	if trimmedAccount == "" {
+		return ErrProactiveInvalid
+	}
+	if s == nil || s.proactive == nil || s.proactive.Store == nil {
+		return ErrProactiveUnavailable
+	}
+	// auditor 是支持写入操作审计的可选仓储端口；supported 表示当前实现已提供该能力。
+	auditor, supported := s.proactive.Store.(ProactiveRiskBlockAuditor)
+	if !supported {
+		return ErrProactiveUnavailable
+	}
+	// statusCtx、cancel 为审计写入提供独立五秒窗口。
+	statusCtx, cancel := outgoingStatusContext(ctx)
+	defer cancel()
+	// nowUnix 是操作审计写入的时间戳（Unix 秒）。
+	nowUnix := s.proactive.Now().UTC().Unix()
+	return auditor.AppendRiskBlockResetAudit(statusCtx, operatorUserID, trimmedAccount, clearedCount, nowUnix)
 }

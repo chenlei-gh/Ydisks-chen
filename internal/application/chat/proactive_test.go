@@ -688,12 +688,29 @@ type fakeProactiveBlockClearerStore struct {
 	clearErr error
 	// lastClearedAccount 记录最后一次解除熔断的账号标识。
 	lastClearedAccount string
+	// auditOperatorID 记录最后一次审计写入的操作者 ID。
+	auditOperatorID int64
+	// auditAccountID 记录最后一次审计写入的目标账号标识。
+	auditAccountID string
+	// auditClearedCount 记录最后一次审计写入的解除条数。
+	auditClearedCount int64
+	// auditNowUnix 记录最后一次审计写入的 Unix 秒时间戳。
+	auditNowUnix int64
 }
 
 // ClearRiskBlock 记录账号标识并返回预设结果。
 func (s *fakeProactiveBlockClearerStore) ClearRiskBlock(_ context.Context, accountID string, _ int64) (int64, error) {
 	s.lastClearedAccount = accountID
 	return s.clearedCount, s.clearErr
+}
+
+// AppendRiskBlockResetAudit 记录审计字段，用于断言服务层转发参数。
+func (s *fakeProactiveBlockClearerStore) AppendRiskBlockResetAudit(_ context.Context, operatorUserID int64, accountID string, clearedCount, nowUnix int64) error {
+	s.auditOperatorID = operatorUserID
+	s.auditAccountID = accountID
+	s.auditClearedCount = clearedCount
+	s.auditNowUnix = nowUnix
+	return nil
 }
 
 // TestStartProactiveChatDetailBusyFallbackAndEscalate 验证 detail_busy 回退浏览器解析卖家、失败保持短冷却、命中真风控升级 24h 熔断及熔断期间不触发回退。
@@ -827,5 +844,62 @@ func TestClearProactiveRiskBlock(t *testing.T) {
 	cleared, err := svc.ClearProactiveRiskBlock(context.Background(), " acc-reset ")
 	if err != nil || cleared != 2 || clearerStore.lastClearedAccount != "acc-reset" {
 		t.Fatalf("解除熔断转发异常: cleared=%d account=%q err=%v", cleared, clearerStore.lastClearedAccount, err)
+	}
+	// unavailAuditErr 校验底层未实现审计端口时返回不可用错误。
+	if unavailAuditErr := unavailSvc.RecordProactiveRiskBlockResetAudit(context.Background(), 7, "acc-1", 1); !errors.Is(unavailAuditErr, ErrProactiveUnavailable) {
+		t.Fatalf("未支持审计端口应返回 ErrProactiveUnavailable，实际: %v", unavailAuditErr)
+	}
+	// invalidAuditErr 校验空账号参数被拒绝。
+	if invalidAuditErr := svc.RecordProactiveRiskBlockResetAudit(context.Background(), 7, "   ", 1); !errors.Is(invalidAuditErr, ErrProactiveInvalid) {
+		t.Fatalf("空账号审计写入应返回 ErrProactiveInvalid，实际: %v", invalidAuditErr)
+	}
+	// auditErr 保存正常审计写入的错误。
+	if auditErr := svc.RecordProactiveRiskBlockResetAudit(context.Background(), 42, " acc-reset ", 2); auditErr != nil {
+		t.Fatalf("正常审计写入失败: %v", auditErr)
+	}
+	if clearerStore.auditOperatorID != 42 || clearerStore.auditAccountID != "acc-reset" || clearerStore.auditClearedCount != 2 || clearerStore.auditNowUnix <= 0 {
+		t.Fatalf("审计参数转发异常: op=%d account=%q count=%d now=%d", clearerStore.auditOperatorID, clearerStore.auditAccountID, clearerStore.auditClearedCount, clearerStore.auditNowUnix)
+	}
+}
+
+// TestStartProactiveChatRefreshesNowUnixBeforeReserve 验证卖家解析耗时推进时钟后，Reserve 使用刷新后的时间戳。
+func TestStartProactiveChatRefreshesNowUnixBeforeReserve(t *testing.T) {
+	// clockNow 记录模拟时钟基准秒数。
+	clockNow := int64(1700500000)
+	// store 保存模拟主动开聊仓储。
+	store := &fakeProactiveStore{records: map[string]ProactiveOutreachRecord{}}
+	// reader 在解析卖家阶段模拟耗时的浏览器回退流程。
+	reader := &fakeSellerPageReader{sellerID: "seller-fresh"}
+	// nowCalls 统计时钟调用次数，第二次及以后模拟回退耗时 45 秒。
+	nowCalls := 0
+	// advancingClock 在前置检查与 Reserve 之间推进 45 秒。
+	advancingClock := func() time.Time {
+		nowCalls++
+		if nowCalls >= 2 {
+			return time.Unix(clockNow+45, 0)
+		}
+		return time.Unix(clockNow, 0)
+	}
+	// svc 装配带推进时钟、detail_busy 回退与可用会话创建器的服务。
+	svc := WithProactiveChat(
+		NewWithSending(fakeProactiveRepo{owned: true}, &fakeProactiveOutgoing{}, fakeProactiveSenderProvider{sender: &fakeProactiveSender{}}, nil),
+		ProactiveChatConfig{
+			Store:            store,
+			SellerReader:     &fakeSellerReader{err: &ProactiveBlock{Kind: "detail_busy", Seconds: 300}},
+			SellerPageReader: reader,
+			ExistingSessions: fakeExistingFinder{},
+			SessionCreator:   &fakeSessionCreator{chatID: "chat-fresh"},
+			Now:              advancingClock,
+		},
+	)
+	// res、err 触发主动开聊流程。
+	res, err := svc.StartProactiveChat(context.Background(), StartProactiveChatInput{
+		UserID: 1, AccountID: "acc-1", ItemID: "item-1", RequestKey: "req-fresh-now", Text: "hello",
+	})
+	if err != nil {
+		t.Fatalf("期望成功发起主动开聊，实际错误: %v", err)
+	}
+	if res.Record.CreatedAtUnix != clockNow+45 {
+		t.Fatalf("期望 Reserve 使用刷新后的时间戳 %d，实际 %d", clockNow+45, res.Record.CreatedAtUnix)
 	}
 }

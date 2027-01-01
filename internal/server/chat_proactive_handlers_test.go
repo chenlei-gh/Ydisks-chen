@@ -160,12 +160,29 @@ clearedCount int64
 err error
 // lastAccount 记录收到的账号标识。
 lastAccount string
+// auditCalls 记录审计写入次数。
+auditCalls int
+// auditOperatorID 记录最后一次审计传入的操作者用户标识。
+auditOperatorID int64
+// auditAccount 记录最后一次审计传入的账号标识。
+auditAccount string
+// auditClearedCount 记录最后一次审计传入的解除条数。
+auditClearedCount int64
 }
 
 // ClearProactiveRiskBlock 记录账号标识并返回预设解除条数或错误。
 func (port *proactiveRiskResetHandlerPort) ClearProactiveRiskBlock(_ context.Context, accountID string) (int64, error) {
 port.lastAccount = accountID
 return port.clearedCount, port.err
+}
+
+// RecordProactiveRiskBlockResetAudit 记录服务端转发的操作审计参数。
+func (port *proactiveRiskResetHandlerPort) RecordProactiveRiskBlockResetAudit(_ context.Context, operatorUserID int64, accountID string, clearedCount int64) error {
+port.auditCalls++
+port.auditOperatorID = operatorUserID
+port.auditAccount = accountID
+port.auditClearedCount = clearedCount
+return nil
 }
 
 // TestResetProactiveRiskBlockHandler 验证管理员解除熔断的鉴权、参数校验、响应体与错误映射。
@@ -236,6 +253,9 @@ if okRec.Code != http.StatusOK || port.lastAccount != "acc1" {
 	// err 接收成功响应体的 JSON 解码错误。
 	if err := json.Unmarshal(okRec.Body.Bytes(), &okBody); err != nil || okBody.AccountID != "acc1" || okBody.ClearedCount != 3 {
 		t.Fatalf("解除熔断响应体不符合预期: body=%+v err=%v", okBody, err)
+	}
+	if port.auditCalls != 1 || port.auditOperatorID <= 0 || port.auditAccount != "acc1" || port.auditClearedCount != 3 {
+		t.Fatalf("解除熔断未正确写入审计: calls=%d op=%d account=%q count=%d", port.auditCalls, port.auditOperatorID, port.auditAccount, port.auditClearedCount)
 	}
 
 // errCases 覆盖参数错误、服务不可用与内部错误映射。

@@ -295,4 +295,17 @@ func TestProactiveOutreachRepositoryClearRiskBlock(t *testing.T) {
 	if clearErr != nil || cleared != 1 {
 		t.Fatalf("期望解除 1 条熔断记录: cleared=%d err=%v", cleared, clearErr)
 	}
+	// unavailAuditErr 验证空仓储写入审计返回 ErrProactiveUnavailable。
+	if unavailAuditErr := emptyRepo.AppendRiskBlockResetAudit(ctx, 1, "acc-1", 1, 1700200010); !errors.Is(unavailAuditErr, chatapp.ErrProactiveUnavailable) {
+		t.Fatalf("空仓储写入审计应返回 ErrProactiveUnavailable，实际: %v", unavailAuditErr)
+	}
+	// auditErr 保存适配器转发写入解除熔断审计的错误。
+	if auditErr := repo.AppendRiskBlockResetAudit(ctx, 12, "acc-clear", cleared, 1700200015); auditErr != nil {
+		t.Fatalf("适配器写入解除熔断审计失败: %v", auditErr)
+	}
+	// audits、listErr 核对落库审计字段。
+	audits, listErr := store.ProactiveChat.ListRiskBlockResetAudits(ctx, "acc-clear", 5)
+	if listErr != nil || len(audits) != 1 || audits[0].OperatorUserID != 12 || audits[0].ClearedCount != 1 {
+		t.Fatalf("落库审计不符合预期: audits=%+v err=%v", audits, listErr)
+	}
 }

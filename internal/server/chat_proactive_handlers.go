@@ -186,13 +186,20 @@ type resetProactiveRiskBlockResponse struct {
 }
 
 // proactiveRiskBlockResetPort 是管理员手动解除主动开聊熔断的可选最小应用能力。
+// proactiveRiskBlockResetPort 定义管理端解除指定账号主动开聊风控熔断的最小端口。
 type proactiveRiskBlockResetPort interface {
 	// ClearProactiveRiskBlock 清除指定账号的 blocked_risk 熔断记录并返回受影响条数。
 	ClearProactiveRiskBlock(ctx context.Context, accountID string) (int64, error)
 }
 
+// proactiveRiskBlockResetAuditPort 定义可选的解除熔断操作数据库审计写入端口。
+type proactiveRiskBlockResetAuditPort interface {
+	// RecordProactiveRiskBlockResetAudit 追加一条不含凭据的操作审计记录。
+	RecordProactiveRiskBlockResetAudit(ctx context.Context, operatorUserID int64, accountID string, clearedCount int64) error
+}
+
 // resetProactiveRiskBlock 处理 POST /api/v1/admin/chat/proactive/blocks/{account_id}/reset。
-// 仅管理员可调用，只解除 blocked_risk 熔断状态而不影响正常外联记录，并写入不含凭据的操作审计日志。
+// 仅管理员可调用，只解除 blocked_risk 熔断状态而不影响正常外联记录，并同时写入脱敏日志与数据库操作审计。
 func (s *Server) resetProactiveRiskBlock(w http.ResponseWriter, r *http.Request) {
 	// accountID 是路径参数指定的目标执行账号标识。
 	accountID := strings.TrimSpace(chi.URLParam(r, "account_id"))
@@ -222,6 +229,18 @@ func (s *Server) resetProactiveRiskBlock(w http.ResponseWriter, r *http.Request)
 	}
 	// session 是已通过管理员权限校验的操作者会话信息。
 	session := auth.SessionFromContext(r.Context())
+	// auditApp、hasAudit 优先将解除熔断操作落入数据库审计表；失败仅记录警告，不掩盖已生效的解除结果。
+	if auditApp, hasAudit := s.chatApplication().(proactiveRiskBlockResetAuditPort); hasAudit {
+		// auditErr 保存写入数据库操作审计失败时的错误。
+		if auditErr := auditApp.RecordProactiveRiskBlockResetAudit(r.Context(), session.UserID, accountID, clearedCount); auditErr != nil {
+			slog.WarnContext(r.Context(), "写入解除主动开聊熔断数据库审计失败",
+				"operator_user_id", session.UserID,
+				"account_id", accountID,
+				"cleared_count", clearedCount,
+				"err", auditErr,
+			)
+		}
+	}
 	// 审计日志仅记录操作者 ID、账号标识和解除条数，严禁记录任何凭据。
 	slog.InfoContext(r.Context(), "管理员解除主动开聊熔断",
 		"operator_user_id", session.UserID,

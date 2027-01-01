@@ -443,3 +443,48 @@ func TestProactiveChatClearRiskBlock(t *testing.T) {
 		t.Fatalf("重复解除应返回 0: cleared=%d err=%v", secondCleared, secondClearErr)
 	}
 }
+
+// TestProactiveChatRiskBlockAudit 验证解除熔断操作审计写入、倒序查询、账号隔离与空账号拒绝。
+func TestProactiveChatRiskBlockAudit(t *testing.T) {
+	// ctx 是数据库操作上下文。
+	ctx := context.Background()
+	// database、dialect、err 打开并迁移临时 SQLite 测试库。
+	database, dialect, err := Open(ctx, filepath.Join(t.TempDir(), "risk_audit.db"))
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
+	}
+	defer database.Close()
+	// store 是绑定临时 SQLite 数据库的仓储入口。
+	store := NewStore(database, dialect)
+	// emptyWriteErr 保存空账号写入审计时返回的校验错误。
+	if emptyWriteErr := store.ProactiveChat.AppendRiskBlockResetAudit(ctx, 1, "   ", 1, 1700300000); emptyWriteErr == nil {
+		t.Fatalf("空账号写入审计应返回错误")
+	}
+	// emptyListErr 保存空账号查询审计时返回的校验错误。
+	if _, emptyListErr := store.ProactiveChat.ListRiskBlockResetAudits(ctx, "   ", 10); emptyListErr == nil {
+		t.Fatalf("空账号查询审计应返回错误")
+	}
+	// firstErr 保存写入首条审计时的错误。
+	if firstErr := store.ProactiveChat.AppendRiskBlockResetAudit(ctx, 7, "acc-a", 2, 1700300010); firstErr != nil {
+		t.Fatalf("写入首条审计失败: %v", firstErr)
+	}
+	// secondErr 保存写入第二条审计时的错误。
+	if secondErr := store.ProactiveChat.AppendRiskBlockResetAudit(ctx, 9, "acc-a", 0, 1700300020); secondErr != nil {
+		t.Fatalf("写入第二条审计失败: %v", secondErr)
+	}
+	// otherErr 保存写入其他账号审计时的错误。
+	if otherErr := store.ProactiveChat.AppendRiskBlockResetAudit(ctx, 8, "acc-b", 1, 1700300030); otherErr != nil {
+		t.Fatalf("写入其他账号审计失败: %v", otherErr)
+	}
+	// listA、listErr 查询目标账号倒序审计记录。
+	listA, listErr := store.ProactiveChat.ListRiskBlockResetAudits(ctx, "acc-a", 0)
+	if listErr != nil || len(listA) != 2 {
+		t.Fatalf("期望返回 acc-a 的 2 条审计: len=%d err=%v", len(listA), listErr)
+	}
+	if listA[0].OperatorUserID != 9 || listA[0].ClearedCount != 0 || listA[0].CreatedAtUnix != 1700300020 {
+		t.Fatalf("首条倒序审计不符: %+v", listA[0])
+	}
+	if listA[1].OperatorUserID != 7 || listA[1].ClearedCount != 2 || listA[1].CreatedAtUnix != 1700300010 {
+		t.Fatalf("第二条倒序审计不符: %+v", listA[1])
+	}
+}

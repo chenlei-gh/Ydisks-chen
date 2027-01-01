@@ -503,6 +503,83 @@ func (r *ProactiveChatOutreach) ClearRiskBlock(ctx context.Context, cookieID str
 	return affected, nil
 }
 
+// ProactiveRiskBlockAudit 记录一次管理员手动解除主动开聊熔断的不可变审计条目。
+// 绝不保存 Cookie、Token、消息正文或任何秘密值。
+type ProactiveRiskBlockAudit struct {
+	// ID 是数据库自增主键，写入前为 0。
+	ID int64
+	// OperatorUserID 是执行解除操作的管理员用户标识。
+	OperatorUserID int64
+	// CookieID 是被解除熔断的目标执行账号标识。
+	CookieID string
+	// ClearedCount 是本次实际解除的 blocked_risk 记录条数。
+	ClearedCount int64
+	// CreatedAtUnix 是操作审计写入的 Unix 秒时间戳。
+	CreatedAtUnix int64
+}
+
+// AppendRiskBlockResetAudit 追加一条管理员解除主动开聊熔断的操作审计记录。
+func (r *ProactiveChatOutreach) AppendRiskBlockResetAudit(ctx context.Context, operatorUserID int64, cookieID string, clearedCount, nowUnix int64) error {
+	if r == nil || r.DB == nil {
+		return errors.New("主动开聊仓储未初始化")
+	}
+	// trimmedAccount 是去除首尾空白后的目标账号标识。
+	trimmedAccount := strings.TrimSpace(cookieID)
+	if trimmedAccount == "" {
+		return errors.New("账号标识不能为空")
+	}
+	// err 保存插入审计记录的数据库错误。
+	if _, err := r.DB.ExecContext(ctx,
+		`INSERT INTO proactive_risk_block_audits (operator_user_id,cookie_id,cleared_count,created_at_unix) VALUES (?,?,?,?)`,
+		operatorUserID, trimmedAccount, clearedCount, nowUnix); err != nil {
+		return fmt.Errorf("写入解除主动开聊熔断审计失败: %w", err)
+	}
+	return nil
+}
+
+// ListRiskBlockResetAudits 按时间倒序读取指定账号最近的解除熔断操作审计记录。
+func (r *ProactiveChatOutreach) ListRiskBlockResetAudits(ctx context.Context, cookieID string, limit int) ([]ProactiveRiskBlockAudit, error) {
+	if r == nil || r.DB == nil {
+		return nil, errors.New("主动开聊仓储未初始化")
+	}
+	// trimmedAccount 是去除首尾空白后的目标账号标识。
+	trimmedAccount := strings.TrimSpace(cookieID)
+	if trimmedAccount == "" {
+		return nil, errors.New("账号标识不能为空")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	// rows、queryErr 查询指定账号最近的解除熔断审计条目。
+	rows, queryErr := r.DB.QueryContext(ctx,
+		`SELECT id,operator_user_id,cookie_id,cleared_count,created_at_unix
+		 FROM proactive_risk_block_audits
+		 WHERE cookie_id=?
+		 ORDER BY id DESC
+		 LIMIT ?`,
+		trimmedAccount, limit)
+	if queryErr != nil {
+		return nil, fmt.Errorf("查询解除主动开聊熔断审计失败: %w", queryErr)
+	}
+	defer rows.Close()
+	// out 收集查询结果。
+	var out []ProactiveRiskBlockAudit
+	for rows.Next() {
+		// item 保存当前行解码后的审计记录。
+		var item ProactiveRiskBlockAudit
+		// scanErr 保存单行解码错误。
+		if scanErr := rows.Scan(&item.ID, &item.OperatorUserID, &item.CookieID, &item.ClearedCount, &item.CreatedAtUnix); scanErr != nil {
+			return nil, fmt.Errorf("解析解除主动开聊熔断审计失败: %w", scanErr)
+		}
+		out = append(out, item)
+	}
+	// rowsErr 保存结果集遍历阶段出现的数据库错误。
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return nil, fmt.Errorf("遍历解除主动开聊熔断审计失败: %w", rowsErr)
+	}
+	return out, nil
+}
+
 // UpdateStatus 回写主动开聊记录的终态、会话标识、外发消息幂等键和分类错误标识。
 func (r *ProactiveChatOutreach) UpdateStatus(ctx context.Context, id int64, status, chatID, messageKey, errorKind string, nowUnix int64) error {
 	if r == nil || r.DB == nil {

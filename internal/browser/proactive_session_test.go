@@ -1,8 +1,10 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -234,5 +236,76 @@ func TestNormalizeGoofishID(t *testing.T) {
 	// got 保存普通用户标识原样保留后的结果。
 	if got := NormalizeGoofishID("user_abc"); got != "user_abc" {
 		t.Fatalf("expected user_abc, got %q", got)
+	}
+}
+
+// TestExtractProactiveChatIDFromHTTPPayloadTargetFiltering 验证 HTTP 响应按目标商品/卖家过滤，不误取列表首项。
+func TestExtractProactiveChatIDFromHTTPPayloadTargetFiltering(t *testing.T) {
+	// listPayload 模拟包含两条会话的列表响应，第一条为无关旧会话，第二条匹配目标商品和卖家。
+	listPayload := []byte(`{"data":{"conversations":[{"cid":"11111111@goofish","itemId":"item-other","sellerId":"seller-other"},{"cid":"22222222@goofish","itemId":"item-target","sellerId":"seller-target@goofish"}]}}`)
+	// matchedByBoth 保存同时匹配商品和卖家时的提取结果。
+	if matchedByBoth := ExtractProactiveChatIDFromHTTPPayload(listPayload, "item-target", "seller-target"); matchedByBoth != "22222222" {
+		t.Fatalf("期望按目标匹配 22222222，实际 %q", matchedByBoth)
+	}
+	// matchedByItem 保存仅匹配商品时的提取结果。
+	if matchedByItem := ExtractProactiveChatIDFromHTTPPayload(listPayload, "item-target", ""); matchedByItem != "22222222" {
+		t.Fatalf("期望按商品匹配 22222222，实际 %q", matchedByItem)
+	}
+	// unmatched 保存目标均未命中时的提取结果，严禁回退到首项 11111111。
+	if unmatched := ExtractProactiveChatIDFromHTTPPayload(listPayload, "item-missing", "seller-missing"); unmatched != "" {
+		t.Fatalf("目标未命中时必须返回空串，实际 %q", unmatched)
+	}
+	// noTarget 保存未指定目标时兼容旧提取语义的结果。
+	if noTarget := ExtractProactiveChatIDFromHTTPPayload(listPayload, "", ""); noTarget == "" {
+		t.Fatalf("未指定目标时应退化为通用提取")
+	}
+}
+
+// TestBuildProactiveCookiesWithSourceFlag 验证快照与扁平 Cookie 回退标记准确，且 closeAndWait 可安全重复调用。
+func TestBuildProactiveCookiesWithSourceFlag(t *testing.T) {
+	// snapshotCookies、fromFlatSnap 验证有效快照不触发扁平回退标记。
+	snapshotCookies, fromFlatSnap := buildProactiveCookiesWithSource("alpha=fake-a", []cookierefresh.BrowserCookie{
+		{Name: "fake_sid", Value: "fake-v", Domain: ".goofish.com", Path: "/"},
+	})
+	if len(snapshotCookies) != 1 || fromFlatSnap {
+		t.Fatalf("有效快照不应标记扁平回退: len=%d fromFlat=%v", len(snapshotCookies), fromFlatSnap)
+	}
+	// flatCookies、fromFlatHeader 验证缺失快照时明确标记扁平 Cookie 回退。
+	flatCookies, fromFlatHeader := buildProactiveCookiesWithSource("alpha=fake-a", nil)
+	if len(flatCookies) != 1 || !fromFlatHeader {
+		t.Fatalf("缺失快照应标记扁平回退: len=%d fromFlat=%v", len(flatCookies), fromFlatHeader)
+	}
+	// state 验证 closeAndWait 对未启动协程的观察容器安全且幂等。
+	state := newProactiveObserverStateForTarget("item-1", "seller-1")
+	state.closeAndWait()
+	state.closeAndWait()
+}
+
+// TestCreateProactiveChatSessionLogsFlatFallbackWithoutSecret 验证缺少快照时记录扁平 Cookie 回退日志且绝不泄露 Cookie 内容。
+func TestCreateProactiveChatSessionLogsFlatFallbackWithoutSecret(t *testing.T) {
+	// buf 捕获结构化脱敏日志输出。
+	var buf bytes.Buffer
+	// manager 注入自定义 logger，配合已取消 context 验证不启动浏览器也会写出回退提示。
+	manager := &Manager{logger: slog.New(slog.NewTextHandler(&buf, nil))}
+	// canceledCtx、cancel 构造已取消上下文，确保在写入回退日志后立即停止。
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// secretCookie 是仅用于断言脱敏的假 Cookie 值。
+	secretCookie := "secret-token-never-log"
+	// err 保存已取消上下文触发的提前退出错误。
+	if _, err := manager.CreateProactiveChatSession(canceledCtx, ProactiveSessionRequest{
+		ItemID:       "123456",
+		CookieHeader: "fake_name=" + secretCookie,
+		Timeout:      2 * time.Second,
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	// logText 是完整日志输出。
+	logText := buf.String()
+	if !strings.Contains(logText, "扁平 Cookie 回退") {
+		t.Fatalf("期望日志记录扁平 Cookie 回退，实际: %s", logText)
+	}
+	if strings.Contains(logText, secretCookie) || strings.Contains(logText, "fake_name") {
+		t.Fatalf("日志泄露了 Cookie 名称或值: %s", logText)
 	}
 }
