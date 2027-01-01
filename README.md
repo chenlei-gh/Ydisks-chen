@@ -57,7 +57,7 @@ session creation.
 | Account management | Multi-account start/stop, QR login, profile refresh, online status, login audit, notes, and independent auto free-shipping switches. |
 | Credential renewal | Scheduled Cookie/token renewal, WebSocket credential updates, cooldowns, failure disabling, and risk-control circuit breakers. |
 | Instant messaging | Account-isolated chat, history, Xianyu emoji, text/images, official system-message recognition, keyword replies (multiple expressions, contains/regex, multi-product scope), default replies, and one-reply limits. |
-| Proactive outreach | Start chats with sellers using the built-in Playwright browser session creator (reusing logged-in account Cookies in isolated contexts) or an optional loopback HTTP creator (`tools/proactive-session-creator`). Includes exact "聊一聊" button matching, WebSocket frame `chat_id` extraction, `@goofish` ID normalization, self-item guards, `account_role=buyer` + manual-mode persistence, graded RGV587/24h `blocked_risk` circuit breakers, and admin breaker reset. |
+| Proactive outreach | Start chats with sellers using the built-in Playwright browser session creator (reusing logged-in account Cookies in isolated contexts) or an optional loopback HTTP creator (`tools/proactive-session-creator`). Includes exact "聊一聊" button matching, WebSocket frame `chat_id` extraction, `@goofish` ID normalization, self-item guards, `account_role=buyer` + manual-mode persistence, and graded RGV587/24h `blocked_risk` circuit breakers returning remaining cooldown seconds. |
 | Seller AI & `smart_sales` | OpenAI-compatible APIs, model discovery, end-to-end connection testing, Bargaining Only / Full Service / `smart_sales` strategies, follow-up price-change intent detection, `last_our_offer` inheritance across rounds, unified fixed-price and disabled-auto-price-adjust behavior, `promise_guard` checks, and mobile-app manual reply context/takeover. |
 | Buyer AI assistant | Independent buyer-side AI procurement assistant isolated from seller auto-reply rules, respecting `account_role=buyer` and mobile-app manual takeover. |
 | Automation center | Unpaid-order price changes, paid delivery, staged bargain free shipping, review gifts, review reminders, checkpoint recovery, manual-intervention notifications, and idempotency guards. |
@@ -395,8 +395,8 @@ runs need access to download the driver and browser, or set `PLAYWRIGHT_CHROMIUM
 
 Check Account Management status, renewal logs, and **Runtime Logs -> Recovery & Reconciliation**. Complete official
 verification in the Xianyu app. Transient `RGV587` throttling triggers a short cooldown, whereas real verification or
-session failures trigger a persisted 24-hour `blocked_risk` circuit breaker on proactive outreach (resettable by an
-administrator after the issue is resolved). Do not run one account simultaneously in multiple instances.
+session failures trigger a persisted 24-hour `blocked_risk` circuit breaker on proactive outreach (responses include
+the remaining cooldown seconds until automatic expiry). Do not run one account simultaneously in multiple instances.
 
 ### Lost `XIANYU_DATA_KEY`
 

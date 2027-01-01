@@ -18,3 +18,12 @@
 - Repeated `warn`/`error` entries from the same call site are limited to a few per minute; the rest are only counted and later added as a summary entry.
 - The page's own polling is not written to the request log, so it does not flood itself.
 - Typical use: filter source `mtop` and keyword `RGV587` to confirm risk control, see [Risk-Control Troubleshooting](Risk-Control-Troubleshooting).
+
+## Recovery & Reconciliation
+
+The Runtime Logs page also includes a **Recovery & Reconciliation** (`恢复与核对`) tab for monitoring automatic backfill after WebSocket reconnects or wake from sleep (persisted in `account_recovery_states` and `incoming_reply_ledger`, backed by `/api/v1/recovery/**`):
+
+- **Per-account recovery progress**: shows each account's latest healthy WebSocket timestamp, message/order reconciliation progress, and last recovery status, with a **manual scan** (`手动扫描`) trigger per account.
+- **Reply idempotency ledger**: filters inbound business-processing records by status (`pending`, `processing`, `sending`, `sent`, `skipped`, `superseded`, `failed`, `uncertain`, `needs_review`), separating message storage from reply execution.
+- **Manual resolution**: supports `mark_sent`, `mark_skipped`, and `allow_retry` on non-terminal entries.
+- Backfill switches, lookback windows, and cooldown intervals are configured through `RECONNECT_BACKFILL_*` in [Configuration Reference](Configuration-Reference).

@@ -15,6 +15,19 @@ These endpoints have **no console page**. They are meant for operators and scrip
 | `/api/v1/notifications/outbox/uncertain` | GET | Same list, callable by any logged-in user, restricted to the caller's own channels and without `owner_user_id`; `limit` defaults to 20, same range rule. |
 | `/api/v1/admin/password` | POST | Change the current administrator's password. Body: `current_password`, `new_password` (at least 8 characters, otherwise 400); a wrong current password returns 401. On success the session cookie is cleared and the response carries `requires_relogin: true`, so log in again. (The console uses `/api/v1/session/password` and `/api/v1/session/credentials`.) |
 
+## Recovery and proactive-outreach endpoints (authenticated users)
+
+These endpoints require login (not admin-only) and enforce account ownership:
+
+| Path | Method | Description |
+| --- | --- | --- |
+| `/api/v1/recovery/overview` | GET | Recovery progress overview and reply-ledger status counts; optional query parameter `account_id`. |
+| `/api/v1/recovery/ledger` | GET | List inbound reply idempotency ledger entries; supports filtering by `status`. |
+| `/api/v1/recovery/ledger/{entry_id}/resolve` | POST | Manually resolve a non-terminal ledger entry with `{"action": "mark_sent" \| "mark_skipped" \| "allow_retry"}`. |
+| `/api/v1/recovery/accounts/{account_id}/trigger` | POST | Manually trigger one recovery backfill scan for the specified account. |
+| `/api/v1/chat/proactive` | POST | Start proactive outreach (`account_id`, `item_id`, optional `seller_id`, `request_key`, `text`). Returns 429 with remaining cooldown seconds when a circuit breaker is active. No standalone proactive-breaker reset endpoint exists in the current build; breakers expire automatically (`POST /api/v1/resale/managed-reprice/circuits/{cookie_id}/reset` resets only the resale managed-reprice breaker). |
+| `/api/v1/chat/buyer-assistant` | GET / PUT | Read or update the standalone buyer-side AI procurement assistant for a buyer conversation. |
+
 Notes:
 
 - Uncertain notifications mean the external service probably accepted the message but the local confirmation failed. They are not re-sent automatically; check the target channel before deciding anything. See [Notification Events](Notification-Events).

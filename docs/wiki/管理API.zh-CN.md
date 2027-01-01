@@ -15,6 +15,19 @@
 | `/api/v1/notifications/outbox/uncertain` | GET | 同一份列表，但任何已登录用户都可调用，只包含调用者自己渠道的记录，且不含 `owner_user_id`；`limit` 默认 20，范围规则同上。 |
 | `/api/v1/admin/password` | POST | 修改当前管理员的密码，请求体 `current_password`、`new_password`（至少 8 个字符，否则 400）；当前密码错误返回 401。成功后清除会话 Cookie，响应 `requires_relogin: true`，需重新登录。（后台页面使用 `/api/v1/session/password` 与 `/api/v1/session/credentials`。） |
 
+## 断线恢复与主动开聊相关接口（登录即可调用）
+
+以下接口只需登录认证（非管理员专属），数据按账号归属隔离：
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/v1/recovery/overview` | GET | 恢复进度概览与回复账本状态汇总；可选查询参数 `account_id`。 |
+| `/api/v1/recovery/ledger` | GET | 查询入站回复幂等账本明细；支持按 `status` 等条件筛选。 |
+| `/api/v1/recovery/ledger/{entry_id}/resolve` | POST | 人工核对单条非终态账本记录，请求体 `{"action": "mark_sent" \| "mark_skipped" \| "allow_retry"}`。 |
+| `/api/v1/recovery/accounts/{account_id}/trigger` | POST | 手动触发指定账号的一次恢复补偿扫描。 |
+| `/api/v1/chat/proactive` | POST | 发起主动开聊（请求体含 `account_id`、`item_id`、可选 `seller_id`、`request_key`、`text`）。命中熔断时返回 429 并附带剩余冷却秒数；当前版本未提供独立的解除主动开聊熔断路由，到期自动恢复（注：`POST /api/v1/resale/managed-reprice/circuits/{cookie_id}/reset` 仅用于转卖托管降价熔断复位）。 |
+| `/api/v1/chat/buyer-assistant` | GET / PUT | 查询或更新指定买家侧会话的独立 AI 采购助手配置与状态。 |
+
 说明：
 
 - “不确定”通知表示外部服务大概率已收到，但本地确认失败。它们不会自动重发，请先到目标渠道核对再决定，见[通知事件参考](通知事件参考.zh-CN)。

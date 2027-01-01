@@ -85,3 +85,17 @@ Rules page → **Rule log** tab is an append-only audit of automation behaviour,
 - Events cover skipping, queueing, run start, action success/failure, final state, free-group result and dead-lettered deferred tasks. Only summaries are stored, never card or message bodies; delivered cards are masked and loaded only on demand.
 - Events older than 90 days are cleaned daily.
 - Runs that need manual attention are listed in the "automation tasks needing manual handling" panel and trigger the separate **Manual intervention required** notification category; enable it in the channel's event filter (existing automation categories keep working).
+
+## Seller AI strategy (`smart_sales`) and `promise_guard`
+
+The account-level `sales_strategy` setting supports two modes:
+
+- `standard` (default): keeps the existing keyword and bargaining flow.
+- `smart_sales`: enables the bounded smart-sales pipeline backed by `ai_sales_session_states` to keep multi-turn pricing and commitments consistent.
+
+Key safeguards:
+
+- **Bargain continuity & `last_our_offer` inheritance:** follow-up price-change questions (e.g., asking how to adjust price after placing an order) stay in the price intent. When a valid `last_our_offer` (unexpired and at or above the floor price) exists for the session, later turns—including turns past `max_bargain_rounds`—hold that quoted price instead of contradicting earlier offers.
+- **Disabled auto-price-adjust & fixed-price consistency:** when `auto_adjust_price_enabled=0`, the model must not verbally promise unauthorized floor prices without adjustment capability; when the discount cap is `0`, every turn stays strictly fixed-price.
+- **Commitment guardrail (`promise_guard`):** runs deterministically before sending to catch unauthorized price formats (`¥/￥+number`, `让到/给您/最低+number`, `number+元/块`) and promises (refunds, returns, free shipping, gifts, warranties), rewriting them to safe phrasing. Negative phrases (such as "暂不支持降价" / "不支持7天无理由") and restatements of an authorized `last_our_offer` are allowed.
+- **Mobile-app manual reply context & takeover:** replies sent manually from the Xianyu mobile app (`seller_mobile_reply`) are included in the AI context window and can trigger automatic manual takeover so the AI stops interrupting.

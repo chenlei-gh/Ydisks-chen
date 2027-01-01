@@ -39,6 +39,17 @@ Every way to configure the server: command-line flags, environment variables and
 | `BROWSER_HEADLESS` | `true`/`1`/`yes`/`on` forces headless Chromium, `false`/`0`/`no`/`off` forces a visible window; unset leaves each browser task to its own default (the account's "登录时显示浏览器" / show-browser-on-login switch influences headed vs headless for login and verification flows). |
 | `XIANYU_PENDING_SHIP_CATCHUP` | Default on. Set `0` to turn off both fallback chains (scanning pending-ship orders after a lost payment message, and resuming unfinished runs). See [Bargain Orders and Delivery Flow](Bargain-Orders-and-Delivery-Flow). |
 | `XIANYU_CONTINUE_AFTER_UNCERTAIN` | Default on. After an uncertain message result, if every remaining action is `confirm_shipment` it still runs (it never contacts the buyer and is idempotent on the platform), and the run still ends in manual review. Set `0` to stop the whole chain instead. |
+| `PROACTIVE_BROWSER_CREATOR_ENABLED` | Default `true`. When `PROACTIVE_SESSION_CREATOR_URL` is empty, uses the built-in Playwright isolated browser context to create proactive outreach sessions. |
+| `PROACTIVE_BROWSER_TIMEOUT_SECONDS` | Total timeout (seconds) for the built-in proactive browser creator; default `40`, valid range `1`–`90` (falls back to default if invalid or out of range). |
+| `PROACTIVE_SESSION_CREATOR_URL` | Optional loopback HTTP URL for the external session creator (`tools/proactive-session-creator`); default empty, restricted to `127.0.0.1` / `localhost`. |
+| `PROACTIVE_SESSION_CREATOR_API_KEY` | Optional secret sent in the `Authorization: Bearer` header when calling the external session creator. |
+| `RECONNECT_BACKFILL_ENABLED` | Default `true`. Master switch for asynchronous message and order backfill after WebSocket reconnect or wake from sleep. |
+| `RECONNECT_BACKFILL_MESSAGE_ENABLED` | Default `true`. Enables unread buyer message backfill on recovery. |
+| `RECONNECT_BACKFILL_ORDER_ENABLED` | Default `true`. Enables single-page sold-order incremental backfill on recovery. |
+| `RECONNECT_BACKFILL_WINDOW_MINUTES` | Lookback window (minutes) for unread buyer message backfill; default `30` (positive integers only). |
+| `RECONNECT_BACKFILL_ORDER_WINDOW_HOURS` | Reference window (hours) for order backfill; default `24` (positive integers only). |
+| `RECONNECT_BACKFILL_COOLDOWN_SECONDS` | Minimum cooldown (seconds) between recovery scans for the same account; default `120` (non-negative integers only). |
+| `RECONNECT_BACKFILL_SETTLE_SECONDS` | Quiet wait (seconds) after WebSocket becomes ready before starting backfill; default `5` (non-negative integers only). |
 | `TZ` | Time zone of the process; the Compose file defaults to `Asia/Shanghai`. Daily polishing always uses Beijing time. |
 | `XIANYU_SERVICE_URL`, `XIANYU_SERVICE_NAME` | Read only by the tray program: backend URL (default `http://127.0.0.1:59188`) and service identifier (default `YdisksXianyuHelper` on Windows, `com.ydisks.xianyu-helper.server` on macOS). Normally not needed. |
 

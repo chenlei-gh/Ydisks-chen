@@ -78,3 +78,20 @@ Official system messages are for platform-event recognition only and should not 
 - **Quick replies:** saved per account (up to 50). Click one in the chat side panel to send it through the normal reliable-send path; your unsent draft is kept. Add text or image quick replies, or delete them, from the same panel (deleting asks for confirmation).
 - **Buyer notes:** when chatting with a confirmed buyer, the chat header shows the note (or "Add user note"). Click it to open a dialog to read and edit the full note (up to 2000 characters). The entry is hidden when the other party is a seller.
 - **Unread alert:** a global unread indicator and browser-title flashing notify you of new messages; browser notifications play a sound by default, switchable via "New-message browser notification sound" under System Settings → Basic Settings (this browser only).
+
+## Proactive outreach (buyer side)
+
+Use `POST /api/v1/chat/proactive` to send the first inquiry/greeting message to a seller or an existing conversation (send follow-up messages through the normal `POST /api/v1/chat/messages` endpoint):
+
+- **Session creator:** when `PROACTIVE_SESSION_CREATOR_URL` is empty, the server uses its built-in Playwright isolated browser context (reusing the account's stored Cookie, controlled by `PROACTIVE_BROWSER_CREATOR_ENABLED` and `PROACTIVE_BROWSER_TIMEOUT_SECONDS`). Optionally, point it to the loopback HTTP service in `tools/proactive-session-creator`.
+- **Exact entry & ID normalization:** prefers an exact "聊一聊" button match and extracts `chat_id` from page navigation, new tabs/popups, and WebSocket frames; both `chat_id` and `seller_id` strip the `@goofish` suffix.
+- **Role isolation & idempotency:** contacting your own listed item is blocked; reusing an existing session verifies the peer ID matches the target seller; new/saved proactive sessions persist `account_role=buyer` and switch to manual mode so seller AI auto-replies never trigger. Attempts are tracked in `proactive_chat_outreach` and deduplicated by `(user_id, request_key)`.
+- **Graded circuit breakers:** account-level breakers and rate limits run before any platform call; passing `seller_id` skips the item-detail lookup. Transient `RGV587` throttling triggers a short cooldown, while genuine security verification or expired sessions persist a 24-hour `blocked_risk` breaker returning remaining cooldown seconds until automatic expiry.
+- **Redacted diagnostics:** step logs record only stage duration, remaining budget, page host/path, clicked button text, WebSocket `lwp` paths, and error categories—never Cookies, tokens, query values, or frame bodies.
+
+## Independent buyer AI procurement assistant
+
+For buyer-side conversations (`account_role=buyer`), use `GET /api/v1/chat/buyer-assistant` and `PUT /api/v1/chat/buyer-assistant` to manage a standalone procurement assistant isolated from seller auto-reply rules:
+
+- Configures `goal_prompt`, `focus_points`, `budget_cents`, `allow_inquiry`, `allow_offer`, `max_rounds`, `min_interval_ms`, and `ttl_hours`, while persisting quoted prices and confirmed facts.
+- Yields automatically when mobile-app manual intervention or a pause state is detected.
