@@ -40,20 +40,65 @@ type fakeRecoveryStore struct {
 	statuses map[string]string
 	// statusErr 注入 GetMessageStatuses 查询错误。
 	statusErr error
+	// state 模拟持久化恢复进度，供 GetState 返回并在推进方法中单调更新，用于重启与缺口估算测试。
+	state db.AccountRecoveryState
+	// stateErr 注入 GetState 读取错误。
+	stateErr error
+	// skippedKeys 记录被 MarkMessagesSkipped 登记的消息键及原因。
+	skippedKeys []string
+	// skipReasons 按消息键保存登记时的跳过原因。
+	skipReasons map[string]string
+	// skipErr 注入 MarkMessagesSkipped 写入错误。
+	skipErr error
 }
 
-// RecordWSHealthy 记录健康时间推进。
-func (f *fakeRecoveryStore) RecordWSHealthy(context.Context, string, int64) error {
+// GetState 返回模拟的持久化恢复进度或注入的错误。
+func (f *fakeRecoveryStore) GetState(context.Context, string) (db.AccountRecoveryState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.state, f.stateErr
+}
+
+// MarkMessagesSkipped 记录被登记为 skipped 的消息键，并同步写入账本状态映射以模拟幂等。
+func (f *fakeRecoveryStore) MarkMessagesSkipped(_ context.Context, _ string, messages []db.ReplyLedgerSkip, reason string, _ int64) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.skipErr != nil {
+		return 0, f.skipErr
+	}
+	if f.statuses == nil {
+		f.statuses = make(map[string]string)
+	}
+	if f.skipReasons == nil {
+		f.skipReasons = make(map[string]string)
+	}
+	// msg 是当前待登记的消息元数据。
+	for _, msg := range messages {
+		f.skippedKeys = append(f.skippedKeys, msg.MessageKey)
+		f.skipReasons[msg.MessageKey] = reason
+		f.statuses[msg.MessageKey] = db.ReplyLedgerStatusSkipped
+	}
+	return len(messages), nil
+}
+
+// RecordWSHealthy 记录健康时间推进，并单调更新模拟进度。
+func (f *fakeRecoveryStore) RecordWSHealthy(_ context.Context, _ string, healthyAtUnix int64) error {
 	f.mu.Lock()
 	f.healthyCount++
+	if healthyAtUnix > f.state.LastWSHealthyAtUnix {
+		f.state.LastWSHealthyAtUnix = healthyAtUnix
+	}
 	f.mu.Unlock()
 	return nil
 }
 
-// RecordMessageReconciled 记录消息对账推进。
-func (f *fakeRecoveryStore) RecordMessageReconciled(context.Context, string, int64, int64) error {
+// RecordMessageReconciled 记录消息对账推进，并单调更新模拟进度。
+func (f *fakeRecoveryStore) RecordMessageReconciled(_ context.Context, _ string, reconciledAtUnix, _ int64) error {
 	f.mu.Lock()
 	f.msgReconciledCount++
+	if reconciledAtUnix > f.state.LastMessageReconciledAtUnix {
+		f.state.LastMessageReconciledAtUnix = reconciledAtUnix
+	}
 	f.mu.Unlock()
 	return nil
 }
@@ -465,6 +510,8 @@ type genAwareRecoveryAccount struct {
 	convCalls atomic.Int32
 	// onFetchConv 是可选的会话列表拦截钩子。
 	onFetchConv func(ctx context.Context, call int32) (map[string]any, string, error)
+	// onAfterHistory 是可选的历史拉取后置钩子，用于模拟运行期间连接代次变化。
+	onAfterHistory func(chatID string)
 }
 
 // ConnectionGeneration 返回当前连接代次。
@@ -480,6 +527,16 @@ func (g *genAwareRecoveryAccount) FetchChatConversations(ctx context.Context, cu
 		return g.onFetchConv(ctx, call)
 	}
 	return g.fakeRecoveryAccount.FetchChatConversations(ctx, cursor, limit)
+}
+
+// FetchChatHistory 在返回历史后触发可选钩子，便于模拟拉取完成瞬间的连接代次切换。
+func (g *genAwareRecoveryAccount) FetchChatHistory(ctx context.Context, chatID string, cursor int64, limit int) (map[string]any, string, error) {
+	// body、myID、err 保存基础模拟返回的历史结果。
+	body, myID, err := g.fakeRecoveryAccount.FetchChatHistory(ctx, chatID, cursor, limit)
+	if g.onAfterHistory != nil {
+		g.onAfterHistory(chatID)
+	}
+	return body, myID, err
 }
 
 // waitForCondition 在给定超时内轮询等待谓词成立。

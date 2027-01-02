@@ -541,10 +541,14 @@ func (c *RecoveryCoordinator) runAccountOnce(ctx context.Context, cookieID, reas
 	stats := &recoveryRunStats{skippedReasons: make(map[string]int)}
 	// runGen 记录本轮启动时的连接代次，用于隔离旧连接回写。
 	var runGen uint64
+	// msgOutcome、orderOutcome 分别记录消息与订单补偿域的执行结果；必须在 defer 之前声明以便摘要日志引用。
+	var msgOutcome, orderOutcome domainOutcome
 	// defer 统一输出脱敏摘要日志，绝不记录 Cookie/Token/消息正文/会话 ID。
 	defer func() {
 		// elapsedMs 是本轮总耗时（毫秒）。
 		elapsedMs := c.now().Sub(startTime).Milliseconds()
+		// cancelled 表示本轮收口时上下文已被取消，用于区分用户取消与代次接管两类中断。
+		cancelled := ctx.Err() != nil
 		c.logger.Info("账号断线恢复补偿完成",
 			"account", cookieID,
 			"reason", reason,
@@ -553,7 +557,13 @@ func (c *RecoveryCoordinator) runAccountOnce(ctx context.Context, cookieID, reas
 			"checked_sessions", stats.checkedSessions,
 			"history_fetched", stats.historyFetched,
 			"submitted_messages", stats.submittedMessages,
+			"stale_messages", stats.staleMessages,
+			"stale_sessions", stats.staleSessions,
 			"order_synced", stats.orderSynced,
+			"message_status", recoveryDomainLogStatus(c.deps.Config.MessageEnabled, runMsgs, msgOutcome, cancelled),
+			"message_reason", msgOutcome.reason,
+			"order_status", recoveryDomainLogStatus(c.deps.Config.OrderEnabled, runOrders, orderOutcome, cancelled),
+			"order_reason", orderOutcome.reason,
 			"error_kind", stats.errorKind,
 			"skipped", stats.formatSkippedReasons(),
 		)
@@ -572,7 +582,9 @@ func (c *RecoveryCoordinator) runAccountOnce(ctx context.Context, cookieID, reas
 	}
 	if !ok || inst == nil || !inst.AutomationReady() {
 		stats.addSkip("account_not_ready")
-		c.applyRunOutcome(cookieID, 0, false, domainOutcome{executed: runMsgs, status: db.RecoveryStatusPartial, reason: "account_not_ready", interrupted: true}, domainOutcome{executed: runOrders, status: db.RecoveryStatusPartial, reason: "account_not_ready", interrupted: true})
+		msgOutcome = domainOutcome{executed: runMsgs, status: db.RecoveryStatusPartial, reason: "account_not_ready", interrupted: true}
+		orderOutcome = domainOutcome{executed: runOrders, status: db.RecoveryStatusPartial, reason: "account_not_ready", interrupted: true}
+		c.applyRunOutcome(cookieID, 0, false, msgOutcome, orderOutcome)
 		return
 	}
 	runGen = connectionGenerationOf(inst)
@@ -580,15 +592,15 @@ func (c *RecoveryCoordinator) runAccountOnce(ctx context.Context, cookieID, reas
 		stats.addSkip("stale_generation")
 		return
 	}
+	// checkpoint 必须在推进 WS 健康时间之前读取，否则缺口回退锚点会被本轮刷新为“现在”而丢失真实断线时长。
+	checkpoint := c.loadRecoveryCheckpoint(ctx, cookieID)
 	// 仅在 Lookup 与 AutomationReady 校验全部通过后才推进 WS 健康时间。
 	if c.deps.Store != nil {
 		_ = c.deps.Store.RecordWSHealthy(ctx, cookieID, c.now().Unix())
 	}
 
-	// msgOutcome、orderOutcome 分别记录消息与订单补偿域的执行结果。
-	var msgOutcome, orderOutcome domainOutcome
 	if runMsgs && c.deps.Config.MessageEnabled {
-		msgOutcome = c.reconcileMessages(ctx, cookieID, inst, runGen, stats)
+		msgOutcome = c.reconcileMessages(ctx, cookieID, inst, runGen, checkpoint, stats)
 		if msgOutcome.status != db.RecoveryStatusOK && msgOutcome.status != db.RecoveryStatusPartial && ctx.Err() == nil && !c.isGenerationReplaced(cookieID, inst, runGen) {
 			c.notifyFailure(cookieID, "恢复消息补偿异常", msgOutcome.reason)
 		}

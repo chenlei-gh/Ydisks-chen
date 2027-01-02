@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"xianyu-go/internal/logging"
@@ -22,6 +23,31 @@ const connectionShutdownJoinTimeout = WSRecordWriteTimeout
 type connectionCoordinator struct {
 	// account 是本协调器唯一服务的账号 facade，New 在对象对外可见前写入。
 	account *Account
+	// gapMu 只保护 gap 的懒初始化；不得持锁执行等待、日志或其他 I/O。
+	gapMu sync.Mutex
+	// gap 是分段等待与运行间隔异常采样诊断器；测试可在连接处理前直接注入带假时钟的实例。
+	gap *reconnectGapMonitor
+}
+
+// gapMonitor 返回协调器拥有的运行间隔诊断器，首次调用时按生产时钟与账号日志器构造。
+// 懒初始化由 gapMu 串行化；诊断器构造完成后才对连接循环可见。
+func (c *connectionCoordinator) gapMonitor() *reconnectGapMonitor {
+	c.gapMu.Lock()
+	defer c.gapMu.Unlock()
+	if c.gap == nil {
+		// logger、accountID 是诊断记录使用的账号日志器与非敏感稳定标识；账号缺失时退回默认日志器。
+		logger := slog.Default()
+		// accountID 是诊断记录关联账号用的非敏感标识，绝不是 Cookie 值。
+		accountID := ""
+		if c.account != nil {
+			if c.account.logger != nil {
+				logger = c.account.logger
+			}
+			accountID = c.account.CookieID
+		}
+		c.gap = newReconnectGapMonitor(logger, accountID)
+	}
+	return c.gap
 }
 
 // run 阻塞执行单账号连接主循环，直到调用方取消、账号禁用或不可恢复的认证错误。
@@ -56,7 +82,6 @@ func (c *connectionCoordinator) run(parent context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		// 账号是否被禁用。
 		if !a.store.Cookies.GetStatus(ctx, a.CookieID) {
 			a.logger.Info("账号已禁用，停止主循环")
 			return nil
@@ -65,6 +90,7 @@ func (c *connectionCoordinator) run(parent context.Context) error {
 		// 每次新建 IM 连接前吸收数据库中的最新 Cookie。健康连接不会被续期任务
 		// 主动打断；Cookie 变化只会使本次重连放弃旧 token 并重新派生。
 		a.reloadCookieFromDB(ctx)
+		c.gapMonitor().setStage(gapStageDial)
 
 		// 官网先完成原生 WebSocket 握手，再从 authTokenCallback 获取本次
 		// 连接专用 token，最后发送 /reg。
@@ -81,6 +107,7 @@ func (c *connectionCoordinator) run(parent context.Context) error {
 			}
 			continue
 		}
+		c.gapMonitor().setStage(gapStageToken)
 		// The official web client calls
 		// mtop.taobao.idlemessage.pc.login.token from authTokenCallback for every
 		// loginV2/reConnect attempt. Do the same here: an access token belongs to
@@ -175,8 +202,7 @@ func (c *connectionCoordinator) run(parent context.Context) error {
 		}
 		// 心跳失败会先关闭连接，ReceiveLoop 往往只观察到 context canceled。
 		// 官网以心跳 Promise 的 reject 为真实断线原因并立即 reConnect。
-		// receiveErr 是后续错误分类使用的本地副本；心跳错误优先于 context canceled。
-		// receiveErr 是用于下方重连分类的最终接收错误。
+		// receiveErr 是后续重连分类使用的本地副本；心跳错误优先于 context canceled。
 		receiveErr := session.ReceiveErr
 		if session.HeartbeatErr != nil && !errors.Is(session.HeartbeatErr, context.Canceled) &&
 			(receiveErr == nil || errors.Is(receiveErr, context.Canceled)) {
@@ -227,7 +253,9 @@ func (c *connectionCoordinator) handleWSOpenFailure(ctx context.Context, openErr
 	if failures == 3 {
 		a.notifyDialRetrying(ctx, errString(openErr))
 	}
-	return sleepCtx(ctx, a.dialRetryDelay())
+	// 走到这里的只会是普通网络拨号失败：退避改用分段等待，墙钟越过截止时刻即结束、回拨时以单调时长为上限。
+	c.gapMonitor().setStage(gapStageWait)
+	return c.gapMonitor().wait(ctx, a.dialRetryDelay())
 }
 
 // prepareRun 建立账号生命周期、记录 worker 并执行首次 API 续期；返回 false 表示账号已禁用。
@@ -242,6 +270,8 @@ func (c *connectionCoordinator) prepareRun(ctx context.Context, cancel context.C
 		return false, nil
 	}
 	a.startWSRecorder(ctx)
+	// 运行间隔采样器继承运行 Context；Run 退出时由 waitForOwnedWorkers 负责停止并在关闭预算内 Join。
+	c.gapMonitor().start(ctx)
 	if a.renewer != nil {
 		if a.tryAPIRenew(ctx) {
 			a.rotatePageDeviceID()
@@ -257,6 +287,7 @@ func (c *connectionCoordinator) prepareRun(ctx context.Context, cancel context.C
 func (c *connectionCoordinator) markConnectionOnline(ctx context.Context, conn WSConn) {
 	// a 是当前连接协调器绑定的账号 facade；shouldRecovered 和 offlineSince 是锁内采集的离线周期快照。
 	a := c.account
+	c.gapMonitor().setStage(gapStageOnline)
 	a.runtimeMu.Lock()
 	a.conn = conn
 	a.connGen++
@@ -298,6 +329,11 @@ func (c *connectionCoordinator) handleTokenAcquisitionFailure(ctx context.Contex
 	if !nonCounted {
 		a.tokenFetchFailures++
 	}
+	// failures 是含本次在内的连续 Token 获取失败次数，普通网络故障据此判断是否到达通知门槛。
+	failures := a.tokenFetchFailures
+	// ordinary 表示本次失败是否为普通网络类 Token 故障，直接按错误本身分类而不依赖上游状态字段；
+	// 只有它使用分段等待并延迟到连续第 tokenRetryNotifyThreshold 次才通知。
+	ordinary := !nonCounted && tokenFailureIsOrdinaryNetwork(classifyTokenFailure(tokenErr))
 	a.mu.Unlock()
 	a.setRuntimeError(ctx, tokenErr)
 	if mtop.IsRiskVerificationErr(tokenErr) {
@@ -325,16 +361,28 @@ func (c *connectionCoordinator) handleTokenAcquisitionFailure(ctx context.Contex
 		return false, tokenErr
 	}
 	a.setRuntimeState(RuntimeReconnecting, "获取消息凭证失败，正在重试")
-	a.notifyDialRetrying(ctx, "获取消息凭证失败，正在自动重试："+errString(tokenErr))
+	// 普通网络 Token 故障首两次只记日志不报警，连续第 tokenRetryNotifyThreshold 次才按离线周期去重通知一次；
+	// 其他可重试失败保持原有的每次去重通知。风控验证与 Session 失效已在上方即时告警或处理。
+	if !ordinary || failures >= tokenRetryNotifyThreshold {
+		a.notifyDialRetrying(ctx, "获取消息凭证失败，正在自动重试："+errString(tokenErr))
+	}
+	c.gapMonitor().setStage(gapStageWait)
 	// sleepErr 保存退避等待被取消或超时的原因；该错误必须终止当前账号运行循环。
-	if sleepErr := sleepCtx(ctx, a.tokenRetryDelay()); sleepErr != nil {
+	// 只有普通网络故障使用分段等待：墙钟越过截止时刻即结束，回拨时以单调时长为上限；其他失败保持完整退避不缩短。
+	var sleepErr error
+	if ordinary {
+		sleepErr = c.gapMonitor().wait(ctx, a.tokenRetryDelay())
+	} else {
+		sleepErr = sleepCtx(ctx, a.tokenRetryDelay())
+	}
+	if sleepErr != nil {
 		return false, sleepErr
 	}
 	return true, nil
 }
 
-// waitForOwnedWorkers 在 shutdownCtx 的总预算内等待连接协调器启动的 recorder 与迟到续期任务。
-// 两类任务都继承 Account.Run 的 Context；本方法只观察各自完成信号，不创建新的等待 goroutine。
+// waitForOwnedWorkers 在 shutdownCtx 的总预算内停止运行间隔采样器，并等待连接协调器启动的 recorder 与迟到续期任务。
+// 这些任务都继承 Account.Run 的 Context；本方法只观察各自完成信号，不创建新的等待 goroutine。
 func (c *connectionCoordinator) waitForOwnedWorkers(shutdownCtx context.Context) {
 	// a 是当前连接协调器绑定的账号 facade；run 已在调用本方法前校验其非空。
 	a := c.account
@@ -346,5 +394,8 @@ func (c *connectionCoordinator) waitForOwnedWorkers(shutdownCtx context.Context)
 	}
 	if !a.pendingRenewal.waitContext(shutdownCtx) {
 		a.logger.Warn("等待账号迟到续期任务退出超时")
+	}
+	if !c.gapMonitor().stop(shutdownCtx) {
+		a.logger.Warn("等待账号运行间隔诊断采样器退出超时")
 	}
 }

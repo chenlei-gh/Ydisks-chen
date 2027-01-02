@@ -69,6 +69,23 @@ func tokenFailureIsNonCounted(status string) bool {
 	}
 }
 
+// tokenFailureIsOrdinaryNetwork 判断 Token 刷新诊断状态是否属于普通网络类故障（请求超时或网络错误）。
+// 只有这类故障使用可按墙钟到期的分段等待，并延迟到连续第 tokenRetryNotifyThreshold 次失败才去重通知；
+// 风控验证、冷却、MTOP Token 失效、Session 过期与 API 错误均不属于此类，保持原有的即时处理与完整退避。
+func tokenFailureIsOrdinaryNetwork(status string) bool {
+	switch status {
+	case tokenRefreshFailedNetwork, tokenRefreshFailedTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+// tokenRetryNotifyThreshold 是普通网络类连接 Token 失败首次发送去重离线通知所需的连续失败次数。
+// 前两次失败只记日志不报警，避免瞬时网络抖动打扰用户；连续第 3 次仍失败才提示“正在自动重试”，
+// 与普通网络拨号失败的通知门槛保持一致。风控验证与 Session 失效不受此阈值影响，始终即时告警。
+const tokenRetryNotifyThreshold = 3
+
 // RuntimeStatus 返回账号当前连接状态的线程安全快照。
 func (a *Account) RuntimeStatus() RuntimeStatus {
 	a.runtimeMu.Lock()

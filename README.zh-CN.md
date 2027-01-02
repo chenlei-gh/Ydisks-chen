@@ -268,7 +268,7 @@ DATABASE_URL > -db-url > -db
 | `RECONNECT_BACKFILL_ENABLED` | `true` | WebSocket 重连/休眠唤醒恢复协调器总开关 |
 | `RECONNECT_BACKFILL_MESSAGE_ENABLED` | `true` | 是否开启未读消息补偿扫描 |
 | `RECONNECT_BACKFILL_ORDER_ENABLED` | `true` | 是否开启单页订单增量补偿 |
-| `RECONNECT_BACKFILL_WINDOW_MINUTES` | `30` | 未读消息补偿回溯窗口（分钟） |
+| `RECONNECT_BACKFILL_WINDOW_MINUTES` | `30` | 补偿自动回复时效（分钟）。发现范围按上次对账进度加 5 分钟余量动态扩大，默认最多 12 小时，不缩短显式配置的更长窗口。超时消息仅供人工核对；单轮扫描有数量上限。 |
 | `RECONNECT_BACKFILL_ORDER_WINDOW_HOURS` | `24` | 订单补偿参考窗口（小时） |
 | `RECONNECT_BACKFILL_COOLDOWN_SECONDS` | `120` | 同账号两次恢复扫描之间的最小冷却时间（秒） |
 | `RECONNECT_BACKFILL_SETTLE_SECONDS` | `5` | WS 注册上线后等待实时推流落地的静默期（秒） |

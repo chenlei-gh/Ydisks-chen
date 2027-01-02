@@ -27,6 +27,10 @@ type recoveryRunStats struct {
 	orderSynced bool
 	// errorKind 记录非空错误或部分完成原因分类。
 	errorKind string
+	// staleMessages 是本轮发现并登记为跳过的过期买家消息总数（受单会话批量上限约束，是下界）。
+	staleMessages int
+	// staleSessions 是本轮包含过期买家消息的会话数。
+	staleSessions int
 }
 
 // addSkip 累加指定跳过原因的计数。
@@ -68,14 +72,18 @@ type localSessionSnapshot struct {
 	newestSentAtMs int64
 	// pendingBatch 是本地扫描到的连续未回复买家消息（时间升序），须经平台摘要复核后再决定是否投递。
 	pendingBatch []db.ChatMessage
+	// stale 是本地扫描到但已超过自动回复时效的买家消息（时间升序），只登记账本与人工检查提示，绝不投递。
+	stale []db.ChatMessage
 }
 
-// pendingDispatchItem 保存经过平台摘要与历史复核后待提交给 ReplyService 的会话消息批次。
+// pendingDispatchItem 保存经过平台摘要与历史复核后待提交给 ReplyService 的会话消息批次，以及只登记不投递的过期消息。
 type pendingDispatchItem struct {
 	// itemID 是会话关联的商品标识。
 	itemID string
-	// messages 是按时间升序排列的待提交买家消息。
+	// messages 是按时间升序排列的待提交买家消息（仍在自动回复时效内）。
 	messages []db.ChatMessage
+	// stale 是按时间升序排列的过期买家消息，只登记账本与人工检查提示。
+	stale []db.ChatMessage
 }
 
 // domainOutcome 描述单个补偿域在单轮执行后的收口结果。
@@ -133,16 +141,30 @@ func recoverySeverity(status string) int {
 }
 
 // reconcileMessages 按“收集本地候选（暂不回复） -> 拉取平台摘要与按需补拉历史 -> 合并复核后投递”三步完成消息补偿。
-func (c *RecoveryCoordinator) reconcileMessages(ctx context.Context, cookieID string, inst RecoveryAccountInstance, runGen uint64, stats *recoveryRunStats) domainOutcome {
-	// windowStartMs 是消息补偿时间窗起点（Unix 毫秒）。
-	windowStartMs := c.now().Add(-c.deps.Config.MessageWindow).UnixMilli()
+// 消息发现回溯窗口由 checkpoint 估算的断线缺口动态扩大（上限 12h，自动回复时效配置更大时以配置为准）；自动回复时效仍固定为 MessageWindow，
+// 落在发现窗口内但早于时效起点的旧消息只入历史与脱敏人工检查提示，绝不提交回复；提交前会再次核对时效。
+// 发现窗口被上限截断时发送脱敏提示并以 partial 收口，但窗口内范围已扫描完毕，因此仍推进对账进度。
+func (c *RecoveryCoordinator) reconcileMessages(ctx context.Context, cookieID string, inst RecoveryAccountInstance, runGen uint64, checkpoint db.AccountRecoveryState, stats *recoveryRunStats) domainOutcome {
+	// now 是本轮统一的窗口计算基准时刻。
+	now := c.now()
+	// discoveryWindow 是按缺口估算的消息发现回溯窗口，不小于自动回复时效窗口；capped 表示真实缺口已超出该窗口。
+	discoveryWindow, capped := recoveryDiscoveryWindow(c.deps.Config.MessageWindow, checkpoint, now)
+	// discoveryStartMs 是消息发现窗口起点（Unix 毫秒），决定哪些会话与消息会被扫描。
+	discoveryStartMs := now.Add(-discoveryWindow).UnixMilli()
+	// replyStartMs 是自动回复时效起点（Unix 毫秒），早于它的消息只登记不回复。
+	replyStartMs := now.Add(-c.deps.Config.MessageWindow).UnixMilli()
 	// partial 标记本轮消息补偿是否因异常或上限而未完整覆盖。
 	partial := false
 	// partialReason 保存首个导致部分完成的脱敏原因分类。
 	partialReason := ""
+	if capped {
+		// 发现窗口被截断时更早的消息本轮不会被扫描，必须发出脱敏提示并以 partial 收口，不得误报全成功。
+		c.notifyDiscoveryCapped(ctx, cookieID, runGen, inst, discoveryWindow)
+		stats.addSkip("discovery_window_capped")
+	}
 
 	// localSnapshots 仅采集本地候选会话指纹与待回复批次，不立即发送回复。
-	localSnapshots, localErr := c.collectLocalSnapshots(ctx, cookieID, inst, runGen, windowStartMs, stats)
+	localSnapshots, localErr := c.collectLocalSnapshots(ctx, cookieID, inst, runGen, discoveryStartMs, replyStartMs, stats)
 	if localErr {
 		partial = true
 		partialReason = "local_session_list_error"
@@ -167,12 +189,13 @@ func (c *RecoveryCoordinator) reconcileMessages(ctx context.Context, cookieID st
 
 	// pendingDispatch 初始装入本地待回复候选，后续由平台摘要与历史结果覆写或撤回。
 	pendingDispatch := make(map[string]pendingDispatchItem, len(localSnapshots))
-	// chatID、snap 初始化待复核队列。
+	// chatID、snap 初始化待复核队列；只要存在可回复或过期消息就保留本地条目。
 	for chatID, snap := range localSnapshots {
-		if len(snap.pendingBatch) > 0 {
+		if len(snap.pendingBatch) > 0 || len(snap.stale) > 0 {
 			pendingDispatch[chatID] = pendingDispatchItem{
 				itemID:   snap.session.ItemID,
 				messages: snap.pendingBatch,
+				stale:    snap.stale,
 			}
 		}
 	}
@@ -209,7 +232,7 @@ func (c *RecoveryCoordinator) reconcileMessages(ctx context.Context, cookieID st
 				continue
 			}
 		}
-		if !c.shouldFetchConversationHistory(ctx, cookieID, normalizedMyID, summary, windowStartMs, stats) {
+		if !c.shouldFetchConversationHistory(ctx, cookieID, normalizedMyID, summary, discoveryStartMs, stats) {
 			continue
 		}
 		if stats.historyFetched >= recoveryMaxHistorySessions {
@@ -220,8 +243,8 @@ func (c *RecoveryCoordinator) reconcileMessages(ctx context.Context, cookieID st
 			}
 			continue
 		}
-		// histOutcome、histBatch、histRecordErr 拉取单会话历史并提取待提交买家消息。
-		histOutcome, histBatch, histRecordErr := c.fetchAndCollectHistory(ctx, cookieID, myID, inst, summary, windowStartMs, stats)
+		// histOutcome、histItem、histRecordErr 拉取单会话历史并提取待提交买家消息与过期消息。
+		histOutcome, histItem, histRecordErr := c.fetchAndCollectHistory(ctx, cookieID, myID, inst, summary, discoveryStartMs, replyStartMs, stats)
 		if histOutcome.status != db.RecoveryStatusOK {
 			return histOutcome
 		}
@@ -231,71 +254,77 @@ func (c *RecoveryCoordinator) reconcileMessages(ctx context.Context, cookieID st
 				partialReason = "history_record_error"
 			}
 		}
-		// 平台历史权威覆盖同会话的本地待投递批次（若平台已回复则清空旧本地批次）。
-		if len(histBatch) == 0 {
+		// 平台历史权威覆盖同会话的本地待投递批次；可回复与过期均为空时才撤销该会话条目。
+		if len(histItem.messages) == 0 && len(histItem.stale) == 0 {
 			delete(pendingDispatch, summary.ChatID)
 			continue
 		}
-		pendingDispatch[summary.ChatID] = pendingDispatchItem{
-			itemID:   summary.ItemID,
-			messages: histBatch,
-		}
+		histItem.itemID = summary.ItemID
+		pendingDispatch[summary.ChatID] = histItem
 	}
 
-	// 阶段三：合并复核完成后再统一提交给 ReplyService。
-	// chatID、item 逐会话按时间升序投递。
+	// 阶段三：合并复核完成后再统一提交给 ReplyService；过期消息不进入投递，提交前会再次核对自动回复时效。
+	if interrupted, abortReason := c.dispatchRecoveryBatches(ctx, cookieID, inst, runGen, c.deps.Config.MessageWindow, pendingDispatch, stats); interrupted {
+		return domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: abortReason, interrupted: true}
+	} else if abortReason != "" {
+		partial = true
+		if partialReason == "" {
+			partialReason = abortReason
+		}
+	}
+	// 投递结束后再次确认连接、取消与代次仍有效，避免已作废的旧任务登记过期消息或推进进度。
+	if ctx.Err() != nil || !inst.AutomationReady() || c.isGenerationReplaced(cookieID, inst, runGen) {
+		stats.addSkip("conn_lost_after_dispatch")
+		stats.errorKind = "conn_lost_after_dispatch"
+		return domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: "conn_lost_after_dispatch", interrupted: true}
+	}
+
+	// staleByChat 汇总本轮所有会话的过期消息，供统一登记与脱敏提示。
+	staleByChat := make(map[string]pendingDispatchItem)
+	// chatID、item 遍历复核后的条目，仅保留含过期消息的会话。
 	for chatID, item := range pendingDispatch {
-		// msg 逐条投递当前会话的待补投买家消息。
-		for _, msg := range item.messages {
-			if ctx.Err() != nil || !inst.AutomationReady() || c.isGenerationReplaced(cookieID, inst, runGen) {
-				stats.addSkip("conn_lost_during_dispatch")
-				stats.errorKind = "conn_lost_during_dispatch"
-				return domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: "conn_lost_during_dispatch", interrupted: true}
-			}
-			// submitted、err 经统一角色校验、账本与 AI 回复链路提交。
-			submitted, err := inst.HandleBackfillMessage(ctx, engine.ChatMessage{
-				AccountID:    cookieID,
-				ChatID:       chatID,
-				SenderUserID: msg.SenderID,
-				SenderName:   msg.SenderName,
-				Text:         msg.Content,
-				MessageID:    msg.MessageKey,
-				ItemID:       item.itemID,
-				ObservedAt:   msg.SentAt,
-			})
-			if err != nil {
-				stats.addSkip("backfill_dispatch_error")
-				partial = true
-				if partialReason == "" {
-					partialReason = "backfill_dispatch_error"
-				}
-				break
-			}
-			if submitted {
-				stats.submittedMessages++
-			}
+		if len(item.stale) > 0 {
+			staleByChat[chatID] = item
 		}
 	}
-
+	if !c.finalizeStaleMessages(ctx, cookieID, runGen, inst, staleByChat, stats) {
+		return domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: "stale_ledger_mark_error"}
+	}
 	if partial {
 		stats.errorKind = partialReason
 		return domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: partialReason}
 	}
 	if c.deps.Store != nil && ctx.Err() == nil && !c.isGenerationReplaced(cookieID, inst, runGen) {
-		_ = c.deps.Store.RecordMessageReconciled(ctx, cookieID, c.now().Unix(), 0)
+		// saveErr 反映扫描起点的持久化结果；扫描期间可能挂起，不能用结束时间覆盖未核对的消息。
+		saveErr := c.deps.Store.RecordMessageReconciled(ctx, cookieID, now.Unix(), 0)
+		if saveErr != nil {
+			stats.errorKind = "message_checkpoint_failed"
+			return domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: stats.errorKind}
+		}
+	}
+	// 存在过期消息时本轮范围已扫描完毕但未全部自动回复，必须以 partial 收口，不得误报全成功。
+	if len(staleByChat) > 0 {
+		stats.errorKind = "stale_messages_need_review"
+		return domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: "stale_messages_need_review"}
+	}
+	// 发现窗口被截断时同样已扫描完窗口内范围并推进了进度，但更早的消息未覆盖，必须以 partial 收口。
+	if capped {
+		stats.errorKind = "discovery_window_capped"
+		return domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: "discovery_window_capped"}
 	}
 	return domainOutcome{executed: true, status: db.RecoveryStatusOK, reason: "completed"}
 }
 
 // collectLocalSnapshots 采集本地卖家侧候选会话的最新消息指纹及未回复买家批次，不触发任何回复动作。
-func (c *RecoveryCoordinator) collectLocalSnapshots(ctx context.Context, cookieID string, inst RecoveryAccountInstance, runGen uint64, windowStartMs int64, stats *recoveryRunStats) (map[string]localSessionSnapshot, bool) {
+// discoveryStartMs 决定哪些会话会被列出；replyStartMs 用于把连续买家消息拆分为可回复与过期两组。
+func (c *RecoveryCoordinator) collectLocalSnapshots(ctx context.Context, cookieID string, inst RecoveryAccountInstance, runGen uint64, discoveryStartMs, replyStartMs int64, stats *recoveryRunStats) (map[string]localSessionSnapshot, bool) {
 	// snapshots 保存会话 ID 到本地快照的映射。
 	snapshots := make(map[string]localSessionSnapshot)
 	if c.deps.Store == nil {
 		return snapshots, false
 	}
 	// sessions 是窗口内卖家侧自动回复候选会话。
-	sessions, listErr := c.deps.Store.ListRecentSellerAutoSessions(ctx, cookieID, windowStartMs, recoveryMaxLocalSessions)
+	sessions, listErr := c.deps.Store.ListRecentSellerAutoSessions(ctx, cookieID, discoveryStartMs, recoveryMaxLocalSessions)
 	if listErr != nil {
 		stats.addSkip("local_session_list_error")
 		return snapshots, true
@@ -318,16 +347,19 @@ func (c *RecoveryCoordinator) collectLocalSnapshots(ctx context.Context, cookieI
 		if len(recent) > 0 {
 			snap.newestMsgKey = strings.TrimSpace(recent[0].MessageKey)
 			snap.newestSentAtMs = recent[0].SentAt
-			snap.pendingBatch = c.selectUnrepliedBuyerBatch(ctx, cookieID, recent, windowStartMs, stats)
+			// batch 是按回复时效拆分后的本地连续买家消息。
+			batch := c.splitUnrepliedBuyerBatch(ctx, cookieID, recent, discoveryStartMs, replyStartMs, stats)
+			snap.pendingBatch = batch.replyable
+			snap.stale = batch.stale
 		}
 		snapshots[session.ChatID] = snap
 	}
 	return snapshots, false
 }
 
-// shouldFetchConversationHistory 判断平台会话摘要是否满足拉取历史消息的条件（不含 localSeen 屏蔽）。
-func (c *RecoveryCoordinator) shouldFetchConversationHistory(ctx context.Context, cookieID, myID string, summary domainchat.ConversationSummary, windowStartMs int64, stats *recoveryRunStats) bool {
-	if summary.LastMessageAt < windowStartMs {
+// shouldFetchConversationHistory 判断平台会话摘要是否满足拉取历史消息的条件（不含 localSeen 屏蔽）；discoveryStartMs 是发现窗口起点。
+func (c *RecoveryCoordinator) shouldFetchConversationHistory(ctx context.Context, cookieID, myID string, summary domainchat.ConversationSummary, discoveryStartMs int64, stats *recoveryRunStats) bool {
+	if summary.LastMessageAt < discoveryStartMs {
 		stats.addSkip("outside_window")
 		return false
 	}
@@ -371,15 +403,15 @@ func (c *RecoveryCoordinator) shouldFetchConversationHistory(ctx context.Context
 	return true
 }
 
-// fetchAndCollectHistory 串行拉取单会话历史、可选幂等落库，并返回筛选后的连续未回复买家消息批次。
-func (c *RecoveryCoordinator) fetchAndCollectHistory(ctx context.Context, cookieID, myID string, inst RecoveryAccountInstance, summary domainchat.ConversationSummary, windowStartMs int64, stats *recoveryRunStats) (domainOutcome, []db.ChatMessage, bool) {
+// fetchAndCollectHistory 串行拉取单会话历史、可选幂等落库，并返回按回复时效拆分后的待提交买家消息与过期消息。
+func (c *RecoveryCoordinator) fetchAndCollectHistory(ctx context.Context, cookieID, myID string, inst RecoveryAccountInstance, summary domainchat.ConversationSummary, discoveryStartMs, replyStartMs int64, stats *recoveryRunStats) (domainOutcome, pendingDispatchItem, bool) {
 	stats.historyFetched++
 	// body、_, fetchErr 拉取单页历史消息（固定 20 条）。
 	body, _, fetchErr := inst.FetchChatHistory(ctx, summary.ChatID, 0, recoveryHistoryPageLimit)
 	if fetchErr != nil {
 		// status 保存平台错误归类。
 		status := c.classifyRecoveryError(fetchErr, "history_fetch_failed", stats)
-		return domainOutcome{executed: true, status: status, reason: stats.errorKind}, nil, false
+		return domainOutcome{executed: true, status: status, reason: stats.errorKind}, pendingDispatchItem{}, false
 	}
 	// recordFailed 记录可选的历史落库是否出错。
 	recordFailed := false
@@ -408,72 +440,9 @@ func (c *RecoveryCoordinator) fetchAndCollectHistory(ctx context.Context, cookie
 			reversed = append(reversed, chronological[index])
 		}
 	}
-	// batch 保存最终筛选出的待补投买家消息（时间升序）。
-	batch := c.selectUnrepliedBuyerBatch(ctx, cookieID, reversed, windowStartMs, stats)
-	return domainOutcome{executed: true, status: db.RecoveryStatusOK}, batch, recordFailed
-}
-
-// selectUnrepliedBuyerBatch 从按最新在前的消息列表中提取窗口内尾部连续的未处理买家消息，并返回时间升序切片。
-func (c *RecoveryCoordinator) selectUnrepliedBuyerBatch(ctx context.Context, cookieID string, newestFirst []db.ChatMessage, windowStartMs int64, stats *recoveryRunStats) []db.ChatMessage {
-	if len(newestFirst) == 0 {
-		return nil
-	}
-	if newestFirst[0].Direction != "incoming" {
-		stats.addSkip("last_message_outgoing")
-		return nil
-	}
-	if newestFirst[0].SentAt < windowStartMs {
-		stats.addSkip("outside_window")
-		return nil
-	}
-	// collected 反向收集尾部连续的窗口内买家消息。
-	collected := make([]db.ChatMessage, 0, recoveryMaxBatchMessages)
-	// keys 用于一次批量查询账本状态。
-	keys := make([]string, 0, recoveryMaxBatchMessages)
-	// msg 是当前检查的消息。
-	for _, msg := range newestFirst {
-		if msg.Direction != "incoming" || msg.SentAt < windowStartMs {
-			break
-		}
-		if strings.TrimSpace(msg.MessageKey) == "" {
-			continue
-		}
-		collected = append(collected, msg)
-		keys = append(keys, msg.MessageKey)
-		if len(collected) >= recoveryMaxBatchMessages {
-			break
-		}
-	}
-	if len(collected) == 0 {
-		return nil
-	}
-	// statuses 保存账本中已有消息的处理状态。
-	var statuses map[string]string
-	if c.deps.Store != nil {
-		// statusErr 保存批量查询账本状态失败时的错误；仅输出脱敏告警，交由下游账本幂等兜底。
-		var statusErr error
-		statuses, statusErr = c.deps.Store.GetMessageStatuses(ctx, cookieID, keys)
-		if statusErr != nil {
-			c.logger.Warn("恢复扫描查询回复账本状态失败，交由下游账本兜底", "account", cookieID, "error_kind", "ledger_lookup_error")
-			stats.addSkip("ledger_lookup_error")
-		}
-	}
-	// pending 保存过滤后的未终态消息（时间升序）。
-	pending := make([]db.ChatMessage, 0, len(collected))
-	// index 倒序遍历使结果恢复从旧到新。
-	for index := len(collected) - 1; index >= 0; index-- {
-		// candidate 是当前待检查消息。
-		candidate := collected[index]
-		if statuses != nil {
-			// status、exists 读取候选消息的回复账本状态。
-			if status, exists := statuses[candidate.MessageKey]; exists && isTerminalOrActiveLedgerStatus(status) {
-				stats.addSkip("already_in_ledger")
-				continue
-			}
-		}
-		pending = append(pending, candidate)
-	}
-	return pending
+	// batch 保存最终筛选出的待补投买家消息与过期消息。
+	batch := c.splitUnrepliedBuyerBatch(ctx, cookieID, reversed, discoveryStartMs, replyStartMs, stats)
+	return domainOutcome{executed: true, status: db.RecoveryStatusOK}, pendingDispatchItem{messages: batch.replyable, stale: batch.stale}, recordFailed
 }
 
 // reconcileOrders 执行单页订单增量同步，并在完成后按 OrderWindow 候选窗口非阻塞唤醒既有调度器。
@@ -493,17 +462,24 @@ func (c *RecoveryCoordinator) reconcileOrders(ctx context.Context, cookieID stri
 		return domainOutcome{executed: true, status: status, reason: stats.errorKind}
 	}
 	stats.orderSynced = true
+	// saveErr 只反映首屏检查点是否持久化，不阻止调度器核对已成功入库的订单。
+	var saveErr error
 	if c.deps.Store != nil && ctx.Err() == nil && !c.isGenerationReplaced(cookieID, inst, runGen) {
-		_ = c.deps.Store.RecordOrderReconciled(ctx, cookieID, c.now().Unix(), "page1")
+		saveErr = c.deps.Store.RecordOrderReconciled(ctx, cookieID, c.now().Unix(), "page1")
 	}
-	if !c.isGenerationReplaced(cookieID, inst, runGen) {
+	if ctx.Err() == nil && !c.isGenerationReplaced(cookieID, inst, runGen) {
 		if c.deps.WakeAutomationForAccount != nil {
 			c.deps.WakeAutomationForAccount(cookieID, c.deps.Config.OrderWindow)
 		} else if c.deps.WakeAutomation != nil {
 			c.deps.WakeAutomation()
 		}
 	}
-	return domainOutcome{executed: true, status: db.RecoveryStatusOK, reason: "completed"}
+	if saveErr != nil {
+		stats.errorKind = "order_checkpoint_failed"
+		return domainOutcome{executed: true, status: db.RecoveryStatusPartial, reason: stats.errorKind}
+	}
+	// reason 明确标识仅同步了第 1 页，不得让摘要日志误以为完成了全量订单同步。
+	return domainOutcome{executed: true, status: db.RecoveryStatusOK, reason: "order_page1_synced"}
 }
 
 // classifyRecoveryError 将底层错误归类为脱敏状态码，不保留可能携带凭据的原始报错正文。

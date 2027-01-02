@@ -55,8 +55,11 @@ func TestTokenNetworkFailureNotifiesRetryAndRecovery(t *testing.T) {
 			account := New(Config{CookieID: name, Handler: handler})
 			// coordinator 使用生产错误处理路径，保留真实的可取消退避。
 			coordinator := &connectionCoordinator{account: account}
-			// attempt 覆盖同一离线周期内的重复失败，通知应只发送一次。
-			for attempt := 0; attempt < 2; attempt++ {
+			// attempt 覆盖同一离线周期内的重复失败：普通网络 Token 故障首两次只记日志不报警，连续第 3 次才去重通知一次。
+			// wantEvents 是每次失败后累计的通知条数，用于逐次验证静默门槛与去重。
+			wantEvents := []int{0, 0, 1}
+			// attempt 是当前失败序号（从 0 开始），用于逐次验证静默门槛与去重。
+			for attempt := range wantEvents {
 				// ctx、cancel 将生产退避压缩为短取消窗口；超时来自等待预算而非认证失败。
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 				// conn 是本次获取 Token 失败后应立即关闭的未注册连接。
@@ -69,6 +72,9 @@ func TestTokenNetworkFailureNotifiesRetryAndRecovery(t *testing.T) {
 				}
 				if account.RuntimeStatus().State != RuntimeReconnecting || handler.refresh != 0 {
 					t.Fatalf("网络失败不得判为凭证失效或发起续期: status=%+v refresh=%d", account.RuntimeStatus(), handler.refresh)
+				}
+				if len(handler.events) != wantEvents[attempt] {
+					t.Fatalf("第 %d 次普通网络 Token 失败后通知条数应为 %d: %+v", attempt+1, wantEvents[attempt], handler.events)
 				}
 			}
 			if len(handler.events) != 1 {

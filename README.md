@@ -278,7 +278,7 @@ DATABASE_URL > -db-url > -db
 | `RECONNECT_BACKFILL_ENABLED` | `true` | Master switch for WebSocket reconnect / wake-up recovery coordinator. |
 | `RECONNECT_BACKFILL_MESSAGE_ENABLED` | `true` | Enable missed-message backfill scanning after WS registration. |
 | `RECONNECT_BACKFILL_ORDER_ENABLED` | `true` | Enable single-page order incremental reconciliation after WS registration. |
-| `RECONNECT_BACKFILL_WINDOW_MINUTES` | `30` | Lookback window in minutes for missed-message backfill. |
+| `RECONNECT_BACKFILL_WINDOW_MINUTES` | `30` | Auto-reply age limit in minutes. Discovery can look back to the previous checkpoint plus 5 minutes, capped at 12 hours or the configured limit if longer. Older candidates are for manual review only. Per-scan limits still apply. |
 | `RECONNECT_BACKFILL_ORDER_WINDOW_HOURS` | `24` | Reference lookback window in hours for order reconciliation. |
 | `RECONNECT_BACKFILL_COOLDOWN_SECONDS` | `120` | Minimum cooldown in seconds between two recovery scans for the same account. |
 | `RECONNECT_BACKFILL_SETTLE_SECONDS` | `5` | Wait period in seconds after WS registration before scanning so live pushed messages land first. |

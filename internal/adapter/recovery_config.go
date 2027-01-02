@@ -80,6 +80,8 @@ func LoadRecoveryConfigFromEnv() RecoveryConfig {
 
 // RecoveryProgressStore 定义恢复协调器所需的最小恢复进度与会话消息查询接口。
 type RecoveryProgressStore interface {
+	// GetState 读取账号持久化恢复进度作为断线缺口估算锚点；不存在时返回零值且不报错。
+	GetState(ctx context.Context, cookieID string) (db.AccountRecoveryState, error)
 	// RecordWSHealthy 推进账号最近一次确认 WebSocket 健康的时间戳。
 	RecordWSHealthy(ctx context.Context, cookieID string, healthyAtUnix int64) error
 	// RecordMessageReconciled 推进账号消息补偿完成对账时间戳。
@@ -94,6 +96,8 @@ type RecoveryProgressStore interface {
 	ListRecentSessionMessages(ctx context.Context, cookieID, chatID string, limit int) ([]db.ChatMessage, error)
 	// GetMessageStatuses 批量读取消息键在回复账本中的当前状态。
 	GetMessageStatuses(ctx context.Context, cookieID string, messageKeys []string) (map[string]string, error)
+	// MarkMessagesSkipped 将超过自动回复时效的补偿消息幂等登记为 skipped，返回实际登记行数。
+	MarkMessagesSkipped(ctx context.Context, cookieID string, messages []db.ReplyLedgerSkip, reason string, nowUnix int64) (int, error)
 }
 
 // RecoverySessionRoleReader 提供会话持久化角色与人工接管模式只读查询。
