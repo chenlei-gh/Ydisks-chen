@@ -221,6 +221,7 @@ func ServerDependencies(services *composition.Services, base HTTPDependencies, s
 			ItemKnowledgeResync: ports.KnowledgeResync, Readiness: ports.Readiness,
 			ResaleAssistance: ports.ResaleAssistance,
 			ResaleReconcile:  ports.ResaleReconcile, DraftPricingSummary: ports.DraftPricingSummary,
+			ResaleSourcing: ports.ResaleSourcing, ResaleDropship: ports.ResaleDropship,
 			ResaleStaleAdvice: ports.ResaleStaleAdvice, ResaleManagedReprice: ports.ResaleManagedReprice,
 			ResaleDailyBrief: ports.ResaleDailyBrief, ResaleAdvancedModels: ports.ResaleAdvancedModels,
 			Recovery: ports.Recovery,

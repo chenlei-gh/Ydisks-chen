@@ -569,3 +569,29 @@ func TestPhysicalShipmentGateBlocksOnUnreadableItemFact(t *testing.T) {
 		t.Fatalf("拦下后应通知一次且不调确认发货: notify=%d consign=%d", fixture.probe.calls, fixture.mtop.consignCalls)
 	}
 }
+
+// TestPhysicalShipmentGateBlocksEnabledDropshipListingEvenWhenPostageNone 验证启用中直发映射即使误标无需邮寄也被拦截。
+func TestPhysicalShipmentGateBlocksEnabledDropshipListingEvenWhenPostageNone(t *testing.T) {
+	// fixture、center、cleanup 保存门禁夹具、自动化中心及清理函数。
+	fixture, center, cleanup := newPhysicalGateFixture(t)
+	defer cleanup()
+	// ctx 是门禁调用共用的上下文。
+	ctx := context.Background()
+	seedPhysicalGateOrder(t, fixture, "dropship-ord-1", "cid", "item-ds", "")
+	// 先把本地商品标记为无需邮寄 none，确认没有直发映射前会放行。
+	execGapSQL(t, fixture.store, `INSERT INTO item_info (cookie_id, item_id, item_title, postage_mode) VALUES ('cid', 'item-ds', '直发测试品', 'none')`)
+	// reason 是门禁拦截或人工核查原因文本。
+	if reason := VirtualShipmentBlockReason(ctx, fixture.store, "cid", "dropship-ord-1"); reason != "" {
+		t.Fatalf("未绑定直发映射的无需邮寄商品应放行，实际拦下: %s", reason)
+	}
+	// 绑定启用中的直发映射，即使 postage_mode=none 也必须拦下。
+	execGapSQL(t, fixture.store, `INSERT INTO resale_dropship_listings (user_id, offer_id, cookie_id, item_id, enabled) VALUES (1, 1, 'cid', 'item-ds', 1)`)
+	// gateErr 保存门禁拦下错误。
+	gateErr := center.actions.ensurePhysicalOrderHasTrackingNo(ctx, Task{AccountID: "cid", OrderID: "dropship-ord-1"})
+	if !errors.Is(gateErr, errActionNotPerformed) || !strings.Contains(gateErr.Error(), "厂家直发") {
+		t.Fatalf("启用中直发映射必须拦下并标明原因，实际: %v", gateErr)
+	}
+	if fixture.mtop.consignCalls != 0 || fixture.probe.calls != 1 {
+		t.Fatalf("拦下后不得调虚拟确认发货且应发一次通知: consign=%d notify=%d", fixture.mtop.consignCalls, fixture.probe.calls)
+	}
+}

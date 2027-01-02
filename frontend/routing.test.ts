@@ -29,7 +29,7 @@ describe('frontend navigation routing', () => {
   test('active navigation uses the primary action blue', () => {
     const sidebar = readFrontendFile('shared/ui/Sidebar.tsx'); /* sidebar 表示sidebar。 */
 
-    expect(sidebar).toContain("'bg-brand text-white shadow-brand-active'");
+    expect(sidebar).toContain("'bg-gradient-to-r from-brand to-brand-highlight text-white shadow-brand-active'");
     expect(sidebar).not.toContain("'bg-sky-500 text-white'");
   } /* 测试回调断言已登录应用的路由、访问控制或延迟加载契约。 */);
 

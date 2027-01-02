@@ -2,6 +2,7 @@
 import { cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
 import { afterEach,beforeEach,describe,expect,test,vi } from 'vitest';
 import type { Item } from '../api';
+import { itemPostageModeClass, itemPostageModeLabel, normalizeItemPostageMode } from '../models';
 
 // itemListMocks 保存商品列表页面使用的 API 和 Hook 替身。
 const itemListMocks = vi.hoisted(/* itemListMockFactory 创建列表加载与 AI 配置替身。 */ () => ({
@@ -20,6 +21,9 @@ vi.mock('../api', /* itemListAPIMockFactory 提供页面和真实 AI 弹窗共�
   getShippingRules: itemListMocks.getShippingRules,
   getItemAISettings: itemListMocks.getItemAISettings,
   updateItemAISettings: itemListMocks.updateItemAISettings,
+  normalizeItemPostageMode,
+  itemPostageModeClass,
+  itemPostageModeLabel,
   itemErrorMessage: /* itemErrorMessageMock 将 Error 转换为用户可见文本。 */ (/* error 是 API 替身抛出的失败原因。 */ error: unknown, fallback: string) => error instanceof Error ? error.message : fallback,
 }));
 

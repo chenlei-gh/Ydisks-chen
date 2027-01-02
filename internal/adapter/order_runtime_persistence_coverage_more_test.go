@@ -17,6 +17,7 @@ func TestOrderRuntimeReleasesCredentialLockDuringConsign(t *testing.T) {
 	// store、cleanup 保存并发确认发货测试使用的隔离数据库及释放函数。
 	store, cleanup := newAdapterTestStore(t)
 	defer cleanup()
+	seedConfirmableVirtualOrder(t, store, "cid", "order-lock", "item-virtual-lock")
 	// started、release 确定化平台确认发货期间的凭证更新窗口。
 	started, release := make(chan struct{}), make(chan struct{})
 	// client 在平台请求中暂停，返回旧响应 Cookie 以验证提交阶段的版本复核。

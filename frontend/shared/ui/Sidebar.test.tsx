@@ -45,6 +45,32 @@ describe('Sidebar', /* 当前测试组验证全局聊天新消息状态在侧边
     expect(resaleLabels[4]).toBe(resaleLabels[3] + 1);
   });
 
+  test('货源导入与直发待采购入口位于转卖分组每日简报之后且点击触发导航', /* 当前回调验证新增两个入口的位置与导航回调参数。 */ () => {
+    // harness 是侧边栏渲染所需的最小回调与构建信息。
+    const harness = {
+      // navigationHandler 记录导航点击的目标页面标识。
+      navigationHandler: vi.fn(),
+      // logoutHandler 是注销测试回调。
+      logoutHandler: vi.fn(),
+      // collapseHandler 是折叠测试回调。
+      collapseHandler: vi.fn(),
+      // buildInfo 是公开构建标识。
+      buildInfo: { version: 'dev', commit: 'test' },
+    };
+    render(<Sidebar activeTab="dashboard" collapsed={false} onToggleCollapsed={harness.collapseHandler} onNavigate={harness.navigationHandler} onLogout={harness.logoutHandler} buildInfo={harness.buildInfo} />);
+    fireEvent.click(screen.getByRole('button', { name: '转卖工作台' }));
+
+    // navigationLabels 保存可见按钮文字顺序，包含分组标题与底部按钮。
+    const navigationLabels = screen.getAllByRole('button').map(/* button 是当前侧边栏中的按钮元素。 */ button => button.textContent?.trim() || '');
+    expect(navigationLabels.indexOf('货源导入')).toBe(navigationLabels.indexOf('每日简报') + 1);
+    expect(navigationLabels.indexOf('直发待采购')).toBe(navigationLabels.indexOf('货源导入') + 1);
+
+    fireEvent.click(screen.getByRole('button', { name: '货源导入' }));
+    expect(harness.navigationHandler).toHaveBeenLastCalledWith('resale-sourcing');
+    fireEvent.click(screen.getByRole('button', { name: '直发待采购' }));
+    expect(harness.navigationHandler).toHaveBeenLastCalledWith('resale-dropship');
+  });
+
   test('未查看聊天消息时仅在在线聊天入口显示红点', /* 当前回调验证红点出现与消失不依赖页面标题状态。 */ () => {
     // navigationHandler 是侧边栏导航测试使用的无副作用回调。
     const navigationHandler = vi.fn();
@@ -171,8 +197,8 @@ describe('Sidebar', /* 当前测试组验证全局聊天新消息状态在侧边
     expect(marketEntry.getAttribute('title')).toBe('行情搜索');
     expect(marketEntry.textContent).toBe('');
     expect(screen.getByLabelText('在线聊天有未读消息')).toBeTruthy();
-    // 非管理员会话共 19 个导航入口，加上折叠与退出两个底部按钮，且不存在任何分组标题按钮。
-    expect(screen.getAllByRole('button')).toHaveLength(21);
+    // 非管理员会话共 21 个导航入口，加上折叠与退出两个底部按钮，且不存在任何分组标题按钮。
+    expect(screen.getAllByRole('button')).toHaveLength(23);
   });
 
   test('系统与AI、运行日志和开卖就绪仅对管理员显示且位于自动化与系统分组', /* 当前回调验证管理员门控在分组结构下保持不变。 */ () => {
@@ -190,8 +216,8 @@ describe('Sidebar', /* 当前测试组验证全局聊天新消息状态在侧边
     expect(within(automationGroup).getByRole('button', { name: '系统与AI' })).toBeTruthy();
     expect(within(automationGroup).getByRole('button', { name: '运行日志' })).toBeTruthy();
     expect(within(automationGroup).getByRole('button', { name: '开卖就绪' })).toBeTruthy();
-    // 展开默认收起的转卖工作台后，全部 22 个导航入口、4 个分组标题和 2 个底部按钮应同时可见，证明管理员入口是在原有基础上追加而非替换。
+    // 展开默认收起的转卖工作台后，全部 24 个导航入口、4 个分组标题和 2 个底部按钮应同时可见，证明管理员入口是在原有基础上追加而非替换。
     fireEvent.click(screen.getByRole('button', { name: '转卖工作台' }));
-    expect(screen.getAllByRole('button')).toHaveLength(28);
+    expect(screen.getAllByRole('button')).toHaveLength(30);
   });
 });

@@ -10,6 +10,7 @@ import (
 
 	accountmanager "xianyu-go/internal/account"
 	orderapp "xianyu-go/internal/application/orders"
+	"xianyu-go/internal/automation"
 	"xianyu-go/internal/db"
 	"xianyu-go/internal/xianyu/cookierefresh"
 	"xianyu-go/internal/xianyu/mtop"
@@ -177,6 +178,10 @@ func (r *OrderRuntime) consignWithCurrentCookie(ctx context.Context, cookieID, o
 	client := r.mtopClient()
 	if client == nil {
 		return false, nil, "", false, errors.New("MTop 客户端未初始化")
+	}
+	// blockReason 保存统一实物发货门禁的拦下原因；非空时严禁调用平台虚拟确认发货接口 consign.dummy。
+	if blockReason := automation.VirtualShipmentBlockReason(ctx, r.store, cookieID, orderID); blockReason != "" {
+		return false, []string{blockReason}, "", false, fmt.Errorf("%w: %s", automation.ErrVirtualShipmentBlocked, blockReason)
 	}
 	// success、messages、updatedCookies、callErr 保存平台确认发货响应。
 	success, messages, updatedCookies, callErr := client.ConsignContext(requestCtx, detail.Value, orderID)

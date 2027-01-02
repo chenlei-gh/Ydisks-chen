@@ -159,6 +159,16 @@ func (server *Server) resaleReconcileApplication() ResaleReconcilePort {
 	return server.applicationServiceSet().resaleReconcile
 }
 
+// resaleSourcingApplication 返回多货源导入与直发商品映射用例；可能为 nil 接口，调用方必须先判空。
+func (server *Server) resaleSourcingApplication() ResaleSourcingPort {
+	return server.applicationServiceSet().resaleSourcing
+}
+
+// resaleDropshipApplication 返回直发待采购队列用例；可能为 nil 接口，调用方必须先判空。
+func (server *Server) resaleDropshipApplication() ResaleDropshipPort {
+	return server.applicationServiceSet().resaleDropship
+}
+
 // draftPricingSummaryApplication 返回草稿生效价汇总用例；返回值可能为 nil 接口，调用方必须先判空再使用。
 func (server *Server) draftPricingSummaryApplication() ResaleDraftPricingSummaryPort {
 	return server.applicationServiceSet().draftPricingSummary

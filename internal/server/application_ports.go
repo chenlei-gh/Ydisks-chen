@@ -536,6 +536,10 @@ type ApplicationPorts struct {
 	resaleAssistance ResaleAssistancePort
 	// resaleReconcile 是自动成交与退款对账开关及人工待办用例；可选，未装配时对应端点返回 500。
 	resaleReconcile ResaleReconcilePort
+	// resaleSourcing 是多货源导入与直发商品映射用例端口。
+	resaleSourcing ResaleSourcingPort
+	// resaleDropship 是直发待采购队列用例端口。
+	resaleDropship ResaleDropshipPort
 	// draftPricingSummary 是草稿生效价与改价次数汇总用例；可选，未装配时对应端点返回 500。
 	draftPricingSummary ResaleDraftPricingSummaryPort
 	// resaleStaleAdvice 是滞销调价参谋与换题建议用例；可选，未装配时对应端点返回 500。
@@ -609,6 +613,10 @@ type ApplicationPortsInput struct {
 	ResaleAssistance ResaleAssistancePort
 	// ResaleReconcile 是自动成交与退款对账用例；允许为 nil，不进 validate 的必需列表。
 	ResaleReconcile ResaleReconcilePort
+	// ResaleSourcing 是多货源导入与直发映射用例；允许为 nil，不进 validate 的必需列表。
+	ResaleSourcing ResaleSourcingPort
+	// ResaleDropship 是直发待采购队列用例；允许为 nil，不进 validate 的必需列表。
+	ResaleDropship ResaleDropshipPort
 	// DraftPricingSummary 是草稿生效价汇总用例；允许为 nil，不进 validate 的必需列表。
 	DraftPricingSummary ResaleDraftPricingSummaryPort
 	// ResaleStaleAdvice 是滞销调价参谋与换题建议用例；允许为 nil，不进 validate 的必需列表。
@@ -643,6 +651,8 @@ func NewApplicationPorts(input ApplicationPortsInput) *ApplicationPorts {
 		readiness:            input.Readiness,
 		resaleAssistance:     input.ResaleAssistance,
 		resaleReconcile:      input.ResaleReconcile,
+		resaleSourcing:       input.ResaleSourcing,
+		resaleDropship:       input.ResaleDropship,
 		draftPricingSummary:  input.DraftPricingSummary,
 		resaleStaleAdvice:    input.ResaleStaleAdvice,
 		resaleManagedReprice: input.ResaleManagedReprice,

@@ -74,6 +74,10 @@ type Store struct {
 	ResaleReprice *ResaleRepriceEvents
 	// ResaleReconcileCases 保存转卖自动成交与退款退货的人工对账待办；未结案唯一键由 active_key 保证。
 	ResaleReconcileCases *ResaleReconcileCases
+	// ResaleSourcing 保存多货源商品记录与闲鱼直发商品映射。
+	ResaleSourcing *ResaleSourcing
+	// ResaleDropship 保存厂家直发待采购任务队列及联查视图。
+	ResaleDropship *ResaleDropship
 	// ResaleManagedReprice 保存转卖滞销托管降价策略、账号级持久熔断与本地只读事实查询；默认全局关闭。
 	ResaleManagedReprice *ResaleManagedReprice
 	// ResaleDailyBrief 保存每日经营简报的运行台账与本地只读指标聚合查询。
@@ -184,6 +188,8 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		ResaleReturns:           resaleReturns,
 		ResaleReprice:           &ResaleRepriceEvents{DB: db, Dialect: dialect},
 		ResaleReconcileCases:    &ResaleReconcileCases{DB: db, Dialect: dialect},
+		ResaleSourcing:          &ResaleSourcing{DB: db, Dialect: dialect},
+		ResaleDropship:          &ResaleDropship{DB: db, Dialect: dialect},
 		ResaleManagedReprice:    &ResaleManagedReprice{DB: db, Dialect: dialect},
 		ResaleDailyBrief:        &ResaleDailyBrief{DB: db, Dialect: dialect},
 		ResaleDenoiseBatches:    &ResaleDenoiseBatches{DB: db, Dialect: dialect},

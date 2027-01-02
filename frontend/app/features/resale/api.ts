@@ -95,6 +95,17 @@ export type {
   ResaleKellyModelResponseTransport,
   ResaleAdvancedModelsSnapshotResponseTransport,
   ResaleBOCPDResponseTransport,
+  ResaleSourcingProviderResponseTransport,
+  ResaleSourcingOfferResponseTransport,
+  ResaleSourcingOfferCreateRequestTransport,
+  ResaleSourcingOfferUpdateRequestTransport,
+  ResaleDropshipBindListingRequestTransport,
+  ResaleDropshipListingResponseTransport,
+  ResaleDropshipTaskResponseTransport,
+  ResaleDropshipTaskDetailResponseTransport,
+  ResaleDropshipSyncResponseTransport,
+  ResaleDropshipUpstreamOrderRequestTransport,
+  ResaleDropshipReviewRequestTransport,
 } from '../../../shared/api-contract/resale';
 import type {
   ResaleAccountOption,

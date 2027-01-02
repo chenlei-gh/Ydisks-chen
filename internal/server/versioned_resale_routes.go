@@ -121,5 +121,19 @@ func (s *Server) mountVersionedResaleRoutes(r chi.Router) {
 		r.Post("/api/v1/resale/daily-brief/send", s.sendResaleDailyBrief)
 		r.Get("/api/v1/resale/advanced-models/snapshot", s.getResaleAdvancedModelsSnapshot)
 		r.Get("/api/v1/resale/advanced-models/bocpd", s.getResaleAdvancedModelsBocpd)
+
+		// 多货源手动/半自动导入与厂家直发待采购队列（Phase 1 + Phase 2 底座）：零爬虫、零自动下单、零平台请求。
+		r.Get("/api/v1/resale/sourcing/providers", s.listResaleSourcingProviders)
+		r.Get("/api/v1/resale/sourcing/offers", s.listResaleSourcingOffers)
+		r.Post("/api/v1/resale/sourcing/offers", s.createResaleSourcingOffer)
+		r.Get("/api/v1/resale/sourcing/offers/{offer_id}", s.getResaleSourcingOffer)
+		r.Patch("/api/v1/resale/sourcing/offers/{offer_id}", s.patchResaleSourcingOffer)
+		r.Post("/api/v1/resale/sourcing/offers/{offer_id}/bind-listing", s.bindResaleSourcingOfferListing)
+		r.Get("/api/v1/resale/dropship/listings", s.listResaleDropshipListings)
+		r.Get("/api/v1/resale/dropship/tasks", s.listResaleDropshipTasks)
+		r.Post("/api/v1/resale/dropship/tasks/sync", s.syncResaleDropshipTasks)
+		r.Get("/api/v1/resale/dropship/tasks/{task_id}", s.getResaleDropshipTaskDetail)
+		r.Post("/api/v1/resale/dropship/tasks/{task_id}/upstream-order", s.registerResaleDropshipUpstreamOrder)
+		r.Post("/api/v1/resale/dropship/tasks/{task_id}/review", s.reviewResaleDropshipTask)
 	})
 }

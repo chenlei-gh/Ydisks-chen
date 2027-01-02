@@ -114,6 +114,7 @@ func TestOrderRuntimeConfirmShipmentFailureBranches(t *testing.T) {
 	// store、cleanup 是隔离数据库。
 	store, cleanup := newAdapterTestStore(t)
 	defer cleanup()
+	seedConfirmableVirtualOrder(t, store, "cid", "o", "item-virtual-o")
 	// admin 是账号所有者。
 	admin, err := store.Users.GetByUsername(ctx, "admin")
 	if err != nil {

@@ -11912,6 +11912,549 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthDegradedResponse'
+  "/api/v1/resale/sourcing/providers":
+    get:
+      operationId: getApiV1ResaleSourcingProviders
+      summary: 查询预留的多货源平台清单
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleSourcingProviderResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/sourcing/offers":
+    get:
+      operationId: getApiV1ResaleSourcingOffers
+      summary: 列出当前用户的货源商品
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: platform
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleSourcingOfferResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postApiV1ResaleSourcingOffers
+      summary: 手动或半自动导入一条货源商品
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleSourcingOfferCreateRequest'
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleSourcingOfferResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/sourcing/offers/{offer_id}":
+    get:
+      operationId: getApiV1ResaleSourcingOffersByoffer_id
+      summary: 读取单条货源商品
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: offer_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleSourcingOfferResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchApiV1ResaleSourcingOffersByoffer_id
+      summary: 局部更新货源商品
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: offer_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleSourcingOfferUpdateRequest'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleSourcingOfferResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/sourcing/offers/{offer_id}/bind-listing":
+    post:
+      operationId: postApiV1ResaleSourcingOffersByoffer_idBindListing
+      summary: 将货源绑定到闲鱼商品直发映射
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: offer_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleDropshipBindListingRequest'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleDropshipListingResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/dropship/listings":
+    get:
+      operationId: getApiV1ResaleDropshipListings
+      summary: 列出当前用户的直发商品映射
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: offer_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleDropshipListingResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/dropship/tasks":
+    get:
+      operationId: getApiV1ResaleDropshipTasks
+      summary: 列出脱敏后的直发待采购任务
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ResaleDropshipTaskResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/dropship/tasks/sync":
+    post:
+      operationId: postApiV1ResaleDropshipTasksSync
+      summary: 从本地订单幂等同步直发待采购任务
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleDropshipSyncResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/dropship/tasks/{task_id}":
+    get:
+      operationId: getApiV1ResaleDropshipTasksBytask_id
+      summary: 获取单条直发任务完整收件详情（记录访问审计）
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleDropshipTaskDetailResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/dropship/tasks/{task_id}/upstream-order":
+    post:
+      operationId: postApiV1ResaleDropshipTasksBytask_idUpstreamOrder
+      summary: 人工登记上游采购单号
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleDropshipUpstreamOrderRequest'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleDropshipTaskResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/resale/dropship/tasks/{task_id}/review":
+    post:
+      operationId: postApiV1ResaleDropshipTasksBytask_idReview
+      summary: 人工将直发任务转入核查、取消或恢复待采购
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResaleDropshipReviewRequest'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResaleDropshipTaskResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 components:
   securitySchemes:
     cookieAuth:
@@ -16093,6 +16636,174 @@ components:
           type: string
           description: '中文结论说明，明确系统只读观察不清空历史样本'
           example: "未达到变点概率与跌幅双门限"
+    ResaleSourcingProviderResponse:
+      type: object
+      required: [platform, display_name, manual_enabled, api_enabled, status_note]
+      properties:
+        platform: {type: string}
+        display_name: {type: string}
+        manual_enabled: {type: boolean}
+        api_enabled: {type: boolean}
+        status_note: {type: string}
+    ResaleSourcingOfferResponse:
+      type: object
+      required: [id, platform, source_item_id, title, source_url, cost_cents, shipping_cents, moq, skus, image_ids, import_mode, risk_flags, status, notes, created_at, updated_at]
+      properties:
+        id: {type: integer, format: int64}
+        platform: {type: string}
+        source_item_id: {type: string}
+        title: {type: string}
+        source_url: {type: string}
+        cost_cents: {type: integer, format: int64}
+        shipping_cents: {type: integer, format: int64}
+        moq: {type: integer, format: int64}
+        skus:
+          type: array
+          items: {type: string}
+        image_ids:
+          type: array
+          items: {type: string}
+        import_mode: {type: string}
+        risk_flags:
+          type: array
+          items: {type: string}
+        status: {type: string}
+        notes: {type: string}
+        created_at: {type: integer, format: int64}
+        updated_at: {type: integer, format: int64}
+    ResaleSourcingOfferCreateRequest:
+      type: object
+      required: [platform, source_item_id, title, source_url, image_ids]
+      properties:
+        platform: {type: string}
+        source_item_id: {type: string}
+        title: {type: string}
+        source_url: {type: string}
+        cost_cents: {type: integer, format: int64}
+        shipping_cents: {type: integer, format: int64}
+        moq: {type: integer, format: int64}
+        skus:
+          type: array
+          items: {type: string}
+        image_ids:
+          type: array
+          items: {type: string}
+        import_mode: {type: string}
+        notes: {type: string}
+    ResaleSourcingOfferUpdateRequest:
+      type: object
+      properties:
+        title: {type: string}
+        source_url: {type: string}
+        cost_cents: {type: integer, format: int64}
+        shipping_cents: {type: integer, format: int64}
+        moq: {type: integer, format: int64}
+        skus:
+          type: array
+          items: {type: string}
+        image_ids:
+          type: array
+          items: {type: string}
+        status: {type: string}
+        notes: {type: string}
+    ResaleDropshipBindListingRequest:
+      type: object
+      required: [cookie_id, item_id]
+      properties:
+        cookie_id: {type: string}
+        item_id: {type: string}
+        sku_label: {type: string}
+        sale_price_cents: {type: integer, format: int64}
+        cost_cents: {type: integer, format: int64}
+        shipping_cents: {type: integer, format: int64}
+        enabled: {type: boolean}
+    ResaleDropshipListingResponse:
+      type: object
+      required: [id, offer_id, cookie_id, item_id, sku_label, sale_price_cents, cost_cents, shipping_cents, enabled, created_at, updated_at]
+      properties:
+        id: {type: integer, format: int64}
+        offer_id: {type: integer, format: int64}
+        cookie_id: {type: string}
+        item_id: {type: string}
+        sku_label: {type: string}
+        sale_price_cents: {type: integer, format: int64}
+        cost_cents: {type: integer, format: int64}
+        shipping_cents: {type: integer, format: int64}
+        enabled: {type: boolean}
+        created_at: {type: integer, format: int64}
+        updated_at: {type: integer, format: int64}
+    ResaleDropshipTaskResponse:
+      type: object
+      required: [id, order_id, offer_id, listing_id, cookie_id, item_id, sku_label, sale_price_cents, cost_cents, shipping_cents, estimated_profit_cents, upstream_order_id, status, review_reason, order_status, receiver_name_masked, receiver_phone_masked, receiver_region, tracking_no, carrier, created_at, updated_at]
+      properties:
+        id: {type: integer, format: int64}
+        order_id: {type: string}
+        offer_id: {type: integer, format: int64}
+        listing_id: {type: integer, format: int64}
+        cookie_id: {type: string}
+        item_id: {type: string}
+        sku_label: {type: string}
+        sale_price_cents: {type: integer, format: int64}
+        cost_cents: {type: integer, format: int64}
+        shipping_cents: {type: integer, format: int64}
+        estimated_profit_cents: {type: integer, format: int64}
+        upstream_order_id: {type: string}
+        status: {type: string}
+        review_reason: {type: string}
+        order_status: {type: string}
+        receiver_name_masked: {type: string}
+        receiver_phone_masked: {type: string}
+        receiver_region: {type: string}
+        tracking_no: {type: string}
+        carrier: {type: string}
+        created_at: {type: integer, format: int64}
+        updated_at: {type: integer, format: int64}
+    ResaleDropshipTaskDetailResponse:
+      type: object
+      required: [id, order_id, offer_id, listing_id, cookie_id, item_id, sku_label, sale_price_cents, cost_cents, shipping_cents, estimated_profit_cents, upstream_order_id, status, review_reason, order_status, receiver_name, receiver_phone, receiver_address, receiver_city, tracking_no, carrier, created_at, updated_at]
+      properties:
+        id: {type: integer, format: int64}
+        order_id: {type: string}
+        offer_id: {type: integer, format: int64}
+        listing_id: {type: integer, format: int64}
+        cookie_id: {type: string}
+        item_id: {type: string}
+        sku_label: {type: string}
+        sale_price_cents: {type: integer, format: int64}
+        cost_cents: {type: integer, format: int64}
+        shipping_cents: {type: integer, format: int64}
+        estimated_profit_cents: {type: integer, format: int64}
+        upstream_order_id: {type: string}
+        status: {type: string}
+        review_reason: {type: string}
+        order_status: {type: string}
+        receiver_name: {type: string}
+        receiver_phone: {type: string}
+        receiver_address: {type: string}
+        receiver_city: {type: string}
+        tracking_no: {type: string}
+        carrier: {type: string}
+        created_at: {type: integer, format: int64}
+        updated_at: {type: integer, format: int64}
+    ResaleDropshipSyncResponse:
+      type: object
+      required: [scanned_count, created_count, skipped_count]
+      properties:
+        scanned_count: {type: integer}
+        created_count: {type: integer}
+        skipped_count: {type: integer}
+    ResaleDropshipUpstreamOrderRequest:
+      type: object
+      required: [upstream_order_id]
+      properties:
+        upstream_order_id: {type: string}
+        note: {type: string}
+    ResaleDropshipReviewRequest:
+      type: object
+      required: [status, reason]
+      properties:
+        status: {type: string}
+        reason: {type: string}
     ErrorResponse:
       type: object
       required: [code, message]

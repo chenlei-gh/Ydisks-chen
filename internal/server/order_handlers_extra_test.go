@@ -768,6 +768,12 @@ func TestManualShipOrdersStatusOnlySuccess(t *testing.T) {
 	defer cleanup()
 	// ctx 用于本次流程后续判断的ctx
 	ctx := context.Background()
+	// err 保存写入无需邮寄虚拟商品的错误。
+	if err := store.Items.Upsert(ctx, &db.ItemInfoRow{
+		CookieID: "acc1", ItemID: "item1", ItemTitle: "虚拟商品", ItemPrice: "10.00", PostageMode: "none",
+	}); err != nil {
+		t.Fatalf("写入测试虚拟商品失败: %v", err)
+	}
 	store.DB.ExecContext(ctx, `INSERT INTO orders (order_id, item_id, buyer_id, order_status, cookie_id, chat_id) VALUES ('ord-m','item1','b1','2','acc1','chat1')`)
 	// h 用于本次流程后续判断的h
 	h := srv.Router()
@@ -845,6 +851,12 @@ func TestManualShipOrdersConsignFail(t *testing.T) {
 	defer cleanup()
 	// ctx 用于本次流程后续判断的ctx
 	ctx := context.Background()
+	// err 保存写入无需邮寄虚拟商品的错误。
+	if err := store.Items.Upsert(ctx, &db.ItemInfoRow{
+		CookieID: "acc1", ItemID: "item1", ItemTitle: "虚拟商品", ItemPrice: "10.00", PostageMode: "none",
+	}); err != nil {
+		t.Fatalf("写入测试虚拟商品失败: %v", err)
+	}
 	store.DB.ExecContext(ctx, `INSERT INTO orders (order_id, item_id, buyer_id, order_status, cookie_id, chat_id) VALUES ('ord-f','item1','b1','2','acc1','chat1')`)
 
 	// 覆盖 mtop client：返回非 success ret。
@@ -872,6 +884,123 @@ func TestManualShipOrdersConsignFail(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &res)
 	if res["partial_failure"] != true {
 		t.Fatalf("整体应失败: %+v", res)
+	}
+	if !strings.Contains(rec.Body.String(), "订单不存在") {
+		t.Fatalf("应透传平台确认发货业务失败原因而非提前拦截: body=%s", rec.Body.String())
+	}
+}
+
+// TestManualShipOrdersStatusOnlyBlockedByPhysicalGate 验证 status_only 经过统一实物门禁且不调用平台虚拟发货接口。
+func TestManualShipOrdersStatusOnlyBlockedByPhysicalGate(t *testing.T) {
+	// srv、store、cleanup 保存隔离测试服务、存储和资源释放函数。
+	srv, store, cleanup := newTestServer(t)
+	defer cleanup()
+	// ctx 是夹具写入和查询共用的上下文。
+	ctx := context.Background()
+	// admin 保存当前登录账号所属管理员用户。
+	admin, err := store.Users.GetByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatalf("读取测试用户失败: %v", err)
+	}
+	// 写入已上架转卖实物采购单，即使商品标记为 none 也必须按实物拦截；err 保存创建采购单错误。
+	if _, err := store.ResalePurchases.Create(ctx, db.ResalePurchase{
+		UserID: admin.ID, SourceItemID: "src-manual-1", Title: "转卖实物商品",
+		BuyPriceCents: 1000, FloorPriceCents: 1500, Status: "listed",
+		ListedCookieID: "acc1", ListedItemID: "item-resale-manual",
+	}); err != nil {
+		t.Fatalf("写入转卖采购单失败: %v", err)
+	}
+	// err 保存写入转卖测试商品记录的错误。
+	if err := store.Items.Upsert(ctx, &db.ItemInfoRow{
+		CookieID: "acc1", ItemID: "item-resale-manual", ItemTitle: "转卖实物商品", ItemPrice: "19.90", PostageMode: "none",
+	}); err != nil {
+		t.Fatalf("写入转卖商品失败: %v", err)
+	}
+	// err 保存写入未标记邮费模式商品记录的错误。
+	if err := store.Items.Upsert(ctx, &db.ItemInfoRow{
+		CookieID: "acc1", ItemID: "item-physical-empty", ItemTitle: "未标记邮费模式商品", ItemPrice: "19.90", PostageMode: "",
+	}); err != nil {
+		t.Fatalf("写入未标记商品失败: %v", err)
+	}
+	// err 保存写入转卖待发货订单记录的错误。
+	if err := store.Orders.Upsert(ctx, "ord-resale-block", db.OrderUpsertOpts{
+		CookieID: "acc1", ItemID: "item-resale-manual", BuyerID: "b1", ChatID: "chat1", OrderStatus: "pending_ship",
+	}); err != nil {
+		t.Fatalf("写入转卖订单失败: %v", err)
+	}
+	// tracking 保存模拟登记的快递单号，用于验证已填单号同样拦下不走 consign.dummy。
+	tracking := "SF1234567890"
+	// err 保存更新快递单号的结果。
+	if err := store.Orders.Patch(ctx, "ord-resale-block", db.OrderPatch{TrackingNo: &tracking}); err != nil {
+		t.Fatalf("写入快递单号失败: %v", err)
+	}
+	// err 保存写入未标记商品待发货订单的错误。
+	if err := store.Orders.Upsert(ctx, "ord-empty-block", db.OrderUpsertOpts{
+		CookieID: "acc1", ItemID: "item-physical-empty", BuyerID: "b2", ChatID: "chat2", OrderStatus: "pending_ship",
+	}); err != nil {
+		t.Fatalf("写入未标记商品订单失败: %v", err)
+	}
+	// mtopMu、mtopCalls 安全统计门禁拦截路径下实际发出的平台请求数量。
+	var (
+		mtopMu    sync.Mutex
+		mtopCalls int
+	)
+	// prev 保存原有平台客户端以便测试结束恢复。
+	prev := testMTop(srv)
+	setTestMTop(srv, withMTopTransport(func(req *http.Request) (*http.Response, error) {
+		mtopMu.Lock()
+		mtopCalls++
+		mtopMu.Unlock()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"ret":["SUCCESS::调用成功"]}`)),
+			Request:    req,
+		}, nil
+	}))
+	defer func() { setTestMTop(srv, prev) }()
+	// h 是被测真实 HTTP 路由。
+	h := srv.Router()
+	// cookie 是登录后的管理员会话凭证。
+	cookie := loginHelper(t, h)
+	// body 触发两条应被拦截订单的 status_only 手动发货。
+	body := `{"order_ids":["ord-resale-block","ord-empty-block"],"ship_mode":"status_only"}`
+	// req、rec 保存本次版本化手动发货请求与响应记录器。
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orders/manual-ship", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	// rec 接收路由写回的 HTTP 状态码和响应体。
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// res 解析手动发货响应，校验两笔订单均失败且未触发平台虚拟发货。
+	var res map[string]any
+	// err 保存反序列化响应体的错误。
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if res["success_count"] != float64(0) || res["failed_count"] != float64(2) || res["partial_failure"] != true {
+		t.Fatalf("期望两笔订单均被拦截: %+v", res)
+	}
+	if !strings.Contains(rec.Body.String(), "已拦截虚拟确认发货") {
+		t.Fatalf("响应应明确提示已拦截虚拟确认发货: %s", rec.Body.String())
+	}
+	mtopMu.Lock()
+	// calls 读取本次请求期间触发的平台调用次数。
+	calls := mtopCalls
+	mtopMu.Unlock()
+	if calls != 0 {
+		t.Fatalf("门禁拦下时不得调用平台虚拟发货接口: calls=%d", calls)
+	}
+	// orderID 检查每笔被拦订单在数据库中的状态必须保持 pending_ship。
+	for _, orderID := range []string{"ord-resale-block", "ord-empty-block"} {
+		// order 保存拦下后的本地订单状态。
+		order, getErr := store.Orders.Get(ctx, orderID)
+		if getErr != nil || order.OrderStatus != "pending_ship" || order.SystemShipped {
+			t.Fatalf("订单 %s 状态不应被修改: order=%+v err=%v", orderID, order, getErr)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	orderapp "xianyu-go/internal/application/orders"
+	"xianyu-go/internal/automation"
 	"xianyu-go/internal/db"
 	"xianyu-go/internal/xianyu/mtop"
 )
@@ -112,11 +113,42 @@ func TestNewOrderRuntimeHooksUsesTypedOptionalServices(t *testing.T) {
 	}
 }
 
+// seedConfirmableVirtualOrder 写入满足统一实物门禁的虚拟商品（postage_mode=none）与待发货订单夹具。
+// 参数 cookieID、orderID、itemID 分别指定订单归属账号、订单号和商品 ID。
+func seedConfirmableVirtualOrder(t *testing.T, store *db.Store, cookieID, orderID, itemID string) {
+	t.Helper()
+	// ctx 是夹具写入共用的后台上下文。
+	ctx := context.Background()
+	// itemErr 保存测试虚拟商品写入错误。
+	if itemErr := store.Items.Upsert(ctx, &db.ItemInfoRow{
+		CookieID:    cookieID,
+		ItemID:      itemID,
+		ItemTitle:   "测试虚拟商品",
+		ItemPrice:   "9.90",
+		PostageMode: "none",
+	}); itemErr != nil {
+		t.Fatalf("写入测试虚拟商品失败(%s/%s): %v", cookieID, itemID, itemErr)
+	}
+	// orderErr 保存测试待发货订单写入错误。
+	if orderErr := store.Orders.Upsert(ctx, orderID, db.OrderUpsertOpts{
+		CookieID:    cookieID,
+		ItemID:      itemID,
+		BuyerID:     "buyer-test",
+		ChatID:      "chat-test",
+		OrderStatus: "pending_ship",
+		Quantity:    "1",
+		Amount:      "9.90",
+	}); orderErr != nil {
+		t.Fatalf("写入测试订单失败(%s/%s): %v", cookieID, orderID, orderErr)
+	}
+}
+
 // TestOrderRuntimeConfirmShipmentPersistsCookie 验证确认发货成功会写回平台返回的新 Cookie。
 func TestOrderRuntimeConfirmShipmentPersistsCookie(t *testing.T) {
 	// store、cleanup 保存测试数据库和资源清理函数。
 	store, cleanup := newAdapterTestStore(t)
 	defer cleanup()
+	seedConfirmableVirtualOrder(t, store, "cid", "order-1", "item-virtual-1")
 	// client 保存返回成功及新 Cookie 的平台客户端替身。
 	client := &orderRuntimeMTopFake{consign: func(context.Context, string, string) (bool, []string, string, error) {
 		return true, []string{"SUCCESS"}, "sid=new", nil
@@ -140,6 +172,7 @@ func TestOrderRuntimeConfirmShipmentPropagatesPlatformError(t *testing.T) {
 	// store、cleanup 保存测试数据库和资源清理函数。
 	store, cleanup := newAdapterTestStore(t)
 	defer cleanup()
+	seedConfirmableVirtualOrder(t, store, "cid", "order-1", "item-virtual-1")
 	// expectedErr 保存平台确认发货错误。
 	expectedErr := errors.New("平台确认发货失败")
 	// client 保存返回平台错误的客户端替身。
@@ -178,6 +211,7 @@ func TestOrderRuntimeConfirmShipmentHonorsCancellation(t *testing.T) {
 	// store、cleanup 保存测试数据库和资源清理函数。
 	store, cleanup := newAdapterTestStore(t)
 	defer cleanup()
+	seedConfirmableVirtualOrder(t, store, "cid", "order-1", "item-virtual-1")
 	// client 保存检查 Context 取消状态的客户端替身。
 	client := &orderRuntimeMTopFake{consign: func(ctx context.Context, _, _ string) (bool, []string, string, error) {
 		return false, nil, "", ctx.Err()
@@ -191,6 +225,172 @@ func TestOrderRuntimeConfirmShipmentHonorsCancellation(t *testing.T) {
 	result := runtime.ConfirmShipment(ctx, "cid", "order-1", 1)
 	if !errors.Is(result.Err, context.Canceled) {
 		t.Fatalf("取消错误未透传: %+v", result)
+	}
+}
+
+// TestOrderRuntimeConfirmShipmentVirtualGate 验证手动确认发货入口复用统一实物门禁，严防误调 consign.dummy。
+func TestOrderRuntimeConfirmShipmentVirtualGate(t *testing.T) {
+	// cases 定义需要验证拦截与放行的订单与商品场景集合。
+	cases := []struct {
+		// name 是子测试名称。
+		name string
+		// seed 写入该场景对应的本地订单、商品与转卖采购单夹具。
+		seed func(t *testing.T, store *db.Store)
+		// wantBlocked 指示是否期望在调用平台接口前被门禁拦下。
+		wantBlocked bool
+	}{
+		{
+			name:        "missing_order",
+			seed:        func(*testing.T, *db.Store) {},
+			wantBlocked: true,
+		},
+		{
+			name: "missing_item",
+			seed: func(t *testing.T, store *db.Store) {
+				// err 保存写入无商品记录订单的结果。
+				if err := store.Orders.Upsert(context.Background(), "order-gate", db.OrderUpsertOpts{
+					CookieID: "cid", ItemID: "item-missing", BuyerID: "b1", ChatID: "c1", OrderStatus: "pending_ship",
+				}); err != nil {
+					t.Fatalf("写入订单失败: %v", err)
+				}
+			},
+			wantBlocked: true,
+		},
+		{
+			name: "empty_postage_mode",
+			seed: func(t *testing.T, store *db.Store) {
+				// ctx 是夹具写入共用的上下文。
+				ctx := context.Background()
+				// err 保存写入未标记邮费模式商品的错误。
+				if err := store.Items.Upsert(ctx, &db.ItemInfoRow{CookieID: "cid", ItemID: "item-empty", ItemTitle: "未标记商品", PostageMode: ""}); err != nil {
+					t.Fatalf("写入商品失败: %v", err)
+				}
+				// err 保存写入未标记商品测试订单的错误。
+				if err := store.Orders.Upsert(ctx, "order-gate", db.OrderUpsertOpts{
+					CookieID: "cid", ItemID: "item-empty", BuyerID: "b1", ChatID: "c1", OrderStatus: "pending_ship",
+				}); err != nil {
+					t.Fatalf("写入订单失败: %v", err)
+				}
+			},
+			wantBlocked: true,
+		},
+		{
+			name: "free_shipping_physical_mode",
+			seed: func(t *testing.T, store *db.Store) {
+				// ctx 是夹具写入共用的上下文。
+				ctx := context.Background()
+				// err 保存写入包邮实物商品的错误。
+				if err := store.Items.Upsert(ctx, &db.ItemInfoRow{CookieID: "cid", ItemID: "item-free", ItemTitle: "包邮实物", PostageMode: "free"}); err != nil {
+					t.Fatalf("写入商品失败: %v", err)
+				}
+				// err 保存写入包邮实物测试订单的错误。
+				if err := store.Orders.Upsert(ctx, "order-gate", db.OrderUpsertOpts{
+					CookieID: "cid", ItemID: "item-free", BuyerID: "b1", ChatID: "c1", OrderStatus: "pending_ship",
+				}); err != nil {
+					t.Fatalf("写入订单失败: %v", err)
+				}
+			},
+			wantBlocked: true,
+		},
+		{
+			name: "resale_physical_without_tracking",
+			seed: func(t *testing.T, store *db.Store) {
+				// ctx 是夹具写入共用的上下文。
+				ctx := context.Background()
+				// admin 是转卖采购单归属用户。
+				admin, err := store.Users.GetByUsername(ctx, "admin")
+				if err != nil {
+					t.Fatalf("读取测试用户失败: %v", err)
+				}
+				// err 保存创建转卖实物采购单的错误。
+				if _, err := store.ResalePurchases.Create(ctx, db.ResalePurchase{
+					UserID: admin.ID, SourceItemID: "src-1", Title: "转卖实物", BuyPriceCents: 1000, FloorPriceCents: 1200,
+					Status: "listed", ListedCookieID: "cid", ListedItemID: "item-resale",
+				}); err != nil {
+					t.Fatalf("写入转卖采购单失败: %v", err)
+				}
+				seedConfirmableVirtualOrder(t, store, "cid", "order-gate", "item-resale")
+			},
+			wantBlocked: true,
+		},
+		{
+			name: "resale_physical_with_tracking",
+			seed: func(t *testing.T, store *db.Store) {
+				// ctx 是夹具写入共用的上下文。
+				ctx := context.Background()
+				// admin 是转卖采购单归属用户。
+				admin, err := store.Users.GetByUsername(ctx, "admin")
+				if err != nil {
+					t.Fatalf("读取测试用户失败: %v", err)
+				}
+				// err 保存创建已登记单号转卖实物采购单的错误。
+				if _, err := store.ResalePurchases.Create(ctx, db.ResalePurchase{
+					UserID: admin.ID, SourceItemID: "src-2", Title: "转卖实物已填单号", BuyPriceCents: 1000, FloorPriceCents: 1200,
+					Status: "listed", ListedCookieID: "cid", ListedItemID: "item-resale-t",
+				}); err != nil {
+					t.Fatalf("写入转卖采购单失败: %v", err)
+				}
+				seedConfirmableVirtualOrder(t, store, "cid", "order-gate", "item-resale-t")
+				// tracking 保存模拟登记的快递单号。
+				tracking := "SF9876543210"
+				// err 保存写入快递单号的结果。
+				if err := store.Orders.Patch(ctx, "order-gate", db.OrderPatch{TrackingNo: &tracking}); err != nil {
+					t.Fatalf("写入快递单号失败: %v", err)
+				}
+			},
+			wantBlocked: true,
+		},
+		{
+			name: "mismatched_order_cookie_id",
+			seed: func(t *testing.T, store *db.Store) {
+				// ctx 是写入另一账号及跨账号订单夹具共用的上下文。
+				ctx := context.Background()
+				// admin 是两个测试账号共用的归属用户。
+				admin, err := store.Users.GetByUsername(ctx, "admin")
+				if err != nil {
+					t.Fatalf("读取测试用户失败: %v", err)
+				}
+				// err 保存写入跨账号夹具账号凭证的结果。
+				if err := store.Cookies.Save(ctx, "other-cid", "unb=2; _m_h5_tk=tk2;", admin.ID); err != nil {
+					t.Fatalf("写入另一测试账号失败: %v", err)
+				}
+				seedConfirmableVirtualOrder(t, store, "other-cid", "order-gate", "item-virtual-other")
+			},
+			wantBlocked: true,
+		},
+		{
+			name: "virtual_postage_none_allowed",
+			seed: func(t *testing.T, store *db.Store) {
+				seedConfirmableVirtualOrder(t, store, "cid", "order-gate", "item-virtual-ok")
+			},
+			wantBlocked: false,
+		},
+	}
+	// tc 表示当前执行的手工确认发货门禁场景。
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// store、cleanup 保存隔离测试数据库及其清理函数。
+			store, cleanup := newAdapterTestStore(t)
+			defer cleanup()
+			tc.seed(t, store)
+			// client 记录平台虚拟确认发货接口是否被调用。
+			client := &orderRuntimeMTopFake{consign: func(context.Context, string, string) (bool, []string, string, error) {
+				return true, []string{"SUCCESS"}, "", nil
+			}}
+			// runtime 保存待测试的订单运行时适配器。
+			runtime := NewOrderRuntime(store, OrderRuntimeHooks{Client: func() mtop.Client { return client }, ClientAvailable: func() bool { return true }}, nil, nil)
+			// result 保存确认发货调用返回的结果。
+			result := runtime.ConfirmShipment(context.Background(), "cid", "order-gate", 1)
+			if tc.wantBlocked {
+				if result.Success || !errors.Is(result.Err, automation.ErrVirtualShipmentBlocked) || client.consignCalls != 0 {
+					t.Fatalf("期望被门禁拦下且不调平台接口: result=%+v calls=%d", result, client.consignCalls)
+				}
+				return
+			}
+			if !result.Success || result.Err != nil || client.consignCalls != 1 {
+				t.Fatalf("期望虚拟商品放行并调用一次平台接口: result=%+v calls=%d", result, client.consignCalls)
+			}
+		})
 	}
 }
 

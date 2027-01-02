@@ -30,6 +30,7 @@ import (
 	recoveryapp "xianyu-go/internal/application/recovery"
 	resaleapp "xianyu-go/internal/application/resale"
 	settingsapp "xianyu-go/internal/application/settings"
+	sourcingapp "xianyu-go/internal/application/sourcing"
 	"xianyu-go/internal/automation"
 	"xianyu-go/internal/chat"
 	"xianyu-go/internal/notify"
@@ -152,6 +153,10 @@ type Services struct {
 	resaleAssistance *ResaleAssistanceServices
 	// resaleReconcile 是自动成交与退款对账应用服务；nil 表示未装配，HTTP 端点落 500 且不触发后台对账。
 	resaleReconcile *resaleapp.ReconcileService
+	// resaleSourcing 是多货源导入与直发商品映射服务；nil 表示未装配，HTTP 端点落 500。
+	resaleSourcing *sourcingapp.SourcingService
+	// resaleDropship 是厂家直发待采购队列服务；nil 表示未装配，HTTP 端点落 500。
+	resaleDropship *sourcingapp.DropshipService
 	// draftPricingSummary 是草稿生效价汇总应用服务；nil 表示未装配。
 	draftPricingSummary *resaleapp.DraftPricingSummaryService
 	// resaleStaleAdvice 是滞销调价与换题参谋服务；nil 表示未装配。
@@ -413,6 +418,10 @@ type TransportPorts struct {
 	ResaleAssistance ResaleAssistancePort
 	// ResaleReconcile 是自动成交与退款对账窄端口；用接口承接避免 typed-nil。
 	ResaleReconcile ResaleReconcilePort
+	// ResaleSourcing 是多货源导入与直发映射窄端口；用接口承接避免 typed-nil。
+	ResaleSourcing ResaleSourcingPort
+	// ResaleDropship 是直发待采购队列窄端口；用接口承接避免 typed-nil。
+	ResaleDropship ResaleDropshipPort
 	// DraftPricingSummary 是草稿生效价汇总窄端口；用接口承接避免 typed-nil。
 	DraftPricingSummary ResaleDraftPricingSummaryPort
 	// ResaleStaleAdvice 是滞销调价与换题参谋窄端口；用接口承接避免 typed-nil。
@@ -503,6 +512,16 @@ func (services *Services) TransportPorts() TransportPorts {
 	if services.resaleReconcile != nil {
 		resaleReconcilePort = services.resaleReconcile
 	}
+	// resaleSourcingPort 是显式判 nil 后再装入接口的货源端口，杜绝 typed-nil。
+	var resaleSourcingPort ResaleSourcingPort
+	if services.resaleSourcing != nil {
+		resaleSourcingPort = services.resaleSourcing
+	}
+	// resaleDropshipPort 是显式判 nil 后再装入接口的直发队列端口，杜绝 typed-nil。
+	var resaleDropshipPort ResaleDropshipPort
+	if services.resaleDropship != nil {
+		resaleDropshipPort = services.resaleDropship
+	}
 	// draftPricingSummaryPort 是显式判 nil 后再装入接口的草稿生效价汇总端口，同样杜绝 typed-nil。
 	var draftPricingSummaryPort ResaleDraftPricingSummaryPort
 	if services.draftPricingSummary != nil {
@@ -538,7 +557,7 @@ func (services *Services) TransportPorts() TransportPorts {
 		Cards: services.cards, APICardTester: services.apiCardTester, PublishAutomationRules: services.publishAutomationRules, DefaultReplies: services.defaultReplies, ItemGreetings: services.itemGreetings, Library: services.library,
 		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale, KnowledgeResync: knowledgeResyncPort,
 		Readiness: readinessPort, ResaleAssistance: resaleAssistancePort,
-		ResaleReconcile: resaleReconcilePort, DraftPricingSummary: draftPricingSummaryPort, ResaleStaleAdvice: resaleStaleAdvicePort, ResaleManagedReprice: resaleManagedRepricePort, ResaleBriefTransportPorts: services.resaleBriefPorts,
+		ResaleReconcile: resaleReconcilePort, ResaleSourcing: resaleSourcingPort, ResaleDropship: resaleDropshipPort, DraftPricingSummary: draftPricingSummaryPort, ResaleStaleAdvice: resaleStaleAdvicePort, ResaleManagedReprice: resaleManagedRepricePort, ResaleBriefTransportPorts: services.resaleBriefPorts,
 		Recovery: recoveryPort,
 	}
 }
@@ -659,6 +678,7 @@ func New(dependencies Dependencies) (*Services, error) {
 	// 四个能力都是可选增强：装配失败只让对应端点返回「能力未接入」，不阻断进程启动。
 	services.resaleAssistance = buildResaleAssistanceService(dependencies, libraryService)
 	buildResaleReconcileServices(dependencies, services)
+	buildResaleSourcingServices(dependencies, services)
 	buildResaleManagedRepriceServices(dependencies, services) // 装配滞销调价/换题参谋与白名单托管降价（可选降级，不阻断启动）
 	// 装配每日经营简报与进阶只读模型（可选降级，不阻断启动）。
 	buildResaleDailyBriefServices(dependencies, services)

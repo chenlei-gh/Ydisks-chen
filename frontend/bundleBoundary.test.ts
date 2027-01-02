@@ -118,6 +118,14 @@ const PAGE_CHUNK_BUDGETS: Record<string, number> = {
   // logs-recovery-panel 是从 RuntimeLogs 拆出的断线恢复与核对面板独立静态分片；RuntimeLogs 预算保持 20 KiB 不变（实测 8.95 kB）。
   // 本次生产构建实测 20.73 kB，22 KiB 预算保留少量余量。
   'logs-recovery-panel': 22 * 1024,
+  // ResaleSourcing 货源导入与直发绑定页生产构建实测 19013 字节（18.57 KiB），22 KiB 预算保留 3515 字节余量。
+  ResaleSourcing: 22 * 1024,
+  // ResaleDropship 厂家直发待采购队列页生产构建实测 13124 字节（12.82 KiB），15 KiB 预算保留 2236 字节余量。
+  ResaleDropship: 15 * 1024,
+  // resale-sourcing-api 是货源与直发接口适配器独立分片，实测 4599 字节（4.49 KiB），6 KiB 预算保留 1545 字节余量。
+  'resale-sourcing-api': 6 * 1024,
+  // resale-sourcing-runtime 是货源与直发状态 Hook 独立分片，实测 8113 字节（7.92 KiB），10 KiB 预算保留 2127 字节余量。
+  'resale-sourcing-runtime': 10 * 1024,
 };
 
 describe('frontend production bundle boundary', /* 当前回调验证生产入口包体和页面分片。 */ () => {

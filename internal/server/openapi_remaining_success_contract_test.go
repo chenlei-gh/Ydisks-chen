@@ -336,6 +336,12 @@ func testOpenAPILocalItemAndManualShipSuccess(t *testing.T) {
 	// srv、store、cleanup 分别是服务、订单夹具存储和资源释放函数。
 	srv, store, cleanup := newTestServer(t)
 	defer cleanup()
+	// seedItemErr 表示写入无需邮寄虚拟商品夹具失败，使 status_only 通过统一实物发货门禁。
+	if seedItemErr := store.Items.Upsert(context.Background(), &db.ItemInfoRow{
+		CookieID: "acc1", ItemID: "contract-item", ItemTitle: "契约虚拟商品", ItemPrice: "10.00", PostageMode: "none",
+	}); seedItemErr != nil {
+		t.Fatalf("写入手动发货虚拟商品失败: %v", seedItemErr)
+	}
 	// seedErr 表示写入待发货订单夹具失败。
 	_, seedErr := store.DB.ExecContext(context.Background(), `INSERT INTO orders (order_id,item_id,buyer_id,order_status,cookie_id,chat_id) VALUES ('contract-manual-ship','contract-item','buyer-contract','2','acc1','chat-contract')`)
 	if seedErr != nil {

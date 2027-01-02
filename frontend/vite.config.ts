@@ -177,6 +177,13 @@ export default defineConfig({
           ) {
             return 'resale-reconcile';
           }
+          // 货源导入与直发队列的类型、Hook、适配器显式拆小写共享块，避免被吸进首个引用的页面分片。
+          if (modulePath.includes('/app/features/resale/sourcingApi.')) {
+            return 'resale-sourcing-api';
+          }
+          if (modulePath.includes('/app/features/resale/sourcingHooks.') || modulePath.includes('/app/features/resale/sourcingTypes.')) {
+            return 'resale-sourcing-runtime';
+          }
           // 第十五批每日简报与进阶模型只读观察的页面、面板、Hook 与适配器共用独立静态分片，避免挤占 ResaleProfits 主分片预算。
           if (
             modulePath.includes('/app/features/resale/pages/ResaleDailyBrief.') ||

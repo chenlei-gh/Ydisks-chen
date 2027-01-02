@@ -85,6 +85,9 @@ const canonicalPageEntrypoints = [
   'app/features/resale/pages/ResaleProfits.tsx',
   // ResaleDailyBrief 是第十五批新增的每日简报与进阶只读模型规范路由页面入口。
   'app/features/resale/pages/ResaleDailyBrief.tsx',
+  // ResaleSourcing 与 ResaleDropship 是货源导入与厂家直发待采购队列的路由页面入口。
+  'app/features/resale/pages/ResaleSourcing.tsx',
+  'app/features/resale/pages/ResaleDropship.tsx',
   'app/features/rules/pages/Rules.tsx',
   'app/features/sales/pages/SalesStats.tsx',
   'app/features/session/pages/SessionGate.tsx',

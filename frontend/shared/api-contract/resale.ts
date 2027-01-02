@@ -181,3 +181,26 @@ export type ResaleKellyModelResponseTransport = components['schemas']['ResaleKel
 export type ResaleAdvancedModelsSnapshotResponseTransport = components['schemas']['ResaleAdvancedModelsSnapshotResponse'];
 /** ResaleBOCPDResponseTransport 表示生成的低频 BOCPD 变点观察结果；参考与最新中位数为元字符串传输契约。 */
 export type ResaleBOCPDResponseTransport = components['schemas']['ResaleBOCPDResponse'];
+
+/** ResaleSourcingProviderResponseTransport 表示生成的货源平台能力描述传输契约。 */
+export type ResaleSourcingProviderResponseTransport = components['schemas']['ResaleSourcingProviderResponse'];
+/** ResaleSourcingOfferResponseTransport 表示生成的货源商品响应传输契约，金额单位均为分。 */
+export type ResaleSourcingOfferResponseTransport = components['schemas']['ResaleSourcingOfferResponse'];
+/** ResaleSourcingOfferCreateRequestTransport 表示生成的手动/半自动货源导入请求传输契约。 */
+export type ResaleSourcingOfferCreateRequestTransport = components['schemas']['ResaleSourcingOfferCreateRequest'];
+/** ResaleSourcingOfferUpdateRequestTransport 表示生成的货源局部更新请求传输契约。 */
+export type ResaleSourcingOfferUpdateRequestTransport = components['schemas']['ResaleSourcingOfferUpdateRequest'];
+/** ResaleDropshipBindListingRequestTransport 表示生成的货源绑定闲鱼商品直发映射请求传输契约。 */
+export type ResaleDropshipBindListingRequestTransport = components['schemas']['ResaleDropshipBindListingRequest'];
+/** ResaleDropshipListingResponseTransport 表示生成的直发商品映射响应传输契约。 */
+export type ResaleDropshipListingResponseTransport = components['schemas']['ResaleDropshipListingResponse'];
+/** ResaleDropshipTaskResponseTransport 表示生成的脱敏直发待采购任务传输契约，不含收件人明文。 */
+export type ResaleDropshipTaskResponseTransport = components['schemas']['ResaleDropshipTaskResponse'];
+/** ResaleDropshipTaskDetailResponseTransport 表示生成的单条直发任务审计详情传输契约。 */
+export type ResaleDropshipTaskDetailResponseTransport = components['schemas']['ResaleDropshipTaskDetailResponse'];
+/** ResaleDropshipSyncResponseTransport 表示生成的本地订单同步直发队列结果传输契约。 */
+export type ResaleDropshipSyncResponseTransport = components['schemas']['ResaleDropshipSyncResponse'];
+/** ResaleDropshipUpstreamOrderRequestTransport 表示生成的人工登记上游采购单号请求传输契约。 */
+export type ResaleDropshipUpstreamOrderRequestTransport = components['schemas']['ResaleDropshipUpstreamOrderRequest'];
+/** ResaleDropshipReviewRequestTransport 表示生成的人工核查、取消或恢复直发任务请求传输契约。 */
+export type ResaleDropshipReviewRequestTransport = components['schemas']['ResaleDropshipReviewRequest'];

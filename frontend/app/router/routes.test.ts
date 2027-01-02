@@ -25,6 +25,18 @@ describe('应用路由映射', /* 路由映射测试覆盖地址解析、反向�
     expect(pathByRoute['resale-daily-brief']).toBe('/app/resale-daily-brief');
   });
 
+  test('货源导入与直发待采购地址解析为独立路由标识', /* 当前回调验证两个新货源入口地址均可双向解析。 */ () => {
+    // caseItem 是待验证的新路由地址与路由标识组合。
+    for (const caseItem /* caseItem 是单组路径与路由标识对。 */ of [
+      { path: '/app/resale-sourcing', route: 'resale-sourcing' as const },
+      { path: '/app/resale-dropship', route: 'resale-dropship' as const },
+    ]) {
+      Object.defineProperty(globalThis, 'window', { value: { location: { pathname: caseItem.path } }, configurable: true });
+      expect(routeFromLocation()).toBe(caseItem.route);
+      expect(pathByRoute[caseItem.route]).toBe(caseItem.path);
+    }
+  });
+
   test('未知地址安全回退到仪表盘', /* 当前回调验证非法地址不会产生未定义路由。 */ () => {
     Object.defineProperty(globalThis, 'window', { value: { location: { pathname: '/unknown' } }, configurable: true });
     expect(routeFromLocation()).toBe('dashboard');
