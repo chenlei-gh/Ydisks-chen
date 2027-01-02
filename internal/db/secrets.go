@@ -177,10 +177,11 @@ func (c *secretCodec) decrypt(scope, owner, value string) (string, error) {
 	return string(plain), nil
 }
 
-// isSensitiveSettingKey 封装isSensitive设置Key业务协调。
+// isSensitiveSettingKey 判断系统设置键是否属于必须加密并隔离审计的敏感配置。
 func isSensitiveSettingKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "ai_api_key", "smtp_password", "qq_reply_secret_key", "captcha.remote_secret_key":
+	case "ai_api_key", "smtp_password", "qq_reply_secret_key", "captcha.remote_secret_key",
+		"alibaba1688.app_key", "alibaba1688.app_secret", "alibaba1688.access_token", "alibaba1688.refresh_token":
 		return true
 	default:
 		return false
@@ -194,5 +195,8 @@ func IsSensitiveSettingKey(key string) bool {
 
 // SensitiveSettingKeys 返回全部敏感系统设置键名，调用方可用于访问审计且不包含秘密值。
 func SensitiveSettingKeys() []string {
-	return []string{"ai_api_key", "smtp_password", "qq_reply_secret_key", "captcha.remote_secret_key"}
+	return []string{
+		"ai_api_key", "smtp_password", "qq_reply_secret_key", "captcha.remote_secret_key",
+		"alibaba1688.app_key", "alibaba1688.app_secret", "alibaba1688.access_token", "alibaba1688.refresh_token",
+	}
 }

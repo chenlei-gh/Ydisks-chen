@@ -21,6 +21,13 @@ func (s *Server) mountVersionedSettingsCardNotificationRoutes(r chi.Router) {
 		r.Put("/api/v1/settings/system/{key}", s.setSetting)
 		r.Post("/api/v1/settings/ai-models", s.listAIModels)
 		r.Post("/api/v1/settings/ai-test", s.testAIConnection)
+		r.Get("/api/v1/settings/sourcing/1688", s.getSourcing1688Settings)
+		r.Put("/api/v1/settings/sourcing/1688", s.saveSourcing1688Settings)
+		r.Post("/api/v1/settings/sourcing/1688/test", s.testSourcing1688Connection)
+		r.Post("/api/v1/settings/sourcing/1688/oauth/start", s.startSourcing1688OAuth)
+		r.Post("/api/v1/settings/sourcing/1688/oauth/exchange", s.exchangeSourcing1688OAuth)
+		r.Post("/api/v1/settings/sourcing/1688/oauth/refresh", s.refreshSourcing1688OAuth)
+		r.Get("/api/v1/settings/sourcing/1688/oauth/callback", s.sourcing1688OAuthCallback)
 		r.Get("/api/v1/admin/notifications/outbox/uncertain", s.listAdminUncertainNotifications)
 	})
 

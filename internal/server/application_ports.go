@@ -552,6 +552,24 @@ type ApplicationPorts struct {
 	resaleAdvancedModels ResaleAdvancedModelsPort
 	// recovery 是恢复进度展示、账本人工核对与手动触发用例；可选，未装配时对应端点返回 503。
 	recovery RecoveryPort
+	// sourcing1688Settings 是管理员专用的 1688 凭据配置与只读连接测试用例；可选，未装配时返回 503。
+	sourcing1688Settings Sourcing1688SettingsPort
+}
+
+// Sourcing1688SettingsPort 是 HTTP 层消费的 1688 凭据配置、OAuth 授权与只读连接测试窄端口。
+type Sourcing1688SettingsPort interface {
+	// GetStatus 审计后返回 1688 凭据的脱敏配置状态。
+	GetStatus(ctx context.Context, userID int64) (settingsapp.Sourcing1688Status, error)
+	// Save 保存或清空 1688 凭据并按需执行只读验证。
+	Save(ctx context.Context, userID int64, input settingsapp.Sourcing1688UpdateInput) (settingsapp.Sourcing1688UpdateResult, error)
+	// TestConnection 执行一次只读 1688 商品详情探测。
+	TestConnection(ctx context.Context, userID int64, input settingsapp.Sourcing1688TestInput) (settingsapp.Sourcing1688TestResult, error)
+	// StartOAuth 生成绑定一次性防 CSRF state 的官方授权页链接。
+	StartOAuth(ctx context.Context, userID int64, redirectURI string) (settingsapp.Sourcing1688OAuthStartResult, error)
+	// CompleteOAuth 解析授权码、校验 state 并完成令牌换取与加密落库。
+	CompleteOAuth(ctx context.Context, userID int64, input settingsapp.Sourcing1688OAuthCompleteInput) (settingsapp.Sourcing1688OAuthCompleteResult, error)
+	// RefreshOAuth 使用已保存的 RefreshToken 手动续期访问令牌。
+	RefreshOAuth(ctx context.Context, userID int64) (settingsapp.Sourcing1688OAuthCompleteResult, error)
 }
 
 // ApplicationPortsInput 是组合根向 HTTP transport 交付的完整应用 Port 快照。
@@ -629,6 +647,8 @@ type ApplicationPortsInput struct {
 	ResaleAdvancedModels ResaleAdvancedModelsPort
 	// Recovery 是恢复进度与人工核对用例；允许为 nil，不进 validate 的必需列表。
 	Recovery RecoveryPort
+	// Sourcing1688Settings 是管理员专用的 1688 凭据配置与连接测试用例；允许为 nil，不进 validate 的必需列表。
+	Sourcing1688Settings Sourcing1688SettingsPort
 }
 
 // NewApplicationPorts 将组合根已经验证的用例依赖冻结为 Server 私有快照。
@@ -659,6 +679,7 @@ func NewApplicationPorts(input ApplicationPortsInput) *ApplicationPorts {
 		resaleDailyBrief:     input.ResaleDailyBrief,
 		resaleAdvancedModels: input.ResaleAdvancedModels,
 		recovery:             input.Recovery,
+		sourcing1688Settings: input.Sourcing1688Settings,
 	}
 }
 

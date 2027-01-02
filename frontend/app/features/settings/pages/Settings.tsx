@@ -17,6 +17,7 @@ import { useNotificationSoundPreference } from '../../../../shared/browser/notif
 import { useSettings } from '../hooks';
 import { PageHeader } from '../../../../shared/ui/PageHeader';
 import { AIUsagePanel } from '../components/AIUsagePanel';
+import { Sourcing1688Panel } from '../components/Sourcing1688Panel';
 import { aiPriceMicrosToYuan, yuanToAIPriceMicros } from '../state';
 
 // Settings 展示系统配置、AI 模型和登录凭据编辑页面。
@@ -442,6 +443,8 @@ const Settings: React.FC = () => {
               </p>
             </div>
           </section>
+
+          <Sourcing1688Panel />
 
           <section className="space-y-4">
             <h3 className="text-lg font-extrabold text-gray-800 flex items-center gap-2">

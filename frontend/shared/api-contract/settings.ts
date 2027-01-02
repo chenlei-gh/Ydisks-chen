@@ -5,6 +5,24 @@ import type { components } from './generated/schema';
 export type SystemSettingsTransport = components['schemas']['SystemSettingsResponse'];
 /** AIModelsTransport 表示生成的模型发现响应。 */
 export type AIModelsTransport = components['schemas']['AIModelsResponse'];
+/** Sourcing1688StatusTransport 表示生成的 1688 凭据脱敏状态响应。 */
+export type Sourcing1688StatusTransport = components['schemas']['Sourcing1688StatusResponse'];
+/** Sourcing1688UpdateRequestTransport 表示生成的 1688 凭据保存或清空请求。 */
+export type Sourcing1688UpdateRequestTransport = components['schemas']['Sourcing1688UpdateRequest'];
+/** Sourcing1688UpdateResponseTransport 表示生成的 1688 凭据保存响应。 */
+export type Sourcing1688UpdateResponseTransport = components['schemas']['Sourcing1688UpdateResponse'];
+/** Sourcing1688TestRequestTransport 表示生成的 1688 只读连接测试请求。 */
+export type Sourcing1688TestRequestTransport = components['schemas']['Sourcing1688TestRequest'];
+/** Sourcing1688TestResponseTransport 表示生成的 1688 只读连接测试响应。 */
+export type Sourcing1688TestResponseTransport = components['schemas']['Sourcing1688TestResponse'];
+/** Sourcing1688OAuthStartRequestTransport 表示发起 1688 官方 OAuth2 授权的请求。 */
+export type Sourcing1688OAuthStartRequestTransport = components['schemas']['Sourcing1688OAuthStartRequest'];
+/** Sourcing1688OAuthStartResponseTransport 表示生成的 1688 官方授权链接响应。 */
+export type Sourcing1688OAuthStartResponseTransport = components['schemas']['Sourcing1688OAuthStartResponse'];
+/** Sourcing1688OAuthExchangeRequestTransport 表示使用授权码或回调链接换票的请求。 */
+export type Sourcing1688OAuthExchangeRequestTransport = components['schemas']['Sourcing1688OAuthExchangeRequest'];
+/** Sourcing1688OAuthCompleteResponseTransport 表示 OAuth2 换票或续期完成后的脱敏响应。 */
+export type Sourcing1688OAuthCompleteResponseTransport = components['schemas']['Sourcing1688OAuthCompleteResponse'];
 
 /** 敏感系统设置的显式三态变更命令。 */
 export type SensitiveSettingChange = {
@@ -28,6 +46,10 @@ export const SENSITIVE_SYSTEM_SETTING_KEYS = new Set([
   'smtp_password',
   'qq_reply_secret_key',
   'captcha.remote_secret_key',
+  'alibaba1688.app_key',
+  'alibaba1688.app_secret',
+  'alibaba1688.access_token',
+  'alibaba1688.refresh_token',
 ]);
 
 /** 将各 feature 的设置草稿转换为服务端要求的普通值与敏感命令结构。 */

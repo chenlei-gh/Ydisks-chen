@@ -37,6 +37,8 @@ type TransportApplicationServiceOptions struct {
 	OutboundPolicy settingsapp.OutboundPolicy
 	// RuntimeLogSource 提供进程内已脱敏运行日志的只读来源；为空时查询返回空页。
 	RuntimeLogSource logsapp.Reader
+	// Sourcing1688Tester 提供 1688 只读连接探测能力；为空时默认使用 NewSourcing1688Tester。
+	Sourcing1688Tester settingsapp.Sourcing1688Tester
 }
 
 // TransportApplicationServices 是由进程组合根一次性构造并注入 Server 的应用服务集合。
@@ -76,6 +78,8 @@ type TransportApplicationServices struct {
 	Keywords *keywordsapp.Service
 	// RuntimeLogs 提供管理员运行日志查询用例。
 	RuntimeLogs *logsapp.Service
+	// Sourcing1688Settings 提供管理员专用的 1688 凭据配置与只读连接测试用例。
+	Sourcing1688Settings *settingsapp.Sourcing1688Service
 }
 
 // NewTransportApplicationServices 在进程启动期构造不依赖 Server callback 的 transport-facing 应用服务集合。
@@ -100,9 +104,19 @@ func NewTransportApplicationServices(options TransportApplicationServiceOptions)
 	if automationRepository == nil {
 		return nil, fmt.Errorf("构造 transport 应用服务缺少自动化仓储")
 	}
+	// settingsRepository 由系统设置与 1688 凭据配置服务共同复用。
+	settingsRepository := options.AdminSettingsDependencies.NewSettingsRepository()
+	// sourcing1688Tester 在未显式注入测试替身时使用默认公网出站守卫实现。
+	sourcing1688Tester := options.Sourcing1688Tester
+	if sourcing1688Tester == nil {
+		sourcing1688Tester = NewSourcing1688Tester()
+	}
+	// sourcing1688OAuth 在测试器同时实现官方 OAuth2 端口时一并注入（默认适配器实现两者）。
+	sourcing1688OAuth, _ := sourcing1688Tester.(settingsapp.Sourcing1688OAuthClient)
 	// services 是进程启动期完成构造、随后作为只读依赖交给 Server 的服务集合。
 	services := &TransportApplicationServices{
-		Settings:               settingsapp.NewService(options.AdminSettingsDependencies.NewSettingsRepository(), options.ModelClient, options.OutboundPolicy),
+		Settings:               settingsapp.NewService(settingsRepository, options.ModelClient, options.OutboundPolicy),
+		Sourcing1688Settings:   settingsapp.NewSourcing1688ServiceWithOAuth(settingsRepository, sourcing1688Tester, sourcing1688OAuth),
 		Admin:                  adminapp.NewServiceWithRuntime(options.AdminSettingsDependencies.NewAdminRepository(), options.AdminRuntime),
 		AccountTasks:           automationapp.NewService(options.AutomationDependencies.NewAccountTaskRepository(), options.AccountTaskRunner),
 		UncertainNotifications: notificationsapp.New(options.MiscDependencies.NewNotificationUncertainRepository()),

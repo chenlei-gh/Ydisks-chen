@@ -11352,6 +11352,338 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/settings/sourcing/1688":
+    get:
+      operationId: getApiV1SettingsSourcing1688
+      summary: 查询 1688 开放平台凭据脱敏配置状态
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 成功（不包含明文凭据）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sourcing1688StatusResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 服务未装配
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    put:
+      operationId: putApiV1SettingsSourcing1688
+      summary: 保存或清空 1688 开放平台凭据并可选立即验证连接
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Sourcing1688UpdateRequest'
+      responses:
+        '200':
+          description: 成功（不包含明文凭据）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sourcing1688UpdateResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 服务未装配
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/settings/sourcing/1688/test":
+    post:
+      operationId: postApiV1SettingsSourcing1688Test
+      summary: 执行单次只读 1688 商品详情连接验证
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Sourcing1688TestRequest'
+      responses:
+        '200':
+          description: 已完成探测（包含脱敏成功或失败诊断）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sourcing1688TestResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 服务未装配
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/settings/sourcing/1688/oauth/start":
+    post:
+      operationId: postApiV1SettingsSourcing1688OAuthStart
+      summary: 发起 1688 官方 OAuth2 授权并生成一次性授权链接
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Sourcing1688OAuthStartRequest'
+      responses:
+        '200':
+          description: 成功（不包含 AppSecret 或令牌）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sourcing1688OAuthStartResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: OAuth 能力未启用或服务未装配
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/settings/sourcing/1688/oauth/exchange":
+    post:
+      operationId: postApiV1SettingsSourcing1688OAuthExchange
+      summary: 使用授权码或回调链接换取 1688 OAuth2 令牌并加密落库
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Sourcing1688OAuthExchangeRequest'
+      responses:
+        '200':
+          description: 换票成功（不返回明文令牌或授权码）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sourcing1688OAuthCompleteResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 上游限流
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: 上游异常
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: OAuth 能力未启用或服务未装配
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/settings/sourcing/1688/oauth/refresh":
+    post:
+      operationId: postApiV1SettingsSourcing1688OAuthRefresh
+      summary: 使用已保存的 RefreshToken 手动续期 1688 访问令牌
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: 续期成功（不返回明文令牌）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sourcing1688OAuthCompleteResponse'
+        '400':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 上游限流
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: 上游异常
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: OAuth 能力未启用或服务未装配
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  "/api/v1/settings/sourcing/1688/oauth/callback":
+    get:
+      operationId: getApiV1SettingsSourcing1688OAuthCallback
+      summary: 处理 1688 官方 OAuth2 回调并重定向回设置页
+      security: [{cookieAuth: []}]
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema: {type: string}
+          description: 1688 官方回调返回的一次性授权码
+        - name: state
+          in: query
+          required: false
+          schema: {type: string}
+          description: 发起授权时生成的一次性防 CSRF state
+        - name: error
+          in: query
+          required: false
+          schema: {type: string}
+          description: 上游拒绝授权时的错误标记
+      responses:
+        '302':
+          description: 处理完成并跳转回设置页（不含任何令牌）
+          headers:
+            Location:
+              schema: {type: string}
+        '401':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 统一错误响应
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   "/api/v1/settings/ai-usage":
     get:
       operationId: getApiV1SettingsAiUsage
@@ -13833,6 +14165,94 @@ components:
           type: integer
         reply:
           type: string
+    Sourcing1688StatusResponse:
+      type: object
+      required: [app_key_configured, app_secret_configured, access_token_configured, refresh_token_configured, configured, gateway_url, oauth_redirect_uri, access_token_expires_at, refresh_token_expires_at, oauth_member_id, last_test_status, last_test_error_kind, last_test_message, last_tested_at]
+      properties:
+        app_key_configured: {type: boolean}
+        app_secret_configured: {type: boolean}
+        access_token_configured: {type: boolean}
+        refresh_token_configured: {type: boolean}
+        configured: {type: boolean}
+        gateway_url: {type: string}
+        oauth_redirect_uri: {type: string}
+        access_token_expires_at: {type: string}
+        refresh_token_expires_at: {type: string}
+        oauth_member_id: {type: string}
+        last_test_status: {type: string}
+        last_test_error_kind: {type: string}
+        last_test_message: {type: string}
+        last_tested_at: {type: string}
+    Sourcing1688OAuthStartRequest:
+      type: object
+      properties:
+        redirect_uri: {type: string}
+    Sourcing1688OAuthStartResponse:
+      type: object
+      required: [authorize_url, redirect_uri, expires_at]
+      properties:
+        authorize_url: {type: string}
+        redirect_uri: {type: string}
+        expires_at: {type: string}
+    Sourcing1688OAuthExchangeRequest:
+      type: object
+      required: [code_or_url]
+      properties:
+        code_or_url: {type: string}
+        redirect_uri: {type: string}
+    Sourcing1688OAuthCompleteResponse:
+      type: object
+      required: [status, access_token_expires_at, refresh_token_expires_at, oauth_member_id]
+      properties:
+        status:
+          $ref: '#/components/schemas/Sourcing1688StatusResponse'
+        access_token_expires_at: {type: string}
+        refresh_token_expires_at: {type: string}
+        oauth_member_id: {type: string}
+    Sourcing1688UpdateRequest:
+      type: object
+      properties:
+        app_key: {type: string}
+        app_secret: {type: string}
+        access_token: {type: string}
+        gateway_url: {type: string}
+        clear: {type: boolean}
+        test_product_id: {type: string}
+        test_after_save: {type: boolean}
+    Sourcing1688TestRequest:
+      type: object
+      required: [product_id]
+      properties:
+        product_id: {type: string}
+        app_key: {type: string}
+        app_secret: {type: string}
+        access_token: {type: string}
+        gateway_url: {type: string}
+    Sourcing1688TestResponse:
+      type: object
+      required: [success, product_id, title, price_cents, sku_count, moq, fetched_at, error_kind, error_code, error_message, should_abort]
+      properties:
+        success: {type: boolean}
+        product_id: {type: string}
+        title: {type: string}
+        price_cents: {type: integer, format: int64}
+        sku_count: {type: integer}
+        moq: {type: integer, format: int64}
+        fetched_at: {type: string}
+        error_kind: {type: string}
+        error_code: {type: string}
+        error_message: {type: string}
+        should_abort: {type: boolean}
+    Sourcing1688UpdateResponse:
+      type: object
+      required: [status, test_result]
+      properties:
+        status:
+          $ref: '#/components/schemas/Sourcing1688StatusResponse'
+        test_result:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Sourcing1688TestResponse'
     SecretSettingChange:
       type: object
       required: [action]

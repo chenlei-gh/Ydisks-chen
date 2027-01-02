@@ -148,6 +148,11 @@ func (server *Server) settingsApplication() SettingsPort {
 	return server.applicationServiceSet().settings
 }
 
+// sourcing1688SettingsApplication 返回管理员专用的 1688 凭据与连接测试用例；可能为 nil，调用方必须判空。
+func (server *Server) sourcing1688SettingsApplication() Sourcing1688SettingsPort {
+	return server.applicationServiceSet().sourcing1688Settings
+}
+
 // resaleAssistanceApplication 返回转卖辅助能力用例；返回值可能是 nil 接口（能力未接入或零值 Server），
 // 调用方必须先判空再使用，绝不能直接调方法。
 func (server *Server) resaleAssistanceApplication() ResaleAssistancePort {

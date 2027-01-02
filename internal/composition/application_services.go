@@ -140,6 +140,8 @@ type Services struct {
 	keywords *keywordsapp.Service
 	// settings 是系统、用户和账号 AI 设置应用服务。
 	settings *settingsapp.Service
+	// sourcing1688Settings 是管理员专用的 1688 凭据与连接测试应用服务。
+	sourcing1688Settings *settingsapp.Sourcing1688Service
 	// admin 是管理员用户管理与全局统计应用服务。
 	admin *adminapp.Service
 	// runtimeLogs 是管理员运行日志查询用例。
@@ -432,6 +434,24 @@ type TransportPorts struct {
 	ResaleBriefTransportPorts
 	// Recovery 是恢复进度展示与人工核对窄端口；用接口承接避免 typed-nil。
 	Recovery RecoveryPort
+	// Sourcing1688Settings 是管理员专用的 1688 凭据与连接测试窄端口；用接口承接避免 typed-nil。
+	Sourcing1688Settings Sourcing1688SettingsPort
+}
+
+// Sourcing1688SettingsPort 是组合层向 transport 投影的 1688 凭据、OAuth 授权与连接测试窄端口。
+type Sourcing1688SettingsPort interface {
+	// GetStatus 审计后返回 1688 凭据脱敏配置状态。
+	GetStatus(ctx context.Context, userID int64) (settingsapp.Sourcing1688Status, error)
+	// Save 保存或清空 1688 凭据并按需执行只读验证。
+	Save(ctx context.Context, userID int64, input settingsapp.Sourcing1688UpdateInput) (settingsapp.Sourcing1688UpdateResult, error)
+	// TestConnection 执行一次只读 1688 商品详情探测。
+	TestConnection(ctx context.Context, userID int64, input settingsapp.Sourcing1688TestInput) (settingsapp.Sourcing1688TestResult, error)
+	// StartOAuth 生成绑定一次性防 CSRF state 的官方授权页链接。
+	StartOAuth(ctx context.Context, userID int64, redirectURI string) (settingsapp.Sourcing1688OAuthStartResult, error)
+	// CompleteOAuth 解析授权码、校验 state 并完成令牌换取与加密落库。
+	CompleteOAuth(ctx context.Context, userID int64, input settingsapp.Sourcing1688OAuthCompleteInput) (settingsapp.Sourcing1688OAuthCompleteResult, error)
+	// RefreshOAuth 使用已保存的 RefreshToken 手动续期访问令牌。
+	RefreshOAuth(ctx context.Context, userID int64) (settingsapp.Sourcing1688OAuthCompleteResult, error)
 }
 
 // ResaleReconcilePort 是组合层向 transport 投影的自动成交与退款对账窄端口，与 server.ResaleReconcilePort 结构化兼容。
@@ -542,6 +562,11 @@ func (services *Services) TransportPorts() TransportPorts {
 	if services.recovery != nil {
 		recoveryPort = services.recovery
 	}
+	// sourcing1688SettingsPort 是显式判 nil 后再装入接口的 1688 设置端口，杜绝 typed-nil。
+	var sourcing1688SettingsPort Sourcing1688SettingsPort
+	if services.sourcing1688Settings != nil {
+		sourcing1688SettingsPort = services.sourcing1688Settings
+	}
 	return TransportPorts{
 		Orders: services.orders, OrderRefreshJobs: services.orderRefreshJobs, ItemSinglePublish: services.itemSinglePublish,
 		ItemBatchPreview: services.itemBatchPreview, ItemBatchManagement: services.itemBatchManagement,
@@ -558,7 +583,7 @@ func (services *Services) TransportPorts() TransportPorts {
 		Keywords: services.keywords, Settings: services.settings, Admin: services.admin, RuntimeLogs: services.runtimeLogs, Resale: services.resale, KnowledgeResync: knowledgeResyncPort,
 		Readiness: readinessPort, ResaleAssistance: resaleAssistancePort,
 		ResaleReconcile: resaleReconcilePort, ResaleSourcing: resaleSourcingPort, ResaleDropship: resaleDropshipPort, DraftPricingSummary: draftPricingSummaryPort, ResaleStaleAdvice: resaleStaleAdvicePort, ResaleManagedReprice: resaleManagedRepricePort, ResaleBriefTransportPorts: services.resaleBriefPorts,
-		Recovery: recoveryPort,
+		Recovery: recoveryPort, Sourcing1688Settings: sourcing1688SettingsPort,
 	}
 }
 
@@ -653,6 +678,7 @@ func New(dependencies Dependencies) (*Services, error) {
 		itemGreetings:          dependencies.TransportApplications.ItemGreetings,
 		keywords:               dependencies.TransportApplications.Keywords,
 		settings:               dependencies.TransportApplications.Settings,
+		sourcing1688Settings:   dependencies.TransportApplications.Sourcing1688Settings,
 		admin:                  dependencies.TransportApplications.Admin,
 		runtimeLogs:            dependencies.TransportApplications.RuntimeLogs,
 	}
