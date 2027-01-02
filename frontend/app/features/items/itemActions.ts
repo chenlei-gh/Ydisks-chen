@@ -285,6 +285,7 @@ export const useItemActions = ({ selectedAccount, setSelectedAccount, setItems, 
       await updateItem(selectedItem.cookie_id, selectedItem.item_id, {
         item_title: editForm.item_title || '', item_description: editForm.item_description || '', item_category: editForm.item_category || '',
         item_price: editForm.item_price || '', item_detail: editForm.item_detail || selectedItem.item_detail || '',
+        postage_mode: editForm.postage_mode ?? '',
       });
       await loadItems();
       await loadShippingRules();

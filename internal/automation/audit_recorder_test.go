@@ -50,7 +50,7 @@ func TestAuditRecordsPaidDeliveryTimelineWithoutLeakingCardContent(t *testing.T)
 	ctx := context.Background()
 	// admin 是规则所有者。
 	admin, _ := store.Users.GetByUsername(ctx, "admin")
-	_, _ = store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title) VALUES ('cid','item-1','会员')`)
+	_, _ = store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title,postage_mode) VALUES ('cid','item-1','会员','none')`)
 	_, _ = store.DB.ExecContext(ctx, `INSERT INTO cards (id,name,type,text_content,enabled,user_id) VALUES (31,'默认库存','text','SECRET-CARD-1',1,?)`, admin.ID)
 	// err 保存被测调用返回的错误，用于断言成功或期望的失败。
 	if _, err := store.Automation.Create(ctx, db.AutomationRuleInput{

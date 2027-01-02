@@ -241,6 +241,18 @@ type ItemRecord struct {
 	MultiQuantityDelivery bool
 	// IsMultiSpec 表示该商品是否使用了多规格 SKU 发布。
 	IsMultiSpec bool
+	// PostageMode 是商品发布时生效的邮费模式，供自动确认发货门禁判定。
+	PostageMode string
+}
+
+// effectivePublishedPostageMode 计算发布成功后落库的邮费模式；虚拟商品未显式指定时归一化为 none。
+func effectivePublishedPostageMode(postageMode string, virtual bool) string {
+	// normalized 保存归一化后的邮费模式文本。
+	normalized := strings.ToLower(strings.TrimSpace(postageMode))
+	if normalized == "" && virtual {
+		return "none"
+	}
+	return normalized
 }
 
 // ItemRepository 是商品本地持久化端口。
@@ -319,6 +331,7 @@ func (svc *Service) PublishSingle(ctx context.Context, input PublishInput) (Publ
 		ItemDescription: input.Description, ItemCategory: outcome.Result.CategoryID,
 		ItemPrice: outcome.Result.PriceText, ItemDetail: string(detailJSON),
 		MultiQuantityDelivery: input.Quantity > 1, IsMultiSpec: len(input.Specs) > 0,
+		PostageMode: effectivePublishedPostageMode(input.PostageMode, input.Virtual),
 	})
 	outcome.LocalSaveErr = localErr
 	return outcome, nil

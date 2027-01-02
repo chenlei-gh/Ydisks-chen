@@ -171,3 +171,94 @@ func TestVersionedItemRoutesPreserveLegacyContracts(t *testing.T) {
 		t.Fatalf("legacy item publish status=%d versioned=%d", legacyPublishRecorder.Code, publishRecorder.Code)
 	}
 }
+
+// TestVersionedItemPostageModeContract 验证商品创建、更新、列表与详情对 postage_mode 的透传与非法值 400 校验。
+func TestVersionedItemPostageModeContract(t *testing.T) {
+	// srv、store、cleanup 构成隔离的 HTTP 测试服务和数据库。
+	srv, store, cleanup := newTestServer(t)
+	defer cleanup()
+	// handler 是测试使用的完整路由树。
+	handler := srv.Router()
+	// sessionCookie 是管理员登录会话。
+	sessionCookie := loginHelper(t, handler)
+	// ctx 是直接核对数据库持久化结果的上下文。
+	ctx := context.Background()
+
+	// createBadReq 是携带非法 postage_mode 的创建请求。
+	createBadReq := httptest.NewRequest(http.MethodPost, "/api/v1/items/acc1", strings.NewReader(`{"item_id":"bad-postage","item_title":"非法运费","postage_mode":"express"}`))
+	createBadReq.AddCookie(sessionCookie)
+	// createBadRec 是非法创建请求的响应记录器。
+	createBadRec := httptest.NewRecorder()
+	handler.ServeHTTP(createBadRec, createBadReq)
+	if createBadRec.Code != http.StatusBadRequest || !strings.Contains(createBadRec.Body.String(), "无效的邮费模式") {
+		t.Fatalf("create invalid postage_mode status=%d body=%s", createBadRec.Code, createBadRec.Body.String())
+	}
+
+	// createReq 是携带合法 postage_mode=none 的创建请求。
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/items/acc1", strings.NewReader(`{"item_id":"virtual-postage","item_title":"虚拟资料","postage_mode":"none"}`))
+	createReq.AddCookie(sessionCookie)
+	// createRec 是合法创建请求的响应记录器。
+	createRec := httptest.NewRecorder()
+	handler.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create valid postage_mode status=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+
+	// detailReq 是查询刚创建商品详情的请求。
+	detailReq := httptest.NewRequest(http.MethodGet, "/api/v1/items/acc1/virtual-postage", nil)
+	detailReq.AddCookie(sessionCookie)
+	// detailRec 是商品详情响应记录器。
+	detailRec := httptest.NewRecorder()
+	handler.ServeHTTP(detailRec, detailReq)
+	assertOpenAPISuccessResponse(t, detailReq, detailRec)
+	// detailValue 保存解码后的商品详情响应。
+	var detailValue itemDetailResponse
+	// detailDecodeErr 保存商品详情响应 JSON 反序列化错误。
+	if detailDecodeErr := json.Unmarshal(detailRec.Body.Bytes(), &detailValue); detailDecodeErr != nil {
+		t.Fatalf("decode item detail: %v", detailDecodeErr)
+	}
+	if detailValue.PostageMode != "none" {
+		t.Fatalf("detail postage_mode=%q want none", detailValue.PostageMode)
+	}
+
+	// updateBadReq 是携带非法 postage_mode 的更新请求。
+	updateBadReq := httptest.NewRequest(http.MethodPut, "/api/v1/items/acc1/virtual-postage", strings.NewReader(`{"postage_mode":"invalid"}`))
+	updateBadReq.AddCookie(sessionCookie)
+	// updateBadRec 是非法更新请求的响应记录器。
+	updateBadRec := httptest.NewRecorder()
+	handler.ServeHTTP(updateBadRec, updateBadReq)
+	if updateBadRec.Code != http.StatusBadRequest || !strings.Contains(updateBadRec.Body.String(), "无效的邮费模式") {
+		t.Fatalf("update invalid postage_mode status=%d body=%s", updateBadRec.Code, updateBadRec.Body.String())
+	}
+
+	// updateReq 是将 postage_mode 更新为 free 的请求。
+	updateReq := httptest.NewRequest(http.MethodPut, "/api/v1/items/acc1/virtual-postage", strings.NewReader(`{"postage_mode":"free"}`))
+	updateReq.AddCookie(sessionCookie)
+	// updateRec 是合法更新请求的响应记录器。
+	updateRec := httptest.NewRecorder()
+	handler.ServeHTTP(updateRec, updateReq)
+	assertOpenAPISuccessResponse(t, updateReq, updateRec)
+
+	// updated、updatedErr 保存数据库读取的更新后商品记录。
+	updated, updatedErr := store.Items.Get(ctx, "acc1", "virtual-postage")
+	if updatedErr != nil || updated == nil || updated.PostageMode != "free" {
+		t.Fatalf("updated postage_mode not persisted: item=%+v err=%v", updated, updatedErr)
+	}
+
+	// listReq 是查询商品列表验证 postage_mode 字段返回的请求。
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/items?cookie_id=acc1", nil)
+	listReq.AddCookie(sessionCookie)
+	// listRec 是商品列表响应记录器。
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, listReq)
+	assertOpenAPISuccessResponse(t, listReq, listRec)
+	// listValue 保存解码后的商品列表响应。
+	var listValue []itemListResponse
+	// listDecodeErr 保存商品列表响应 JSON 反序列化错误。
+	if listDecodeErr := json.Unmarshal(listRec.Body.Bytes(), &listValue); listDecodeErr != nil {
+		t.Fatalf("decode item list: %v", listDecodeErr)
+	}
+	if len(listValue) != 1 || listValue[0].PostageMode != "free" {
+		t.Fatalf("list postage_mode=%+v want free", listValue)
+	}
+}

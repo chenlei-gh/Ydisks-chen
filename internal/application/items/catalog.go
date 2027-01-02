@@ -30,6 +30,8 @@ type CatalogItem struct {
 	IsMultiSpec bool
 	// MultiQuantityDelivery 表示商品是否启用多数量交付。
 	MultiQuantityDelivery bool
+	// PostageMode 是商品邮费模式（''=未标记/未知、none=无需邮寄、free=包邮、fixed=固定邮费、distance=按距离计费）。
+	PostageMode string
 	// AIOverride 是商品级 AI 启停覆盖状态。
 	AIOverride string
 }

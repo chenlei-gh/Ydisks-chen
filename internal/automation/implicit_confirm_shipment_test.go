@@ -50,6 +50,7 @@ func TestPaidRuleWithoutConfirmActionStillHonorsAccountConsignSwitch(t *testing.
 			// actions 是规则动作：一个发卡动作加上用例指定的附加动作。
 			actions := append([]db.AutomationActionInput{catchupCardAction(catchupCard(t, store, admin.ID))}, testCase.extraActions...)
 			catchupRule(t, store, admin.ID, "cid", "implicit-item", actions)
+			markVirtualItemPostageNone(t, store, "cid", "implicit-item")
 			// upsertErr 保存写入订单夹具的错误。
 			if upsertErr := store.Orders.Upsert(ctx, "implicit-order", db.OrderUpsertOpts{ItemID: "implicit-item", BuyerID: "buyer-1", CookieID: "cid", ChatID: "chat-1", OrderStatus: "pending_ship", Quantity: "1", Amount: "9.90", SpecName: "颜色", SpecValue: "黑"}); upsertErr != nil {
 				t.Fatal(upsertErr)

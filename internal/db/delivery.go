@@ -19,6 +19,8 @@ type ItemInfo struct {
 	ItemDetail            string
 	IsMultiSpec           bool
 	MultiQuantityDelivery bool
+	// PostageMode 是商品邮费模式（''=未标记/未知、none=无需邮寄、free=包邮、fixed=固定邮费、distance=按距离计费）。
+	PostageMode string
 }
 
 // Card 对应 cards 表（发货用字段）。
@@ -56,10 +58,10 @@ func (i *Items) Get(ctx context.Context, cookieID, itemID string) (*ItemInfo, er
 	// err 用于本次流程后续判断的err
 	err := i.DB.QueryRowContext(ctx,
 		`SELECT id, cookie_id, item_id, item_title, item_description, item_category, item_price, item_detail,
-		        is_multi_spec, multi_quantity_delivery
+		        is_multi_spec, multi_quantity_delivery, COALESCE(postage_mode,'')
 		 FROM item_info WHERE cookie_id=? AND item_id=? AND deleted_at IS NULL`, cookieID, itemID).Scan(
 		&it.ID, &it.CookieID, &it.ItemID, &title, &desc, &cat,
-		&price, &detail, &isMulti, &multiQty)
+		&price, &detail, &isMulti, &multiQty, &it.PostageMode)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound

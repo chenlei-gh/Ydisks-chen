@@ -187,7 +187,22 @@ func TestPhysicalShipmentGateBlocksListedOrderWithTrackingNo(t *testing.T) {
 	}
 }
 
-// TestPhysicalShipmentGateKeepsVirtualOrderUnchanged 验证未关联转卖采购单的虚拟卡密订单完全不受门禁影响。
+// markVirtualItemPostageNone 在测试数据库中把指定商品标记为「无需邮寄」(none)，以通过严格安全实物发货门禁。
+func markVirtualItemPostageNone(t *testing.T, store *db.Store, cookieID, itemID string) {
+	t.Helper()
+	// err 保存测试商品写入结果；使用 Upsert 兼容重复调用且保留已有商品信息。
+	if err := store.Items.Upsert(context.Background(), &db.ItemInfoRow{
+		CookieID:    cookieID,
+		ItemID:      itemID,
+		ItemTitle:   "测试虚拟商品",
+		ItemPrice:   "9.90",
+		PostageMode: "none",
+	}); err != nil {
+		t.Fatalf("标记测试虚拟商品为无需邮寄失败(%s/%s): %v", cookieID, itemID, err)
+	}
+}
+
+// TestPhysicalShipmentGateKeepsVirtualOrderUnchanged 验证未关联转卖采购单且已标记无需邮寄的虚拟卡密订单完全不受门禁影响。
 func TestPhysicalShipmentGateKeepsVirtualOrderUnchanged(t *testing.T) {
 	// fixture、center、cleanup 保存门禁夹具、自动化中心及清理函数。
 	fixture, center, cleanup := newPhysicalGateFixture(t)
@@ -195,10 +210,11 @@ func TestPhysicalShipmentGateKeepsVirtualOrderUnchanged(t *testing.T) {
 	// ctx 是确认发货共用的上下文。
 	ctx := context.Background()
 	seedPhysicalListedPurchase(t, fixture, "cid", "physical-item")
+	markVirtualItemPostageNone(t, fixture.store, "cid", "virtual-item")
 	seedPhysicalGateOrder(t, fixture, "virtual-order", "cid", "virtual-item", "")
-	// confirmErr 保存虚拟订单确认发货结果；未命中采购单必须直接放行。
+	// confirmErr 保存虚拟订单确认发货结果；未命中采购单且已标记无需邮寄必须直接放行。
 	if confirmErr := center.confirmShipment(ctx, Task{AccountID: "cid", OrderID: "virtual-order", ItemID: "virtual-item"}); confirmErr != nil {
-		t.Fatalf("虚拟卡密订单不得受门禁影响: %v", confirmErr)
+		t.Fatalf("已标记无需邮寄的虚拟卡密订单不得受门禁影响: %v", confirmErr)
 	}
 	if fixture.mtop.consignCalls != 1 {
 		t.Fatalf("虚拟订单应调用一次平台确认发货: calls=%d", fixture.mtop.consignCalls)
@@ -300,8 +316,8 @@ func TestPhysicalShipmentGateAllowsOrderWithoutItemIdentity(t *testing.T) {
 	}
 }
 
-// TestPhysicalShipmentGateBypassedByManualFullDelivery 验证人工「完整发货」通过 ForceConfirmShipment 明确绕过门禁。
-func TestPhysicalShipmentGateBypassedByManualFullDelivery(t *testing.T) {
+// TestPhysicalShipmentGateBlocksManualFullDelivery 验证人工「完整发货」(ForceConfirmShipment) 也必须经过实物发货门禁，杜绝误调虚拟确认发货接口。
+func TestPhysicalShipmentGateBlocksManualFullDelivery(t *testing.T) {
 	// fixture、center、cleanup 保存门禁夹具、自动化中心及清理函数。
 	fixture, center, cleanup := newPhysicalGateFixture(t)
 	defer cleanup()
@@ -309,17 +325,18 @@ func TestPhysicalShipmentGateBypassedByManualFullDelivery(t *testing.T) {
 	ctx := context.Background()
 	seedPhysicalListedPurchase(t, fixture, "cid", "physical-item")
 	seedPhysicalGateOrder(t, fixture, "manual-order", "cid", "physical-item", "")
-	// confirmErr 保存人工强制确认发货结果；未登记单号也必须放行。
-	if confirmErr := center.confirmShipment(ctx, Task{
+	// gateErr 保存人工完整发货被门禁拦下的错误；ForceConfirmShipment 不得绕过门禁。
+	gateErr := center.confirmShipment(ctx, Task{
 		AccountID: "cid", OrderID: "manual-order", ItemID: "physical-item", ForceConfirmShipment: true,
-	}); confirmErr != nil {
-		t.Fatalf("人工完整发货必须绕过门禁: %v", confirmErr)
+	})
+	if !errors.Is(gateErr, errActionNotPerformed) {
+		t.Fatalf("人工完整发货不得绕过实物门禁: %v", gateErr)
 	}
-	if fixture.mtop.consignCalls != 1 {
-		t.Fatalf("人工发货应调用一次平台确认发货: calls=%d", fixture.mtop.consignCalls)
+	if fixture.mtop.consignCalls != 0 {
+		t.Fatalf("拦下后不得调用平台确认发货: calls=%d", fixture.mtop.consignCalls)
 	}
-	if fixture.probe.calls != 0 {
-		t.Fatalf("人工发货不得发送门禁通知: calls=%d", fixture.probe.calls)
+	if fixture.probe.calls != 1 {
+		t.Fatalf("拦下后应发送一次人工处理通知: calls=%d", fixture.probe.calls)
 	}
 }
 
@@ -373,6 +390,7 @@ func TestPhysicalShipmentGateBlocksWhenStorageMissing(t *testing.T) {
 		{name: "仓储整体缺失", executor: &automationActionExecutor{}},
 		{name: "订单仓储缺失", executor: &automationActionExecutor{store: &db.Store{}}},
 		{name: "采购单仓储缺失", executor: &automationActionExecutor{store: &db.Store{Orders: &db.Orders{}}}},
+		{name: "商品仓储缺失", executor: &automationActionExecutor{store: &db.Store{Orders: &db.Orders{}, ResalePurchases: &db.ResalePurchases{}}}},
 	}
 	// caseItem 保存当前子测试的名称与执行器。
 	for _, caseItem := range cases {
@@ -432,5 +450,99 @@ func TestPhysicalShipmentGateBlocksOnUnreadablePurchaseFact(t *testing.T) {
 	}
 	if fixture.mtop.consignCalls != 0 {
 		t.Fatalf("拦下后不得调用平台确认发货: calls=%d", fixture.mtop.consignCalls)
+	}
+}
+
+// TestPhysicalShipmentGateStrictItemPostageMode 验证普通商品未关联转卖采购单时，只有本地明确标记 postage_mode="none" 才放行。
+func TestPhysicalShipmentGateStrictItemPostageMode(t *testing.T) {
+	// cases 描述待验证的邮费模式及期望拦下提示关键词。
+	cases := []struct {
+		// name 是子测试名称。
+		name string
+		// seedItem 表示是否写入本地商品记录。
+		seedItem bool
+		// postageMode 是写入本地商品的邮费模式。
+		postageMode string
+		// wantAllow 表示是否期望放行确认发货。
+		wantAllow bool
+		// wantSubstr 是拦下时错误信息必须包含的关键词。
+		wantSubstr string
+	}{
+		{name: "本地商品不存在", seedItem: false, wantAllow: false, wantSubstr: "本地商品不存在"},
+		{name: "邮费模式未标记", seedItem: true, postageMode: "", wantAllow: false, wantSubstr: "未标记邮费模式"},
+		{name: "包邮商品拦下", seedItem: true, postageMode: "free", wantAllow: false, wantSubstr: "free"},
+		{name: "固定邮费商品拦下", seedItem: true, postageMode: "fixed", wantAllow: false, wantSubstr: "fixed"},
+		{name: "按距离计费商品拦下", seedItem: true, postageMode: "distance", wantAllow: false, wantSubstr: "distance"},
+		{name: "无需邮寄虚拟商品放行", seedItem: true, postageMode: "none", wantAllow: true},
+	}
+	// caseItem 保存当前待验证用例。
+	for _, caseItem := range cases {
+		t.Run(caseItem.name, func(t *testing.T) {
+			// fixture、center、cleanup 保存当前子测试的独立夹具。
+			fixture, center, cleanup := newPhysicalGateFixture(t)
+			defer cleanup()
+			// ctx 是门禁测试共用上下文。
+			ctx := context.Background()
+			// itemID 是本子测试使用的平台商品标识。
+			itemID := "item-" + caseItem.postageMode
+			// orderID 是本子测试使用的订单标识。
+			orderID := "order-" + caseItem.postageMode
+			if caseItem.seedItem {
+				// upsertErr 保存测试商品夹具的写入结果。
+				if upsertErr := fixture.store.Items.Upsert(ctx, &db.ItemInfoRow{
+					CookieID:    "cid",
+					ItemID:      itemID,
+					ItemTitle:   caseItem.name,
+					ItemPrice:   "10.00",
+					PostageMode: caseItem.postageMode,
+				}); upsertErr != nil {
+					t.Fatalf("写入测试商品失败: %v", upsertErr)
+				}
+			}
+			seedPhysicalGateOrder(t, fixture, orderID, "cid", itemID, "")
+			// confirmErr 保存确认发货结果。
+			confirmErr := center.confirmShipment(ctx, Task{AccountID: "cid", OrderID: orderID, ItemID: itemID})
+			if caseItem.wantAllow {
+				if confirmErr != nil {
+					t.Fatalf("无需邮寄商品应放行确认发货: %v", confirmErr)
+				}
+				if fixture.mtop.consignCalls != 1 || fixture.probe.calls != 0 {
+					t.Fatalf("放行后应调一次确认发货且不发人工通知: consign=%d notify=%d", fixture.mtop.consignCalls, fixture.probe.calls)
+				}
+				return
+			}
+			if !errors.Is(confirmErr, errActionNotPerformed) {
+				t.Fatalf("非无需邮寄商品必须拦下: %v", confirmErr)
+			}
+			if !strings.Contains(confirmErr.Error(), caseItem.wantSubstr) {
+				t.Fatalf("拦下原因缺少预期关键词 %q: %v", caseItem.wantSubstr, confirmErr)
+			}
+			if fixture.mtop.consignCalls != 0 || fixture.probe.calls != 1 {
+				t.Fatalf("拦下后不得调确认发货且应发一次人工通知: consign=%d notify=%d", fixture.mtop.consignCalls, fixture.probe.calls)
+			}
+		})
+	}
+}
+
+// TestPhysicalShipmentGateBlocksOnUnreadableItemFact 验证读取本地商品失败时按无法核实拦下并通知，绝不放行。
+func TestPhysicalShipmentGateBlocksOnUnreadableItemFact(t *testing.T) {
+	// fixture、center、cleanup 保存门禁夹具、自动化中心及清理函数。
+	fixture, center, cleanup := newPhysicalGateFixture(t)
+	defer cleanup()
+	// ctx 是门禁调用共用的上下文。
+	ctx := context.Background()
+	seedPhysicalGateOrder(t, fixture, "unreadable-item", "cid", "item-x", "")
+	// 丢弃商品表使 Items.Get 返回基础设施错误，验证无法核实时绝不放行。
+	execGapSQL(t, fixture.store, `DROP TABLE item_info`)
+	// gateErr 保存门禁拦下结果。
+	gateErr := center.actions.ensurePhysicalOrderHasTrackingNo(ctx, Task{AccountID: "cid", OrderID: "unreadable-item"})
+	if !errors.Is(gateErr, errActionNotPerformed) {
+		t.Fatalf("读取本地商品失败必须拦下: %v", gateErr)
+	}
+	if !strings.Contains(gateErr.Error(), "读取本地商品失败") {
+		t.Fatalf("拦下原因应说明读取本地商品失败: %v", gateErr)
+	}
+	if fixture.probe.calls != 1 || fixture.mtop.consignCalls != 0 {
+		t.Fatalf("拦下后应通知一次且不调确认发货: notify=%d consign=%d", fixture.probe.calls, fixture.mtop.consignCalls)
 	}
 }

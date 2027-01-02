@@ -11,13 +11,15 @@ ItemPublishBatchPreviewResponse,
 ItemPublishBatchResponse,
 ItemPublishResponse,ItemSyncResponse,
 OperationResponse,
-ShippingRule
+ShippingRule,
+normalizeItemPostageMode
 } from './models';
 import { ApiError, type RequestControlOptions } from '../../../shared/http/client';
 import { contractClient, contractMultipartBody, runContractRequest } from '../../../shared/api-contract/client';
 import { collectionFrom } from '../../../shared/http/contract';
 import type { PublishSkuRow, PublishSpec } from '../../../shared/ui/publish/publishSpecs';
 export type * from './models';
+export { itemPostageModeClass, itemPostageModeLabel, normalizeItemPostageMode } from './models';
 import { getPublishLocations as queryPublishLocations,type PublishLocationRequestOptions } from './amapLocation';
 
 /** 商品账号筛选器读取非敏感账号摘要。 */
@@ -71,6 +73,7 @@ export const getItems = async (cookieId?: string, options?: RequestControlOption
       is_multi_spec: normalizeBooleanFlag(item.is_multi_spec),
       is_multi_qty_ship: normalizeBooleanFlag(item.is_multi_qty_ship ?? item.multi_quantity_delivery),
       multi_quantity_delivery: normalizeBooleanFlag(item.multi_quantity_delivery ?? item.is_multi_qty_ship),
+      postage_mode: normalizeItemPostageMode(item.postage_mode),
     }));
 }
 

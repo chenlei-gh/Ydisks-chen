@@ -156,6 +156,80 @@ func TestCatalogMutationServicePropagatesReadAndWriteErrors(t *testing.T) {
 	}
 }
 
+// TestCatalogPostageModeValidationAndPublishFallback 验证邮费模式归一化、非法值拒绝及虚拟商品发布默认回退 none。
+func TestCatalogPostageModeValidationAndPublishFallback(t *testing.T) {
+	// validCases 保存合法邮费模式输入及归一化期望值。
+	validCases := []struct {
+		// raw 是原始输入文本。
+		raw string
+		// want 是归一化后的期望邮费模式。
+		want string
+	}{
+		{raw: "", want: ""},
+		{raw: "  NONE ", want: "none"},
+		{raw: "Free", want: "free"},
+		{raw: "fixed", want: "fixed"},
+		{raw: "distance", want: "distance"},
+	}
+	// tc 是当前遍历的合法邮费模式用例。
+	for _, tc := range validCases {
+		// got、err 保存归一化结果与错误。
+		got, err := normalizeCatalogPostageMode(tc.raw)
+		if err != nil || got != tc.want {
+			t.Fatalf("normalizeCatalogPostageMode(%q) = (%q, %v), want (%q, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+	// invalidErr 保存非法邮费模式校验错误。
+	if _, invalidErr := normalizeCatalogPostageMode("express"); !errors.Is(invalidErr, ErrInvalidPostageMode) {
+		t.Fatalf("非法邮费模式应返回 ErrInvalidPostageMode, got %v", invalidErr)
+	}
+	// virtualDefault 保存虚拟商品空邮费模式回退结果。
+	if virtualDefault := effectivePublishedPostageMode("", true); virtualDefault != "none" {
+		t.Fatalf("虚拟商品空邮费模式应回退 none, got %q", virtualDefault)
+	}
+	// physicalDefault 保存实物商品空邮费模式保留结果。
+	if physicalDefault := effectivePublishedPostageMode("", false); physicalDefault != "" {
+		t.Fatalf("实物商品空邮费模式应保持空串, got %q", physicalDefault)
+	}
+	// explicitMode 保存虚拟商品显式指定邮费模式的保留结果。
+	if explicitMode := effectivePublishedPostageMode(" FREE ", true); explicitMode != "free" {
+		t.Fatalf("显式邮费模式不应被虚拟默认值覆盖, got %q", explicitMode)
+	}
+	// repository 保存待校验的测试仓储替身。
+	repository := &catalogMutationRepositoryStub{item: CatalogItem{ItemID: "item-1"}}
+	// service 是绑定测试仓储的商品写应用服务。
+	service, serviceErr := NewCatalogMutationService(repository)
+	if serviceErr != nil {
+		t.Fatalf("NewCatalogMutationService error: %v", serviceErr)
+	}
+	// createValidErr 保存合法邮费模式创建商品的调用错误。
+	if createValidErr := service.Create(context.Background(), "account-1", CatalogWriteInput{ItemID: "item-1", PostageMode: " NONE "}); createValidErr != nil {
+		t.Fatalf("Create valid postage_mode error: %v", createValidErr)
+	}
+	if repository.upsertInput.PostageMode != "none" {
+		t.Fatalf("Create 未归一化邮费模式: got %q", repository.upsertInput.PostageMode)
+	}
+	// createInvalidErr 保存非法邮费模式创建商品的校验错误。
+	if createInvalidErr := service.Create(context.Background(), "account-1", CatalogWriteInput{ItemID: "item-1", PostageMode: "bad"}); !errors.Is(createInvalidErr, ErrInvalidPostageMode) {
+		t.Fatalf("Create 非法邮费模式应返回 ErrInvalidPostageMode, got %v", createInvalidErr)
+	}
+	// invalid 是局部更新传入的非法邮费模式。
+	invalid := "invalid"
+	// updateInvalidErr 保存非法邮费模式局部更新的校验错误。
+	if updateInvalidErr := service.Update(context.Background(), "account-1", "item-1", CatalogPatchInput{PostageMode: &invalid}); !errors.Is(updateInvalidErr, ErrInvalidPostageMode) {
+		t.Fatalf("Update 非法邮费模式应返回 ErrInvalidPostageMode, got %v", updateInvalidErr)
+	}
+	// upperFree 是局部更新传入的带空白大写邮费模式。
+	upperFree := " Free "
+	// updateValidErr 保存合法邮费模式局部更新的调用错误。
+	if updateValidErr := service.Update(context.Background(), "account-1", "item-1", CatalogPatchInput{PostageMode: &upperFree}); updateValidErr != nil {
+		t.Fatalf("Update valid postage_mode error: %v", updateValidErr)
+	}
+	if repository.patchInput.PostageMode == nil || *repository.patchInput.PostageMode != "free" {
+		t.Fatalf("Update 未归一化邮费模式: got %v", repository.patchInput.PostageMode)
+	}
+}
+
 // TestCatalogMutationServiceDelegatesDeleteAndSwitches 验证商品删除及两个交付开关都透传到仓储端口。
 func TestCatalogMutationServiceDelegatesDeleteAndSwitches(t *testing.T) {
 	// repository 是记录商品写操作的测试仓储。

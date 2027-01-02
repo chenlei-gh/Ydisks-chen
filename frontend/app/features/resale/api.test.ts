@@ -117,7 +117,7 @@ const draft: ResalePurchaseDraft = {
 const listedItemTransport = {
   id: 41, cookie_id: 'cookie-1', item_id: 'item-9001', item_title: '保温杯', item_description: '304 不锈钢',
   item_category: '家居日用', item_price: '59.00', item_detail: '详情', item_image: 'https://example.invalid/a.png',
-  is_multi_spec: false, multi_quantity_delivery: false, is_multi_qty_ship: false, ai_override: 'inherit' as const,
+  is_multi_spec: false, multi_quantity_delivery: false, is_multi_qty_ship: false, postage_mode: '' as const, ai_override: 'inherit' as const,
 };
 
 // listedItemAdoptionDraft 是已勾选发货确认、底价留空的最小接入草稿；标题与类目留空由服务端用本地商品事实预填。

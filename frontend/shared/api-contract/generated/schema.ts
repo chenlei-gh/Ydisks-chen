@@ -4421,6 +4421,11 @@ export interface components {
              */
             synced_at_unix: number;
         };
+        /**
+         * @description 商品邮费模式；空串表示未标记，none 表示无需邮寄（虚拟商品可走自动确认发货）
+         * @enum {string}
+         */
+        ItemPostageMode: "" | "none" | "free" | "fixed" | "distance";
         ItemListResponse: {
             id: number;
             cookie_id: string;
@@ -4434,6 +4439,7 @@ export interface components {
             is_multi_spec: boolean;
             multi_quantity_delivery: boolean;
             is_multi_qty_ship: boolean;
+            postage_mode: components["schemas"]["ItemPostageMode"];
             ai_override: components["schemas"]["ItemAIOverride"];
         };
         ItemListArrayResponse: components["schemas"]["ItemListResponse"][];
@@ -4447,6 +4453,7 @@ export interface components {
             item_detail: string;
             is_multi_spec: boolean;
             multi_quantity_delivery: boolean;
+            postage_mode: components["schemas"]["ItemPostageMode"];
         };
         NotificationChannelResponse: {
             id: number;

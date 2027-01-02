@@ -19,15 +19,25 @@ func TestMultiDB_ItemsPatch(t *testing.T) {
 			// cookieID 是测试商品的账号归属。
 			_, cookieID := seedAccount(t, store)
 			// original 保存全字段初始商品，用于逐字段验证省略语义。
-			original := ItemInfoRow{CookieID: cookieID, ItemID: "patch", ItemTitle: "标题", ItemDescription: "描述", ItemCategory: "类目", ItemPrice: "10", ItemDetail: "详情", IsMultiSpec: true, MultiQuantityDelivery: true}
+			original := ItemInfoRow{CookieID: cookieID, ItemID: "patch", ItemTitle: "标题", ItemDescription: "描述", ItemCategory: "类目", ItemPrice: "10", ItemDetail: "详情", IsMultiSpec: true, MultiQuantityDelivery: true, PostageMode: "none"}
 			// err 检查夹具写入结果。
 			if err := store.Items.Upsert(ctx, &original); err != nil {
 				t.Fatal(err)
+			}
+			// emptyPostageUpsert 验证 Upsert 传入空邮费模式时不会覆盖数据库中已有的非空标记。
+			emptyPostageUpsert := original
+			emptyPostageUpsert.PostageMode = ""
+			// emptyUpsertErr 保存空邮费模式重复写入的检查错误。
+			if emptyUpsertErr := store.Items.Upsert(ctx, &emptyPostageUpsert); emptyUpsertErr != nil {
+				t.Fatal(emptyUpsertErr)
 			}
 			// before、err 是更新前的完整持久化快照。
 			before, err := store.Items.Get(ctx, cookieID, original.ItemID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if before.PostageMode != "none" {
+				t.Fatalf("Upsert 空邮费模式不应覆盖已有非空值: got=%q want=%q", before.PostageMode, "none")
 			}
 			if err = store.Items.Patch(ctx, cookieID, original.ItemID, ItemPatch{}); err != nil {
 				t.Fatal(err)
@@ -39,26 +49,26 @@ func TestMultiDB_ItemsPatch(t *testing.T) {
 			}
 			// empty、disabled 显式清空文本并关闭两个交付开关。
 			empty, disabled := "", false
-			if err = store.Items.Patch(ctx, cookieID, original.ItemID, ItemPatch{ItemTitle: &empty, ItemDescription: &empty, ItemCategory: &empty, ItemPrice: &empty, ItemDetail: &empty, IsMultiSpec: &disabled, MultiQuantityDelivery: &disabled}); err != nil {
+			if err = store.Items.Patch(ctx, cookieID, original.ItemID, ItemPatch{ItemTitle: &empty, ItemDescription: &empty, ItemCategory: &empty, ItemPrice: &empty, ItemDetail: &empty, IsMultiSpec: &disabled, MultiQuantityDelivery: &disabled, PostageMode: &empty}); err != nil {
 				t.Fatal(err)
 			}
 			after, err = store.Items.Get(ctx, cookieID, original.ItemID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			before.ItemTitle, before.ItemDescription, before.ItemCategory, before.ItemPrice, before.ItemDetail = "", "", "", "", ""
+			before.ItemTitle, before.ItemDescription, before.ItemCategory, before.ItemPrice, before.ItemDetail, before.PostageMode = "", "", "", "", "", ""
 			before.IsMultiSpec, before.MultiQuantityDelivery = false, false
 			if !reflect.DeepEqual(before, after) {
 				t.Fatal("显式空值未完整写入")
 			}
-			// enabled 验证布尔真值通过原子补丁写入。
-			enabled := true
-			if err = store.Items.Patch(ctx, cookieID, original.ItemID, ItemPatch{IsMultiSpec: &enabled, MultiQuantityDelivery: &enabled}); err != nil {
+			// enabled 验证布尔真值通过原子补丁写入，postageFree 验证邮费模式局部更新生效。
+			enabled, postageFree := true, "free"
+			if err = store.Items.Patch(ctx, cookieID, original.ItemID, ItemPatch{IsMultiSpec: &enabled, MultiQuantityDelivery: &enabled, PostageMode: &postageFree}); err != nil {
 				t.Fatal(err)
 			}
 			after, err = store.Items.Get(ctx, cookieID, original.ItemID)
-			if err != nil || !after.IsMultiSpec || !after.MultiQuantityDelivery {
-				t.Fatalf("布尔真值未保存：%v", err)
+			if err != nil || !after.IsMultiSpec || !after.MultiQuantityDelivery || after.PostageMode != "free" {
+				t.Fatalf("布尔真值或邮费模式未保存：after=%+v err=%v", after, err)
 			}
 			if err = store.Items.Patch(ctx, "other-account", original.ItemID, ItemPatch{ItemTitle: &empty}); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("跨账号写入应不存在：%v", err)

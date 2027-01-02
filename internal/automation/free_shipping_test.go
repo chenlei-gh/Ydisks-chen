@@ -29,6 +29,7 @@ func TestPaidDeliveryUsesNormalConsignForBargainReadyOrder(t *testing.T) {
 	}
 	// bargain 表示订单列表同步已确认当前订单属于砍价活动。
 	bargain := true
+	markVirtualItemPostageNone(t, store, "cid", "10001")
 	// orderErr 保存砍价订单事实写入错误。
 	orderErr := store.Orders.Upsert(ctx, "paid-bargain-order", db.OrderUpsertOpts{CookieID: "cid", ItemID: "10001", BuyerID: "20002", ChatID: "chat-1", OrderStatus: "pending_ship", IsBargain: &bargain})
 	if orderErr != nil {

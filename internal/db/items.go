@@ -13,7 +13,7 @@ func (i *Items) AllForCookie(ctx context.Context, cookieID string) ([]ItemInfoRo
 	rows, err := i.DB.QueryContext(ctx,
 		`SELECT i.id, i.cookie_id, i.item_id, COALESCE(i.item_title,''), COALESCE(i.item_description,''),
 		        COALESCE(i.item_category,''), COALESCE(i.item_price,''), COALESCE(i.item_detail,''),
-		        i.is_multi_spec, COALESCE(i.multi_quantity_delivery,0), COALESCE(s.ai_override,'inherit')
+		        i.is_multi_spec, COALESCE(i.multi_quantity_delivery,0), COALESCE(i.postage_mode,''), COALESCE(s.ai_override,'inherit')
 		 FROM item_info i LEFT JOIN item_ai_settings s ON s.cookie_id=i.cookie_id AND s.item_id=i.item_id
 		 WHERE i.cookie_id=? AND i.deleted_at IS NULL ORDER BY i.id DESC`, cookieID)
 	if err != nil {
@@ -33,11 +33,11 @@ func (i *Items) GetByCookieItem(ctx context.Context, cookieID, itemID string) (I
 	err := i.DB.QueryRowContext(ctx,
 		`SELECT i.id, i.cookie_id, i.item_id, COALESCE(i.item_title,''), COALESCE(i.item_description,''),
 		        COALESCE(i.item_category,''), COALESCE(i.item_price,''), COALESCE(i.item_detail,''),
-		        i.is_multi_spec, COALESCE(i.multi_quantity_delivery,0), COALESCE(s.ai_override,'inherit')
+		        i.is_multi_spec, COALESCE(i.multi_quantity_delivery,0), COALESCE(i.postage_mode,''), COALESCE(s.ai_override,'inherit')
 		 FROM item_info i LEFT JOIN item_ai_settings s ON s.cookie_id=i.cookie_id AND s.item_id=i.item_id
 		 WHERE i.cookie_id=? AND i.item_id=? AND i.deleted_at IS NULL`, cookieID, itemID).Scan(
 		&row.ID, &row.CookieID, &row.ItemID, &row.ItemTitle, &row.ItemDescription,
-		&row.ItemCategory, &row.ItemPrice, &row.ItemDetail, &isMulti, &multiQty, &row.AIOverride)
+		&row.ItemCategory, &row.ItemPrice, &row.ItemDetail, &isMulti, &multiQty, &row.PostageMode, &row.AIOverride)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ItemInfoRow{}, ErrNotFound
@@ -70,7 +70,7 @@ func (i *Items) ListForUser(ctx context.Context, userID int64, cookieID string) 
 	rows, err := i.DB.QueryContext(ctx,
 		`SELECT i.id, i.cookie_id, i.item_id, COALESCE(i.item_title,''), COALESCE(i.item_description,''),
 		        COALESCE(i.item_category,''), COALESCE(i.item_price,''), COALESCE(i.item_detail,''),
-		        i.is_multi_spec, COALESCE(i.multi_quantity_delivery,0), COALESCE(s.ai_override,'inherit')
+		        i.is_multi_spec, COALESCE(i.multi_quantity_delivery,0), COALESCE(i.postage_mode,''), COALESCE(s.ai_override,'inherit')
 		 FROM item_info i JOIN cookies c ON c.id=i.cookie_id
 		 LEFT JOIN item_ai_settings s ON s.cookie_id=i.cookie_id AND s.item_id=i.item_id
 		 WHERE c.user_id=? AND (?='' OR i.cookie_id=?) AND i.deleted_at IS NULL
@@ -93,7 +93,7 @@ func scanItemInfoRows(rows *sql.Rows) ([]ItemInfoRow, error) {
 		var isMulti, multiQty int
 		if // err 用于本次流程后续判断的err
 		err := rows.Scan(&r.ID, &r.CookieID, &r.ItemID, &r.ItemTitle, &r.ItemDescription,
-			&r.ItemCategory, &r.ItemPrice, &r.ItemDetail, &isMulti, &multiQty, &r.AIOverride); err != nil {
+			&r.ItemCategory, &r.ItemPrice, &r.ItemDetail, &isMulti, &multiQty, &r.PostageMode, &r.AIOverride); err != nil {
 			return nil, err
 		}
 		r.IsMultiSpec = isMulti != 0
@@ -103,13 +103,18 @@ func scanItemInfoRows(rows *sql.Rows) ([]ItemInfoRow, error) {
 	return out, rows.Err()
 }
 
-// Upsert 插入或更新商品信息。
+// Upsert 插入或更新商品信息。冲突时仅在传入非空 postage_mode 时覆盖旧值，避免空值擦除已确认的邮费模式。
 func (i *Items) Upsert(ctx context.Context, r *ItemInfoRow) error {
+	// postageModeExpr 按方言构造条件更新表达式，保留已确认的邮费模式不被空串覆盖。
+	postageModeExpr := "CASE WHEN EXCLUDED.postage_mode != '' THEN EXCLUDED.postage_mode ELSE item_info.postage_mode END"
+	if i.Dialect == DialectMySQL {
+		postageModeExpr = "CASE WHEN VALUES(postage_mode) != '' THEN VALUES(postage_mode) ELSE item_info.postage_mode END"
+	}
 	// err 用于本次流程后续判断的err
 	_, err := i.DB.ExecContext(ctx,
 		`INSERT INTO item_info (cookie_id, item_id, item_title, item_description,
-		    item_category, item_price, item_detail, is_multi_spec, multi_quantity_delivery, updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`+
+		    item_category, item_price, item_detail, is_multi_spec, multi_quantity_delivery, postage_mode, updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`+
 			dialectUpsert(i.Dialect, []string{"cookie_id", "item_id"}, map[string]string{
 				"item_title":              "EXCLUDED.item_title",
 				"item_description":        "EXCLUDED.item_description",
@@ -118,12 +123,13 @@ func (i *Items) Upsert(ctx context.Context, r *ItemInfoRow) error {
 				"item_detail":             "EXCLUDED.item_detail",
 				"is_multi_spec":           "EXCLUDED.is_multi_spec",
 				"multi_quantity_delivery": "EXCLUDED.multi_quantity_delivery",
+				"postage_mode":            postageModeExpr,
 				"deleted_at":              "NULL",
 				"updated_at":              "CURRENT_TIMESTAMP",
 			}),
 		r.CookieID, r.ItemID, nullable(r.ItemTitle), nullable(r.ItemDescription),
 		nullable(r.ItemCategory), nullable(r.ItemPrice), nullable(r.ItemDetail),
-		boolToInt(r.IsMultiSpec), boolToInt(r.MultiQuantityDelivery))
+		boolToInt(r.IsMultiSpec), boolToInt(r.MultiQuantityDelivery), r.PostageMode)
 	return err
 }
 

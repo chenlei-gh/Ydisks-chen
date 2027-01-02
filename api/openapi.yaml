@@ -12843,9 +12843,13 @@ components:
         synced_context: {type: string, description: 系统区：上架成功后由同步流程写入的公开商品事实；只读，PUT 不接受该字段, example: "验货结论：已通过"}
         context_manual_locked: {type: boolean, description: 人工区是否已被人工接管；只升不降，PUT 不接受该字段, example: false}
         synced_at_unix: {type: integer, format: int64, description: 系统区最近一次同步时间，Unix 秒；0 表示从未同步，PUT 不接受该字段, example: 1700000000}
+    ItemPostageMode:
+      type: string
+      enum: ['', none, free, fixed, distance]
+      description: 商品邮费模式；空串表示未标记，none 表示无需邮寄（虚拟商品可走自动确认发货）
     ItemListResponse:
       type: object
-      required: [id, cookie_id, item_id, item_title, item_description, item_category, item_price, item_detail, item_image, is_multi_spec, multi_quantity_delivery, is_multi_qty_ship, ai_override]
+      required: [id, cookie_id, item_id, item_title, item_description, item_category, item_price, item_detail, item_image, is_multi_spec, multi_quantity_delivery, is_multi_qty_ship, postage_mode, ai_override]
       properties:
         id: {type: integer}
         cookie_id: {type: string}
@@ -12859,13 +12863,14 @@ components:
         is_multi_spec: {type: boolean}
         multi_quantity_delivery: {type: boolean}
         is_multi_qty_ship: {type: boolean}
+        postage_mode: {$ref: '#/components/schemas/ItemPostageMode'}
         ai_override: {$ref: '#/components/schemas/ItemAIOverride'}
     ItemListArrayResponse:
       type: array
       items: {$ref: '#/components/schemas/ItemListResponse'}
     ItemDetailResponse:
       type: object
-      required: [cookie_id, item_id, item_title, item_description, item_category, item_price, item_detail, is_multi_spec, multi_quantity_delivery]
+      required: [cookie_id, item_id, item_title, item_description, item_category, item_price, item_detail, is_multi_spec, multi_quantity_delivery, postage_mode]
       properties:
         cookie_id: {type: string}
         item_id: {type: string}
@@ -12876,6 +12881,7 @@ components:
         item_detail: {type: string}
         is_multi_spec: {type: boolean}
         multi_quantity_delivery: {type: boolean}
+        postage_mode: {$ref: '#/components/schemas/ItemPostageMode'}
     NotificationChannelResponse:
       type: object
       required: [id, name, type, enabled]

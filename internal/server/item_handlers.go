@@ -527,7 +527,7 @@ func (s *Server) getItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, itemDetailResponse{
 		CookieID: it.CookieID, ItemID: it.ItemID, ItemTitle: it.ItemTitle, ItemDescription: it.ItemDescription,
 		ItemCategory: it.ItemCategory, ItemPrice: it.ItemPrice, ItemDetail: it.ItemDetail,
-		IsMultiSpec: it.IsMultiSpec, MultiQuantityDelivery: it.MultiQuantityDelivery,
+		IsMultiSpec: it.IsMultiSpec, MultiQuantityDelivery: it.MultiQuantityDelivery, PostageMode: it.PostageMode,
 	})
 }
 
@@ -551,6 +551,8 @@ type itemCreateRequest struct {
 	MultiQuantityDelivery bool `json:"multi_quantity_delivery"`
 	// IsMultiQtyShip 是历史客户端使用的多数量交付别名。
 	IsMultiQtyShip bool `json:"is_multi_qty_ship"`
+	// PostageMode 是商品邮费模式（空串表示未标记、none 无需邮寄、free 包邮、fixed 固定邮费、distance 按距离计费）。
+	PostageMode string `json:"postage_mode"`
 }
 
 // itemUpdateRequest 是局部更新本地商品接口的请求 DTO。
@@ -571,6 +573,8 @@ type itemUpdateRequest struct {
 	MultiQuantityDelivery *bool `json:"multi_quantity_delivery"`
 	// IsMultiQtyShip 是历史客户端使用的多数量交付开关别名。
 	IsMultiQtyShip *bool `json:"is_multi_qty_ship"`
+	// PostageMode 是可选的商品邮费模式，显式传入空串可清除为未标记。
+	PostageMode *string `json:"postage_mode"`
 }
 
 // itemMultiSpecRequest 是更新商品多规格开关的请求 DTO。
@@ -606,8 +610,12 @@ func (s *Server) createItem(w http.ResponseWriter, r *http.Request) {
 	if err := s.itemCatalogMutationApplication().Create(r.Context(), cid, itemapp.CatalogWriteInput{
 		ItemID: req.ItemID, ItemTitle: req.ItemTitle, ItemDescription: req.ItemDescription,
 		ItemCategory: req.ItemCategory, ItemPrice: req.ItemPrice, ItemDetail: req.ItemDetail,
-		IsMultiSpec: req.IsMultiSpec, MultiQuantityDelivery: req.MultiQuantityDelivery,
+		IsMultiSpec: req.IsMultiSpec, MultiQuantityDelivery: req.MultiQuantityDelivery, PostageMode: req.PostageMode,
 	}); err != nil {
+		if errors.Is(err, itemapp.ErrInvalidPostageMode) {
+			writeErr(w, http.StatusBadRequest, "无效的邮费模式")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "新增失败")
 		return
 	}
@@ -634,7 +642,7 @@ func (s *Server) updateItem(w http.ResponseWriter, r *http.Request) {
 	patch := itemapp.CatalogPatchInput{
 		ItemTitle: req.ItemTitle, ItemDescription: req.ItemDescription, ItemCategory: req.ItemCategory,
 		ItemPrice: req.ItemPrice, ItemDetail: req.ItemDetail, IsMultiSpec: req.IsMultiSpec,
-		MultiQuantityDelivery: req.MultiQuantityDelivery,
+		MultiQuantityDelivery: req.MultiQuantityDelivery, PostageMode: req.PostageMode,
 	}
 	if req.IsMultiQtyShip != nil {
 		patch.MultiQuantityDelivery = req.IsMultiQtyShip
@@ -643,6 +651,10 @@ func (s *Server) updateItem(w http.ResponseWriter, r *http.Request) {
 	if err := s.itemCatalogMutationApplication().Update(r.Context(), cid, itemID, patch); err != nil {
 		if errors.Is(err, itemapp.ErrCatalogNotFound) {
 			writeErr(w, http.StatusNotFound, "商品不存在")
+			return
+		}
+		if errors.Is(err, itemapp.ErrInvalidPostageMode) {
+			writeErr(w, http.StatusBadRequest, "无效的邮费模式")
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, "更新失败")
@@ -722,7 +734,7 @@ func itemToMap(it itemapp.CatalogItem) itemListResponse { // itemToMap 将应用
 		ID: it.ID, CookieID: it.CookieID, ItemID: it.ItemID, ItemTitle: it.ItemTitle,
 		ItemDescription: it.ItemDescription, ItemCategory: it.ItemCategory, ItemPrice: it.ItemPrice,
 		ItemDetail: it.ItemDetail, ItemImage: imageURL, IsMultiSpec: it.IsMultiSpec,
-		MultiQuantityDelivery: it.MultiQuantityDelivery, IsMultiQtyShip: it.MultiQuantityDelivery, AIOverride: it.AIOverride,
+		MultiQuantityDelivery: it.MultiQuantityDelivery, IsMultiQtyShip: it.MultiQuantityDelivery, PostageMode: it.PostageMode, AIOverride: it.AIOverride,
 	}
 }
 

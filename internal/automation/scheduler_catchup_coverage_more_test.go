@@ -221,6 +221,7 @@ func TestPendingShipDeliveryScanUsesNormalConsignAfterRecordedBargainStage(t *te
 	cardID := catchupCard(t, store, admin.ID)
 	catchupRule(t, store, admin.ID, cookieID, "aged-bargain-item", []db.AutomationActionInput{catchupCardAction(cardID), {ActionType: ActionConfirmShipment, Enabled: true}})
 	catchupOrder(t, store, cookieID, "aged-bargain-catchup-order", "aged-bargain-item", "aged-bargain-chat")
+	markVirtualItemPostageNone(t, store, cookieID, "aged-bargain-item")
 	// bargainUpdateErr 保存把历史待发货夹具标识为砍价订单的写入错误。
 	if _, bargainUpdateErr := store.DB.ExecContext(ctx, `UPDATE orders SET is_bargain=1 WHERE order_id=?`, "aged-bargain-catchup-order"); bargainUpdateErr != nil {
 		t.Fatal(bargainUpdateErr)

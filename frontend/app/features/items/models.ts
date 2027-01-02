@@ -115,7 +115,38 @@ export interface Item {
   is_multi_qty_ship?: number | boolean;
   /** 商品级 AI 启停覆盖状态；缺省时按继承账号配置展示。 */
   ai_override?: ItemAIOverride;
+  /** 商品邮费模式；仅 none（无需邮寄）允许走虚拟自动确认发货。 */
+  postage_mode?: ItemPostageMode;
 }
+
+/** 商品邮费模式取值；空串表示未标记（默认拦下转人工）。 */
+export type ItemPostageMode = '' | 'none' | 'free' | 'fixed' | 'distance';
+
+/** normalizeItemPostageMode 把任意输入归一化为受支持的邮费模式。 */
+export const normalizeItemPostageMode = (value: unknown): ItemPostageMode => {
+  if (value === 'none' || value === 'free' || value === 'fixed' || value === 'distance') {
+    return value;
+  }
+  return '';
+};
+
+/** itemPostageModeLabel 提供商品邮费模式的界面展示文案。 */
+export const itemPostageModeLabel: Record<ItemPostageMode, string> = {
+  '': '未标记',
+  none: '无需邮寄',
+  free: '包邮',
+  fixed: '一口价邮费',
+  distance: '按距离计费',
+};
+
+/** itemPostageModeClass 提供商品邮费模式徽标的语义色样式。 */
+export const itemPostageModeClass: Record<ItemPostageMode, string> = {
+  '': 'bg-amber-50 text-amber-700',
+  none: 'bg-emerald-50 text-emerald-700',
+  free: 'bg-slate-100 text-slate-600',
+  fixed: 'bg-slate-100 text-slate-600',
+  distance: 'bg-slate-100 text-slate-600',
+};
 
 /** 商品级 AI 配置支持的三态覆盖策略。 */
 export type ItemAIOverride = 'inherit' | 'enabled' | 'disabled';
@@ -245,6 +276,8 @@ export interface ItemDetailResponse {
   is_multi_spec: boolean;
   /** 是否按数量发货。 */
   multi_quantity_delivery: boolean;
+  /** 商品邮费模式；空串表示未标记。 */
+  postage_mode: ItemPostageMode;
 }
 
 /** 商品发布接口的具名成功响应。 */

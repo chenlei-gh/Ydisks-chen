@@ -40,6 +40,8 @@ type BatchPublishedItem struct {
 	MultiQuantityDelivery bool
 	// IsMultiSpec 表示商品以多规格 SKU 发布，规则动作需要按规格绑定。
 	IsMultiSpec bool
+	// PostageMode 是商品发布时生效的邮费模式，供自动确认发货门禁判定。
+	PostageMode string
 }
 
 // BatchPublishedItemRepository 保存远端发布成功后的本地商品记录。
@@ -105,6 +107,7 @@ func (service *BatchLocalPublishService) Complete(ctx context.Context, userID in
 		CookieID: row.CookieID, ItemID: result.ItemID, ItemTitle: firstBatchResultTitle(result.Title, row.Title),
 		ItemDescription: row.Description, ItemCategory: result.CategoryID, ItemPrice: result.PriceText,
 		ItemDetail: string(detailJSON), MultiQuantityDelivery: row.Quantity > 1 || specs.TotalQuantity() > 1, IsMultiSpec: specs.IsMultiSpec(),
+		PostageMode: effectivePublishedPostageMode(row.PostageMode, true),
 	})
 	if itemErr != nil {
 		return &PostPublishError{Err: fmt.Errorf("保存发布商品信息: %w", itemErr)}

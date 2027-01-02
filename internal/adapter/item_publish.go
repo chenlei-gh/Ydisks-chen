@@ -312,7 +312,7 @@ func (r *ItemPublishRepository) Upsert(ctx context.Context, record itemapp.ItemR
 		CookieID: record.CookieID, ItemID: record.ItemID, ItemTitle: record.ItemTitle,
 		ItemDescription: record.ItemDescription, ItemCategory: record.ItemCategory,
 		ItemPrice: record.ItemPrice, ItemDetail: record.ItemDetail,
-		IsMultiSpec: record.IsMultiSpec, MultiQuantityDelivery: record.MultiQuantityDelivery,
+		IsMultiSpec: record.IsMultiSpec, MultiQuantityDelivery: record.MultiQuantityDelivery, PostageMode: record.PostageMode,
 	})
 }
 

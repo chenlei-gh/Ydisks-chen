@@ -615,7 +615,9 @@ type ItemInfoRow struct {
 	ItemDetail            string
 	IsMultiSpec           bool
 	MultiQuantityDelivery bool
-	AIOverride            string
+	// PostageMode 是商品邮费模式（''=未标记/未知、none=无需邮寄、free=包邮、fixed=固定邮费、distance=按距离计费）。
+	PostageMode string
+	AIOverride  string
 }
 
 // ItemSyncResult 是一次远端商品全集同步的结果。

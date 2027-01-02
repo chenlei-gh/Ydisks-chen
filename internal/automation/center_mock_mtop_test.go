@@ -330,6 +330,7 @@ func TestConfirmShipmentRetriesFromCheckpointWithoutResendingCard(t *testing.T) 
 	ctx := context.Background()
 	// admin 用于本次流程后续判断的admin
 	admin, _ := store.Users.GetByUsername(ctx, "admin")
+	markVirtualItemPostageNone(t, store, "cid", "checkpoint-item")
 	// res、err 用于本次流程后续判断的res、err
 	res, err := store.DB.ExecContext(ctx, `INSERT INTO cards (name,type,text_content,enabled,user_id) VALUES ('gift','text','ONLY-ONCE',1,?)`, admin.ID)
 	if err != nil {
@@ -428,6 +429,7 @@ func TestConfirmShipmentRetriesFromCheckpointWithoutResendingTemplate(t *testing
 	if adminErr != nil {
 		t.Fatal(adminErr)
 	}
+	markVirtualItemPostageNone(t, store, "cid", "template-recovery-item")
 	// cardID、cardErr 保存模板绑定的文本卡密组。
 	cardID, cardErr := store.Cards.Create(ctx, &db.CardFull{Name: "template-recovery-card", Type: "text", TextContent: "TEMPLATE-ONCE", Enabled: true, UserID: admin.ID})
 	if cardErr != nil {
@@ -561,8 +563,8 @@ func TestCenterConfirmShipment_MockMTopConsigError(t *testing.T) {
 	// admin 用于本次流程后续判断的admin
 	admin, _ := store.Users.GetByUsername(ctx, "admin")
 
-	// 插入卡密 + 多规格商品 + 付款发货规则（含 confirm_shipment 动作）。
-	store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title,is_multi_spec) VALUES ('cid','item-1','会员',1)`)
+	// 插入卡密 + 多规格虚拟商品 + 付款发货规则（含 confirm_shipment 动作）。
+	store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title,is_multi_spec,postage_mode) VALUES ('cid','item-1','会员',1,'none')`)
 	store.DB.ExecContext(ctx, `INSERT INTO cards (id,name,type,data_content,enabled,user_id) VALUES (50,'卡','data','K1',1,?)`, admin.ID)
 	store.Automation.Create(ctx, db.AutomationRuleInput{
 		UserID: admin.ID, CookieID: "cid", ItemID: "item-1", Name: "付款发货",
@@ -718,6 +720,7 @@ func TestConfirmShipmentQuarantinesKnownRemoteSuccessWhenLocalPersistenceFails(t
 	defer cleanup()
 	// ctx 用于本次流程后续判断的ctx
 	ctx := context.Background()
+	markVirtualItemPostageNone(t, store, "cid", "item-1")
 	if // err 用于本次流程后续判断的err
 	err := store.Orders.Upsert(ctx, "persist-failure", db.OrderUpsertOpts{CookieID: "cid", ItemID: "item-1", BuyerID: "buyer"}); err != nil {
 		t.Fatal(err)

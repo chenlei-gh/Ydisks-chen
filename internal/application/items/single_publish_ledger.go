@@ -218,6 +218,7 @@ func (svc *Service) savePublishedItem(ctx context.Context, input PublishInput, r
 		ItemDescription: input.Description, ItemCategory: result.CategoryID,
 		ItemPrice: result.PriceText, ItemDetail: string(detailJSON),
 		MultiQuantityDelivery: input.Quantity > 1, IsMultiSpec: len(input.Specs) > 0,
+		PostageMode: effectivePublishedPostageMode(input.PostageMode, input.Virtual),
 	})
 }
 

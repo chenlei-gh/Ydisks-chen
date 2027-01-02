@@ -366,6 +366,8 @@ type itemListResponse struct {
 	MultiQuantityDelivery bool `json:"multi_quantity_delivery"`
 	// IsMultiQtyShip 是按数量发货的兼容字段。
 	IsMultiQtyShip bool `json:"is_multi_qty_ship"`
+	// PostageMode 是商品邮费模式（空串表示未标记、none 无需邮寄、free 包邮、fixed 固定邮费、distance 按距离计费）。
+	PostageMode string `json:"postage_mode"`
 	// AIOverride 是商品级 AI 启停覆盖状态。
 	AIOverride string `json:"ai_override"`
 }
@@ -390,6 +392,8 @@ type itemDetailResponse struct {
 	IsMultiSpec bool `json:"is_multi_spec"`
 	// MultiQuantityDelivery 表示是否按数量发货。
 	MultiQuantityDelivery bool `json:"multi_quantity_delivery"`
+	// PostageMode 是商品邮费模式（空串表示未标记、none 无需邮寄、free 包邮、fixed 固定邮费、distance 按距离计费）。
+	PostageMode string `json:"postage_mode"`
 }
 
 // itemPublishResponse 是单个商品发布成功接口的具名响应 DTO。

@@ -47,6 +47,7 @@ func TestMigrate_AppliesCleanSchema(t *testing.T) {
 		{"keywords", "match_type"},
 		{"card_sale_records", "content"},
 		{"item_info", "multi_quantity_delivery"},
+		{"item_info", "postage_mode"},
 		{"item_info", "deleted_at"},
 		{"automation_rules", "deleted_at"},
 		{"automation_rules", "sku_migration_status"},

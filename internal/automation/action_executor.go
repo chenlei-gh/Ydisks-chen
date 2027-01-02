@@ -200,13 +200,11 @@ func (e *automationActionExecutor) confirmShipmentWithProofResult(ctx context.Co
 			skipReason: "账号未开启自动确认发货，已跳过平台确认发货；平台订单仍待发货，如需标记已发货请前往订单页使用「仅修改闲鱼发货状态」",
 		}, nil
 	}
-	// 人工「完整发货」通过 ForceConfirmShipment 明确绕过门禁；自动确认发货必须先通过发货单号门禁。
+	// 所有确认发货路径（含人工「完整发货」）都必须先通过实物发货门禁，杜绝误调虚拟确认发货接口 consign.dummy。
 	// 门禁只能放在这里：confirmShipmentAttempt 内部存在凭证恢复递归，放进去会被重试路径重复执行。
-	if !task.ForceConfirmShipment {
-		// gateErr 保存发货单号门禁的拦下结果；非空表示本次确认发货确定未执行。
-		if gateErr := e.ensurePhysicalOrderHasTrackingNo(ctx, task); gateErr != nil {
-			return actionExecutionResult{}, gateErr
-		}
+	// gateErr 保存实物发货门禁的拦下结果；非空表示本次确认发货确定未执行。
+	if gateErr := e.ensurePhysicalOrderHasTrackingNo(ctx, task); gateErr != nil {
+		return actionExecutionResult{}, gateErr
 	}
 	return actionExecutionResult{}, e.confirmShipmentAttempt(ctx, task, proof, true)
 }

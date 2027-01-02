@@ -18,6 +18,8 @@ type ItemPatch struct {
 	IsMultiSpec *bool
 	// MultiQuantityDelivery 是用户明确提交的多数量交付开关。
 	MultiQuantityDelivery *bool
+	// PostageMode 是用户明确提交的商品邮费模式；nil 保留原值，空串显式清空为未标记。
+	PostageMode *string
 }
 
 // Patch 在 ctx 内仅修改 cookieID/itemID 的显式 patch 字段；单条 UPDATE 保留并发更新的其他字段，不插入或恢复已删除记录。
@@ -27,10 +29,11 @@ func (i *Items) Patch(ctx context.Context, cookieID, itemID string, patch ItemPa
 	result, err := i.DB.ExecContext(ctx, `UPDATE item_info SET
  item_title=COALESCE(?,item_title),item_description=COALESCE(?,item_description),
  item_category=COALESCE(?,item_category),item_price=COALESCE(?,item_price),item_detail=COALESCE(?,item_detail),
- is_multi_spec=COALESCE(?,is_multi_spec),multi_quantity_delivery=COALESCE(?,multi_quantity_delivery),updated_at=CURRENT_TIMESTAMP
+ is_multi_spec=COALESCE(?,is_multi_spec),multi_quantity_delivery=COALESCE(?,multi_quantity_delivery),
+ postage_mode=COALESCE(?,postage_mode),updated_at=CURRENT_TIMESTAMP
  WHERE cookie_id=? AND item_id=? AND deleted_at IS NULL`,
 		patch.ItemTitle, patch.ItemDescription, patch.ItemCategory, patch.ItemPrice, patch.ItemDetail,
-		itemPatchBool(patch.IsMultiSpec), itemPatchBool(patch.MultiQuantityDelivery), cookieID, itemID)
+		itemPatchBool(patch.IsMultiSpec), itemPatchBool(patch.MultiQuantityDelivery), patch.PostageMode, cookieID, itemID)
 	if err != nil {
 		return err
 	}

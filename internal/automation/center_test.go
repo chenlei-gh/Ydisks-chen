@@ -1413,7 +1413,7 @@ func TestCenterOrderPaidSendsCardBeforeConfirmShipment(t *testing.T) {
 	// admin 用于本次流程后续判断的admin
 	admin, _ := store.Users.GetByUsername(ctx, "admin")
 
-	_, _ = store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title) VALUES ('cid','item-1','会员')`)
+	_, _ = store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title,postage_mode) VALUES ('cid','item-1','会员','none')`)
 	_, _ = store.DB.ExecContext(ctx, `INSERT INTO cards (id,name,type,text_content,enabled,user_id) VALUES (31,'默认库存','text','CARD-1',1,?)`, admin.ID)
 	// err 用于本次流程后续判断的err
 	_, err := store.Automation.Create(ctx, db.AutomationRuleInput{
@@ -1669,7 +1669,7 @@ func TestManualFullDeliveryIsImmediateIdempotentAndForcesConfirmation(t *testing
 	// admin 用于本次流程后续判断的admin
 	admin, _ := store.Users.GetByUsername(ctx, "admin")
 	_, _ = store.DB.ExecContext(ctx, `UPDATE cookies SET auto_confirm=0 WHERE id='cid'`)
-	_, _ = store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title) VALUES ('cid','manual-item','会员')`)
+	_, _ = store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title,postage_mode) VALUES ('cid','manual-item','会员','none')`)
 	// cardID、err 用于本次流程后续判断的卡密ID、err
 	cardID, err := store.Cards.Create(ctx, &db.CardFull{
 		Name: "manual-card", Type: "text", TextContent: "MANUAL-CARD", Enabled: true, DelaySeconds: 86400, UserID: admin.ID,
@@ -2097,7 +2097,7 @@ func TestManualFullDeliveryCarriesRenderedTemplateProof(t *testing.T) {
 		t.Fatal(ruleErr)
 	}
 	// itemErr 保存自动化规则匹配所需的商品信息写入错误。
-	if _, itemErr := store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title) VALUES ('cid','template-item','模板商品')`); itemErr != nil {
+	if _, itemErr := store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title,postage_mode) VALUES ('cid','template-item','模板商品','none')`); itemErr != nil {
 		t.Fatal(itemErr)
 	}
 	// sender 保存模板实际发送给买家的消息。
@@ -2137,7 +2137,7 @@ func newManualDeliveryFixture(t *testing.T, orderID string) (context.Context, *d
 		t.Fatal(updateResultErr)
 	}
 	// itemResult 保存测试商品占位记录的写入结果。
-	if _, itemResultErr := store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title) VALUES ('cid','manual-item','会员')`); itemResultErr != nil {
+	if _, itemResultErr := store.DB.ExecContext(ctx, `INSERT INTO item_info (cookie_id,item_id,item_title,postage_mode) VALUES ('cid','manual-item','会员','none')`); itemResultErr != nil {
 		t.Fatal(itemResultErr)
 	}
 	// cardID 保存手动发货使用的卡密组标识。

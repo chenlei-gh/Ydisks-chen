@@ -1,6 +1,6 @@
 import { CheckCircle2,CircleDashed,Edit,Link2,Trash2 } from 'lucide-react';
 import React from 'react';
-import type { Item,ItemAIOverride,ShippingRule } from '../api';
+import { itemPostageModeClass,itemPostageModeLabel,normalizeItemPostageMode,type Item,type ItemAIOverride,type ShippingRule } from '../api';
 import { countTriggerRules,TRADE_AUTOMATION_TRIGGERS } from '../ruleCoverage';
 
 /** ItemTableProps 描述商品列表视图需要的数据与回调。 */
@@ -38,6 +38,7 @@ const ItemTable: React.FC<ItemTableProps> = ({ items, rules, accountNickname, fo
             <th className="px-4 py-3">商品</th>
             <th className="px-4 py-3">账号</th>
             <th className="px-4 py-3">价格</th>
+            <th className="px-4 py-3">运费</th>
             {TRADE_AUTOMATION_TRIGGERS.map(/* entry 是一类交易自动化触发器列。 */ entry => <th key={entry.trigger} className="px-4 py-3">{entry.label}</th>)}
             <th className="px-4 py-3">AI 客服</th>
             <th className="px-4 py-3 text-right">操作</th>
@@ -52,6 +53,11 @@ const ItemTable: React.FC<ItemTableProps> = ({ items, rules, accountNickname, fo
               </td>
               <td className="px-4 py-3 text-gray-600">{accountNickname(item.cookie_id)}</td>
               <td className="px-4 py-3 text-gray-700">{formatPrice(item.item_price)}</td>
+              <td className="px-4 py-3">
+                <span className={`inline-flex items-center rounded-md px-2 py-0.5 font-bold whitespace-nowrap ${itemPostageModeClass[normalizeItemPostageMode(item.postage_mode)]}`}>
+                  {itemPostageModeLabel[normalizeItemPostageMode(item.postage_mode)]}
+                </span>
+              </td>
               {TRADE_AUTOMATION_TRIGGERS.map(/* entry 是一类交易自动化触发器列。 */ entry => {
                 // ruleCount 是该商品在此触发器下生效的规则条数，0 表示未配置。
                 const ruleCount = countTriggerRules(item, entry.trigger, rules);

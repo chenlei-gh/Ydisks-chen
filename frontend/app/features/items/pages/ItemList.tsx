@@ -7,6 +7,9 @@ getAccountDetails,
 getItemPublishBatches,
 getItems,
 getShippingRules,
+itemPostageModeClass,
+itemPostageModeLabel,
+normalizeItemPostageMode,
 } from '../api';
 import { batchStatusClass,batchStatusText } from '../batchState';
 import { BatchPhaseIndicator } from '../components/BatchPhaseIndicator';
@@ -435,6 +438,8 @@ const ItemList: React.FC<ItemListProps> = ({ onConfigureDelivery, publishImagesE
             const deliveryRuleCount = linkedRules.filter(/* rule 是关联规则。 */ rule => rule.trigger_type === 'order_paid').length;
             // aiOverride 是列表 DTO 提供的商品级 AI 摘要状态，缺省时按继承账号处理。
             const aiOverride = item.ai_override || 'inherit';
+            // postageMode 是归一后的商品邮费模式，用于徽标展示与自动发货安全提示。
+            const postageMode = normalizeItemPostageMode(item.postage_mode);
             return (
               <div key={`${item.cookie_id}-${item.item_id}`} className="ios-card p-3 rounded-2xl hover:shadow-lg transition-all group relative flex flex-col">
                   <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-10">
@@ -466,9 +471,14 @@ const ItemList: React.FC<ItemListProps> = ({ onConfigureDelivery, publishImagesE
                       </div>
                   </div>
                   <h3 className="font-bold text-gray-900 line-clamp-2 text-xs mb-1.5 h-8 leading-4">{item.item_title}</h3>
-                  <div className="mb-2 inline-flex min-w-0 max-w-full items-center gap-1 self-start rounded-md bg-blue-50 px-2 py-1 text-[10px] font-extrabold text-blue-700" title={accountNickname(item.cookie_id)}>
-                    <User className="h-3 w-3 shrink-0" />
-                    <span className="min-w-0 truncate whitespace-nowrap">{accountNickname(item.cookie_id)}</span>
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                    <div className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-blue-50 px-2 py-1 text-[10px] font-extrabold text-blue-700" title={accountNickname(item.cookie_id)}>
+                      <User className="h-3 w-3 shrink-0" />
+                      <span className="min-w-0 truncate whitespace-nowrap">{accountNickname(item.cookie_id)}</span>
+                    </div>
+                    <span className={`inline-flex shrink-0 items-center rounded-md px-2 py-1 text-[10px] font-extrabold whitespace-nowrap ${itemPostageModeClass[postageMode]}`}>
+                      {itemPostageModeLabel[postageMode]}
+                    </span>
                   </div>
                   <div className="flex justify-between items-center text-[10px] text-gray-500 mb-2">
                       <span className="bg-gray-100 px-1.5 py-0.5 rounded truncate max-w-[80px]">ID: {item.item_id}</span>
@@ -524,6 +534,22 @@ const ItemList: React.FC<ItemListProps> = ({ onConfigureDelivery, publishImagesE
               <input className="w-full ios-input px-4 py-3 rounded-xl" placeholder="商品标题" value={editForm.item_title || ''} onChange={/* 当前回调处理用户交互或异步状态变化。 */ e => setEditForm({...editForm, item_title: e.target.value})} />
               <input className="w-full ios-input px-4 py-3 rounded-xl" placeholder="价格" value={editForm.item_price || ''} onChange={/* 当前回调处理用户交互或异步状态变化。 */ e => setEditForm({...editForm, item_price: e.target.value})} />
               <input className="w-full ios-input px-4 py-3 rounded-xl" placeholder="分类" value={editForm.item_category || ''} onChange={/* 当前回调处理用户交互或异步状态变化。 */ e => setEditForm({...editForm, item_category: e.target.value})} />
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-gray-700">运费方式</label>
+                <select
+                  className="w-full ios-input px-4 py-3 rounded-xl"
+                  aria-label="运费方式"
+                  value={normalizeItemPostageMode(editForm.postage_mode)}
+                  onChange={/* 更新编辑草稿中的商品邮费模式。 */ e => setEditForm({ ...editForm, postage_mode: normalizeItemPostageMode(e.target.value) })}
+                >
+                  <option value="">未标记（自动确认发货时拦下转人工）</option>
+                  <option value="none">无需邮寄（允许虚拟自动确认发货）</option>
+                  <option value="free">包邮（拦下转人工）</option>
+                  <option value="fixed">一口价邮费（拦下转人工）</option>
+                  <option value="distance">按距离计费（拦下转人工）</option>
+                </select>
+                <p className="text-[11px] text-gray-500">仅标记为「无需邮寄」的虚拟商品会放行平台确认发货，避免实物订单误调虚拟发货接口。</p>
+              </div>
               <textarea className="w-full ios-input px-4 py-3 rounded-xl h-28 resize-none" placeholder="描述" value={editForm.item_description || ''} onChange={/* 当前回调处理用户交互或异步状态变化。 */ e => setEditForm({...editForm, item_description: e.target.value})} />
             </div>
             <div className="modal-footer">

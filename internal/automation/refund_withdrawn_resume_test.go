@@ -31,6 +31,7 @@ func TestRefundWithdrawnResumeKeepsDeliveryProofForConfirmShipment(t *testing.T)
 	ruleID := catchupRule(t, store, admin.ID, "refund-acc", "item-refund",
 		[]db.AutomationActionInput{catchupCardAction(catchupCard(t, store, admin.ID)), {ActionType: ActionConfirmShipment, Enabled: true}})
 	catchupOrder(t, store, "refund-acc", "o-refund", "item-refund", "chat-refund")
+	markVirtualItemPostageNone(t, store, "refund-acc", "item-refund")
 	// rawTask 是运行冻结快照，续跑从中恢复计划。
 	rawTask := `{"Source":"scheduler","AccountID":"refund-acc","TriggerType":"order_paid","ChatID":"chat-refund","OrderID":"o-refund","ItemID":"item-refund","BuyerID":"buyer-o-refund","Text":"待发货运行未完成，按检查点续跑",` +
 		`"ActionPlan":[{"ActionType":"send_card","Enabled":true,"ConfigJSON":"{\"spec_name\":\"颜色\",\"spec_value\":\"黑\"}"},{"ActionType":"confirm_shipment","Enabled":true}]}`
