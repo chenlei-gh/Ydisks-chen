@@ -54,7 +54,10 @@ const ItemTable: React.FC<ItemTableProps> = ({ items, rules, accountNickname, fo
               <td className="px-4 py-3 text-gray-600">{accountNickname(item.cookie_id)}</td>
               <td className="px-4 py-3 text-gray-700">{formatPrice(item.item_price)}</td>
               <td className="px-4 py-3">
-                <span className={`inline-flex items-center rounded-md px-2 py-0.5 font-bold whitespace-nowrap ${itemPostageModeClass[normalizeItemPostageMode(item.postage_mode)]}`}>
+                <span
+                  title={normalizeItemPostageMode(item.postage_mode) === '' ? '未标记邮费模式，自动确认发货将被拦截；如属虚拟商品请编辑标记为「无需邮寄」' : undefined}
+                  className={`inline-flex items-center rounded-md px-2 py-0.5 font-bold whitespace-nowrap ${itemPostageModeClass[normalizeItemPostageMode(item.postage_mode)]}`}
+                >
                   {itemPostageModeLabel[normalizeItemPostageMode(item.postage_mode)]}
                 </span>
               </td>

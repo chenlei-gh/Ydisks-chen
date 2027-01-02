@@ -143,9 +143,15 @@ func (s *AccountTaskStore) DueAutoRateOrderIDs(ctx context.Context, cookieID str
 	if limit <= 0 || limit > 200 {
 		limit = 200
 	}
-	// rows、err 分别保存按确认收货时间排序的本地候选订单和查询错误。
+	// rows、err 分别保存按确认收货时间排序的本地卖出候选订单和查询错误。
+	// 查询同时排除：买家等于账号自身的买入单、关联会话明确标记为 buyer 的订单、以及非本账号商品库（含历史软删除商品）的订单。
 	rows, err := s.DB.QueryContext(ctx, `SELECT o.order_id FROM orders o
 		WHERE o.cookie_id=? AND o.deleted_at IS NULL AND o.order_status='completed' AND o.completed_at<>''
+		AND COALESCE(o.buyer_id,'')<>o.cookie_id
+		AND NOT EXISTS (SELECT 1 FROM chat_sessions cs
+			WHERE cs.cookie_id=o.cookie_id AND COALESCE(o.chat_id,'')<>'' AND cs.chat_id=o.chat_id AND cs.account_role='buyer')
+		AND (COALESCE(o.item_id,'')='' OR EXISTS (SELECT 1 FROM item_info i
+			WHERE i.cookie_id=o.cookie_id AND i.item_id=o.item_id))
 		AND NOT EXISTS (SELECT 1 FROM account_task_runs r
 			WHERE r.cookie_id=o.cookie_id AND r.task_type='auto_rate' AND r.target_id=o.order_id
 			AND (r.status<>'failed' OR r.attempt_count>=? OR r.error_message LIKE ? OR r.next_retry_at>?))
@@ -166,6 +172,67 @@ func (s *AccountTaskStore) DueAutoRateOrderIDs(ctx context.Context, cookieID str
 		orderIDs = append(orderIDs, orderID)
 	}
 	return orderIDs, rows.Err()
+}
+
+// VerifyAutoRateSellerOrder 在调用平台评价接口前再次核验订单属于当前账号的卖出订单。
+// 参数 cookieID 是本地账号标识，orderID 是待评价订单号，selfUserID 是当前账号 Cookie 中的平台用户标识（unb，可为空）。
+// 若订单不存在、归属不一致、已软删除、买家等于账号或自身 unb、关联会话标记为 buyer，
+// 或非空商品 ID 不存在于该账号本地商品库（含历史软删除商品），则返回 allowed=false 与脱敏原因。
+func (s *AccountTaskStore) VerifyAutoRateSellerOrder(ctx context.Context, cookieID, orderID, selfUserID string) (bool, string, error) {
+	// orderCookieID、buyerID、itemID、chatID 保存本地订单的归属与对端标识。
+	var orderCookieID, buyerID, itemID, chatID string
+	// err 保存本地订单基础身份字段的查询错误。
+	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(cookie_id,''),COALESCE(buyer_id,''),COALESCE(item_id,''),COALESCE(chat_id,'')
+		FROM orders WHERE order_id=? AND deleted_at IS NULL`, orderID).Scan(&orderCookieID, &buyerID, &itemID, &chatID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "missing_local_order", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	// normalizedCookieID 统一去除账号标识首尾空白用于等值比较。
+	normalizedCookieID := strings.TrimSpace(cookieID)
+	// normalizedBuyerID 统一去除买家用户 ID 首尾空白用于自购校验。
+	normalizedBuyerID := strings.TrimSpace(buyerID)
+	// normalizedSelfID 统一去除 Cookie 解析出的当前账号 unb 首尾空白。
+	normalizedSelfID := strings.TrimSpace(selfUserID)
+	if strings.TrimSpace(orderCookieID) != normalizedCookieID {
+		return false, "order_account_mismatch", nil
+	}
+	if normalizedBuyerID != "" && (normalizedBuyerID == normalizedCookieID || (normalizedSelfID != "" && normalizedBuyerID == normalizedSelfID)) {
+		return false, "self_buyer_order", nil
+	}
+	// normalizedChatID 去除 @goofish 后缀，避免与 chat_sessions 主键口径不一致。
+	normalizedChatID := strings.TrimSuffix(strings.TrimSpace(chatID), "@goofish")
+	if normalizedChatID != "" {
+		// role 保存关联会话记录的账号买卖角色。
+		var role string
+		// roleErr 保存关联会话角色查询错误；无会话记录不视为失败。
+		roleErr := s.DB.QueryRowContext(ctx, `SELECT COALESCE(account_role,'') FROM chat_sessions
+			WHERE cookie_id=? AND (chat_id=? OR chat_id=?) LIMIT 1`, normalizedCookieID, normalizedChatID, normalizedChatID+"@goofish").Scan(&role)
+		if roleErr != nil && !errors.Is(roleErr, sql.ErrNoRows) {
+			return false, "", roleErr
+		}
+		if strings.TrimSpace(role) == "buyer" {
+			return false, "buyer_role_session", nil
+		}
+	}
+	// normalizedItemID 去除商品标识首尾空白；非空时必须命中本地商品归属（含软删除历史记录）。
+	normalizedItemID := strings.TrimSpace(itemID)
+	if normalizedItemID != "" {
+		// marker 保存商品归属存在性查询标记。
+		var marker int
+		// itemErr 保存商品归属查询错误。
+		itemErr := s.DB.QueryRowContext(ctx, `SELECT 1 FROM item_info WHERE cookie_id=? AND item_id=? LIMIT 1`,
+			normalizedCookieID, normalizedItemID).Scan(&marker)
+		if errors.Is(itemErr, sql.ErrNoRows) {
+			return false, "not_owned_item", nil
+		}
+		if itemErr != nil {
+			return false, "", itemErr
+		}
+	}
+	return true, "", nil
 }
 
 // ClaimRun creates a run or atomically reclaims a due failed run.

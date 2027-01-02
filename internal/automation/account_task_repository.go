@@ -42,6 +42,13 @@ type accountTaskCredentialLocker interface {
 	LockAccountCredentials(accountID string) func()
 }
 
+// accountTaskSellerOrderChecker 在调用平台评价接口前提供卖家订单归属兜底校验。
+// 实现方只需读取本地订单、会话角色和商品归属，不得触发平台网络请求。
+type accountTaskSellerOrderChecker interface {
+	// VerifyAutoRateSellerOrder 判断订单是否确属当前账号的卖出订单，返回是否允许评价及跳过原因。
+	VerifyAutoRateSellerOrder(ctx context.Context, cookieID, orderID, selfUserID string) (bool, string, error)
+}
+
 // storeAccountTaskRepository 将完整 Store 适配为账号任务窄 repository。
 type storeAccountTaskRepository struct {
 	// store 保存数据库聚合入口，仅在适配器内部使用。
@@ -102,6 +109,11 @@ func (r storeAccountTaskRepository) Enabled(ctx context.Context) ([]db.AccountTa
 // DueAutoRateOrderIDs 委托读取本地买家确认收货事件确认的自动评价候选订单。
 func (r storeAccountTaskRepository) DueAutoRateOrderIDs(ctx context.Context, cookieID string, limit int) ([]string, error) {
 	return r.store.AccountTasks.DueAutoRateOrderIDs(ctx, cookieID, limit)
+}
+
+// VerifyAutoRateSellerOrder 委托核验待评价订单是否确属当前账号的卖出订单。
+func (r storeAccountTaskRepository) VerifyAutoRateSellerOrder(ctx context.Context, cookieID, orderID, selfUserID string) (bool, string, error) {
+	return r.store.AccountTasks.VerifyAutoRateSellerOrder(ctx, cookieID, orderID, selfUserID)
 }
 
 // ClaimRun 委托任务运行抢占。

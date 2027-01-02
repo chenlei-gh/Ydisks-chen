@@ -3,7 +3,9 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	domainchat "xianyu-go/internal/chat"
 	"xianyu-go/internal/db"
@@ -33,6 +35,27 @@ func (s *recoveryRunStats) addSkip(reason string) {
 		s.skippedReasons = make(map[string]int)
 	}
 	s.skippedReasons[reason]++
+}
+
+// formatSkippedReasons 将跳过原因计数格式化为稳定排序的文本（如 already_replied=2,buyer_session=1），避免结构化日志将 map 整体脱敏。
+func (s *recoveryRunStats) formatSkippedReasons() string {
+	if s == nil || len(s.skippedReasons) == 0 {
+		return ""
+	}
+	// keys 保存按字典序排列的跳过原因分类，保证输出稳定可检索。
+	keys := make([]string, 0, len(s.skippedReasons))
+	// reason 是当前遍历到的跳过原因分类。
+	for reason := range s.skippedReasons {
+		keys = append(keys, reason)
+	}
+	sort.Strings(keys)
+	// parts 保存逐项格式化后的 reason=count 片段。
+	parts := make([]string, 0, len(keys))
+	// key 是已排序的跳过原因分类。
+	for _, key := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", key, s.skippedReasons[key]))
+	}
+	return strings.Join(parts, ",")
 }
 
 // localSessionSnapshot 保存阶段一采集的本地候选会话指纹与待回复批次（暂不投递回复）。
@@ -506,4 +529,32 @@ func (c *RecoveryCoordinator) notifyFailure(cookieID, title, errorKind string) {
 		return
 	}
 	c.deps.Notifier.NotifyAccountAlert(cookieID, engine.AlertLevelWarn, title, fmt.Sprintf("断线恢复补偿未完成，错误分类：%s", errorKind))
+}
+
+// queueManualDuringCooldownLocked 在持锁前提下把冷却期内的手动触发标记到已启用域并排队延迟补扫，同时保留既有更长退避。
+func (c *RecoveryCoordinator) queueManualDuringCooldownLocked(cookieID string, slot *recoveryAccountSlot, currentTime time.Time) {
+	// dueAt 是本轮冷却窗口结束时刻，排队补扫不得早于该时刻执行。
+	dueAt := slot.lastCooldownAt.Add(c.deps.Config.Cooldown)
+	if c.deps.Config.MessageEnabled {
+		slot.messages.dirty = true
+		slot.messages.pausedReason = ""
+		slot.messages.retriesUsed = 0
+		if slot.messages.nextAllowedAt.Before(dueAt) {
+			slot.messages.nextAllowedAt = dueAt
+		}
+	}
+	if c.deps.Config.OrderEnabled {
+		slot.orders.dirty = true
+		slot.orders.pausedReason = ""
+		slot.orders.retriesUsed = 0
+		if slot.orders.nextAllowedAt.Before(dueAt) {
+			slot.orders.nextAllowedAt = dueAt
+		}
+	}
+	slot.lastReason = "manual"
+	// earliestDue 取已启用待补扫域中最早可执行的时刻（不早于 dueAt），保留既有更长退避。
+	_, _, earliestDue := c.planNextRunLocked(slot, currentTime, slot.maxRunGen)
+	if !earliestDue.IsZero() {
+		c.scheduleTimerLocked(c.lifecycleCtx, cookieID, slot, earliestDue)
+	}
 }

@@ -1486,6 +1486,7 @@ func TestConfirmShipmentPersistsAuthoritativeSessionBeforeParseError(t *testing.
 	defer cleanup()
 	// ctx 用于本次流程后续判断的ctx
 	ctx := context.Background()
+	seedConfirmableVirtualOrder(t, store, "cid", "session-parse-error", "item")
 	// initialValue 用于本次流程后续判断的initial值
 	initialValue := "flat_leak=must-not-send; unb=123; _m_h5_tk=flat_old_1"
 	// snapshot 用于本次流程后续判断的snapshot
@@ -1603,6 +1604,7 @@ func TestConfirmShipmentPropagatesAuthoritativeEmptySession(t *testing.T) {
 	defer cleanup()
 	// ctx 用于本次流程后续判断的ctx
 	ctx := context.Background()
+	seedConfirmableVirtualOrder(t, store, "cid", "authoritative-empty-session", "item")
 	// initialValue 用于本次流程后续判断的initial值
 	initialValue := "unb=123; _m_h5_tk=old_1"
 	// metadata 用于本次流程后续判断的metadata

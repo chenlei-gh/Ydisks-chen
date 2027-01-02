@@ -289,3 +289,87 @@ func TestAccountTaskStoreNoRetryRunIsNotReclaimed(t *testing.T) {
 		t.Fatalf("永久失败记录不应被人工入口重新抢占: claimed=%v err=%v", manualClaim, manualErr)
 	}
 }
+
+// TestDueAutoRateOrderIDsExcludesBuyerOrders 验证自动评价候选和兜底核验均排除买入单、buyer 会话订单及非本账号商品订单。
+func TestDueAutoRateOrderIDsExcludesBuyerOrders(t *testing.T) {
+	// store、cleanup 保存测试数据库及释放函数。
+	store, cleanup := newTestDB(t)
+	defer cleanup()
+	// ctx 是写入和查询测试事实共用的上下文。
+	ctx := context.Background()
+	// created、createErr 保存测试用户创建结果。
+	if created, createErr := store.Users.Create(ctx, "rate-role-user", "rate-role@example.com", "pw"); createErr != nil || !created {
+		t.Fatalf("创建测试用户失败: created=%v err=%v", created, createErr)
+	}
+	// user、userErr 保存账号归属用户。
+	user, userErr := store.Users.GetByUsername(ctx, "rate-role-user")
+	if userErr != nil || user == nil {
+		t.Fatalf("读取测试用户失败: %v", userErr)
+	}
+	// cookieID 是测试卖家账号标识。
+	cookieID := "100001"
+	if cookieErr := store.Cookies.Save(ctx, cookieID, "unb=100001", user.ID); cookieErr != nil { // cookieErr 保存账号写入错误。
+		t.Fatal(cookieErr)
+	}
+	// 写入在售与历史已删两种本账号商品，供卖出单核验。
+	if itemErr := store.Items.Upsert(ctx, &ItemInfoRow{CookieID: cookieID, ItemID: "own-active", ItemTitle: "在售商品", ItemPrice: "10.00"}); itemErr != nil { // itemErr 保存商品写入错误。
+		t.Fatal(itemErr)
+	}
+	if itemErr := store.Items.Upsert(ctx, &ItemInfoRow{CookieID: cookieID, ItemID: "own-deleted", ItemTitle: "已删商品", ItemPrice: "10.00"}); itemErr != nil { // itemErr 保存已删商品写入错误。
+		t.Fatal(itemErr)
+	}
+	if _, delErr := store.DB.ExecContext(ctx, `UPDATE item_info SET deleted_at=CURRENT_TIMESTAMP WHERE cookie_id=? AND item_id='own-deleted'`, cookieID); delErr != nil { // delErr 保存软删除标记写入错误。
+		t.Fatal(delErr)
+	}
+	// 标记一个买家角色会话，模拟主动开聊买入单。
+	if _, sessErr := store.DB.ExecContext(ctx, `INSERT INTO chat_sessions (cookie_id,chat_id,buyer_id,account_role,created_at,updated_at) VALUES (?,?,'seller-peer','buyer',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, cookieID, "buyer-chat"); sessErr != nil { // sessErr 保存买家会话写入错误。
+		t.Fatal(sessErr)
+	}
+	// seedOrder 写入已完成并带确认收货时间的订单。
+	seedOrder := func(orderID, buyerID, itemID, chatID string) {
+		t.Helper()
+		// err 保存测试订单写入错误。
+		if err := store.Orders.Upsert(ctx, orderID, OrderUpsertOpts{
+			CookieID: cookieID, BuyerID: buyerID, ItemID: itemID, ChatID: chatID, OrderStatus: "completed",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Automation.MarkOrderEventTime(ctx, orderID, "completed_at"); err != nil { // err 保存完成时间写入错误。
+			t.Fatal(err)
+		}
+	}
+	seedOrder("sell-active", "200001", "own-active", "sell-chat-1")
+	seedOrder("sell-deleted-item", "200002", "own-deleted", "sell-chat-2")
+	seedOrder("self-buyer", cookieID, "own-active", "self-chat")
+	seedOrder("buyer-session", "300001", "own-active", "buyer-chat")
+	seedOrder("foreign-item", "300002", "other-item", "foreign-chat")
+	seedOrder("unb-match-buyer", "999888", "own-active", "unb-chat")
+
+	// candidates、err 保存本地候选查询结果；应排除 self-buyer、buyer-session、foreign-item。
+	candidates, err := store.AccountTasks.DueAutoRateOrderIDs(ctx, cookieID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// want 是期望保留的候选订单（unb-match-buyer 在 SQL 阶段无 unb，由 runAutoRate 兜底拦截）。
+	want := []string{"sell-active", "sell-deleted-item", "unb-match-buyer"}
+	if !reflect.DeepEqual(candidates, want) {
+		t.Fatalf("候选未正确排除买入单: got=%v want=%v", candidates, want)
+	}
+
+	// VerifyAutoRateSellerOrder 必须拦截 cookie unb 匹配的买入单及所有异常订单，并放行正常卖出单。
+	if allowed, reason, vErr := store.AccountTasks.VerifyAutoRateSellerOrder(ctx, cookieID, "unb-match-buyer", "999888"); vErr != nil || allowed || reason != "self_buyer_order" {
+		t.Fatalf("unb 匹配自购单应被拦截: allowed=%v reason=%q err=%v", allowed, reason, vErr)
+	}
+	// allowed、reason、vErr 校验买家角色会话订单被拦截。
+	if allowed, reason, vErr := store.AccountTasks.VerifyAutoRateSellerOrder(ctx, cookieID, "buyer-session", "999888"); vErr != nil || allowed || reason != "buyer_role_session" {
+		t.Fatalf("buyer 会话订单应被拦截: allowed=%v reason=%q err=%v", allowed, reason, vErr)
+	}
+	// allowed、reason、vErr 校验非本账号商品订单被拦截。
+	if allowed, reason, vErr := store.AccountTasks.VerifyAutoRateSellerOrder(ctx, cookieID, "foreign-item", "999888"); vErr != nil || allowed || reason != "not_owned_item" {
+		t.Fatalf("非本账号商品订单应被拦截: allowed=%v reason=%q err=%v", allowed, reason, vErr)
+	}
+	// allowed、reason、vErr 校验历史软删除本账号商品的正常卖出单仍放行。
+	if allowed, reason, vErr := store.AccountTasks.VerifyAutoRateSellerOrder(ctx, cookieID, "sell-deleted-item", "999888"); vErr != nil || !allowed || reason != "" {
+		t.Fatalf("历史软删除本账号商品的卖出单应放行: allowed=%v reason=%q err=%v", allowed, reason, vErr)
+	}
+}

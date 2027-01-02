@@ -181,6 +181,7 @@ func TestConfirmShipmentReleasesCredentialLockBeforeExternalIO(t *testing.T) {
 	defer cleanup()
 	// ctx 保存本测试共用的上下文。
 	ctx := context.Background()
+	seedConfirmableVirtualOrder(t, store, "cid", "lock-free-mtop", "item")
 	// fake 保存带有可控阻塞点的 MTOP 客户端。
 	fake := &fakeMTop{
 		consignOk:      false,
@@ -230,6 +231,7 @@ func TestConfirmShipmentDoesNotOverwriteConcurrentCredentialUpdate(t *testing.T)
 	ctx := context.Background()
 	// initial 保存外部请求开始前的旧 Cookie。
 	initial := "sid=old"
+	seedConfirmableVirtualOrder(t, store, "cid", "credential-conflict", "item")
 	// err 保存写入外部请求初始凭证的错误。
 	if err := store.Cookies.UpdateRenewalCookie(ctx, "cid", initial, `{"origin":"old"}`, 1); err != nil {
 		t.Fatal(err)
@@ -521,6 +523,7 @@ func TestConfirmShipmentRecoversExpiredSessionAndRetriesOnlyConsign(t *testing.T
 	defer cleanup()
 	// ctx 用于本次流程后续判断的ctx
 	ctx := context.Background()
+	seedConfirmableVirtualOrder(t, store, "cid", "session-order", "item")
 	// mtopMock 用于本次流程后续判断的mtopMock
 	mtopMock := &fakeMTop{consignResults: []fakeConsignResult{
 		{ret: []string{"FAIL_SYS_SESSION_EXPIRED::Session过期"}},
@@ -700,8 +703,9 @@ func TestConfirmShipmentAlreadyDeliveredIsIdempotentSuccess(t *testing.T) {
 	mtopMock := &fakeMTop{consignRet: []string{"ORDER_ALREADY_DELIVERY::已发货成功，请刷新页面~"}}
 	// center 是注入模拟 MTOP 客户端的自动化中心。
 	center := NewWithDependencies(store, testSenderProvider{sender: &testSender{}}, nil, CenterDependencies{MTop: mtopMock})
-	// task 是缺少预存本地订单时仍需由幂等收口创建发货事实的订单任务。
+	// task 是验证平台已发货幂等收口语义的订单任务；预先落盘本地虚拟订单与邮费模式以通过严格门禁。
 	task := Task{AccountID: "cid", OrderID: "delivered-order", ItemID: "item", BuyerID: "buyer", ChatID: "chat"}
+	seedConfirmableVirtualOrder(t, store, task.AccountID, task.OrderID, task.ItemID)
 	// err 是平台已发货应视为成功时不应出现的处理错误。
 	if err := center.confirmShipment(ctx, task); err != nil {
 		t.Fatalf("订单已发货应按幂等成功处理: %v", err)
@@ -813,6 +817,7 @@ func TestConfirmShipmentKeepsAuthoritativeSnapshotWhenSessionUnchanged(t *testin
 	center := NewWithDependencies(store, testSenderProvider{sender: sender}, nil, CenterDependencies{
 		MTop: &fakeMTop{consignOk: false, consignRet: []string{"FAIL_SHIP"}, consignUpdated: updated},
 	})
+	seedConfirmableVirtualOrder(t, store, "cid", "flat-mock-fallback", "item")
 	// err 用于本次流程后续判断的err
 	err := center.confirmShipment(ctx, Task{
 		AccountID: "cid", OrderID: "flat-mock-fallback", ForceConfirmShipment: true,
@@ -861,6 +866,7 @@ func TestConfirmShipmentKeepsFlatMockFallbackWithoutSnapshot(t *testing.T) {
 	center := NewWithDependencies(store, testSenderProvider{sender: sender}, nil, CenterDependencies{
 		MTop: &fakeMTop{consignOk: false, consignRet: []string{"FAIL_SHIP"}, consignUpdated: updated},
 	})
+	seedConfirmableVirtualOrder(t, store, "cid", "flat-mock-fallback", "item")
 	// err 用于本次流程后续判断的err
 	err := center.confirmShipment(ctx, Task{
 		AccountID: "cid", OrderID: "flat-mock-fallback", ForceConfirmShipment: true,

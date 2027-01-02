@@ -179,8 +179,8 @@ export const formatRecoveryTriggerMessage = (/* result 是手动触发接口返�
   if (result.status === 'running') return `账号 ${result.accountId} 正在执行恢复扫描，请稍后刷新查看进度`;
   if (result.status === 'cooldown') {
     // waitText 是向上取整的冷却剩余秒数说明。
-    const waitText = result.retryAfterSeconds > 0 ? `，请在 ${result.retryAfterSeconds} 秒后重试` : '';
-    return `账号 ${result.accountId} 恢复扫描处于冷却中${waitText}`;
+    const waitText = result.retryAfterSeconds > 0 ? `，约 ${result.retryAfterSeconds} 秒后自动补扫` : '，冷却结束后自动补扫';
+    return `账号 ${result.accountId} 恢复扫描处于冷却中，已排队延迟补扫${waitText}`;
   }
   return '服务端未启用断线恢复调度器，暂无法触发手动扫描';
 };

@@ -80,8 +80,9 @@ func TestConfirmShipmentUsesNormalConsignForBargainOrder(t *testing.T) {
 	client := &fakeMTop{consignOk: true, consignRet: []string{"SUCCESS::调用成功"}}
 	// center 是使用替身 MTOP 客户端的自动化中心。
 	center := NewWithDependencies(store, nil, nil, CenterDependencies{MTop: client})
-	// task 是已确认砍价活动且由人工请求立即确认的平台订单。
+	// task 是已确认砍价活动且由人工请求立即确认的平台订单；预先落盘本地虚拟订单与邮费模式以通过严格门禁。
 	task := Task{AccountID: "cid", OrderID: "bargain-order", ItemID: "10001", BuyerID: "20002", IsBargain: true, ForceConfirmShipment: true}
+	seedConfirmableVirtualOrder(t, store, task.AccountID, task.OrderID, task.ItemID)
 	// confirmErr 保存普通确认发货和本地状态收口过程中的错误。
 	confirmErr := center.confirmShipment(ctx, task)
 	if confirmErr != nil {

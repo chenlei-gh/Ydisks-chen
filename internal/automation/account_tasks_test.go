@@ -808,3 +808,46 @@ func TestAccountTaskPolishEmptyItemListCompletesDay(t *testing.T) {
 		t.Fatalf("second=%+v calls=%d err=%v", second, client.polishCalls, secondErr)
 	}
 }
+
+// TestRunAutoRateSkipsBuyerOrderMatchedByCookieUNB 验证当账号 ID 与平台 unb 不同时，runAutoRate 仍会拦截买家等于 unb 的自购单且不调用 RateBuyer。
+func TestRunAutoRateSkipsBuyerOrderMatchedByCookieUNB(t *testing.T) {
+	// store、cleanup 保存测试数据库及清理函数。
+	store, cleanup := newAutomationTestStore(t)
+	defer cleanup()
+	// ctx 是写入事实和执行自动评价共用的上下文。
+	ctx := context.Background()
+	if err := store.Cookies.UpdateValueExisting(ctx, "cid", "unb=999888; _m_h5_tk=tk;"); err != nil { // err 保存 Cookie 更新错误。
+		t.Fatal(err)
+	}
+	if err := store.AccountTasks.Upsert(ctx, db.AccountTaskSettings{CookieID: "cid", AutoRateEnabled: true, RateContent: "交易愉快", PolishTime: "03:00"}); err != nil { // err 保存自动评价配置写入错误。
+		t.Fatal(err)
+	}
+	if err := store.Items.Upsert(ctx, &db.ItemInfoRow{CookieID: "cid", ItemID: "own-item", ItemTitle: "卖出商品", ItemPrice: "9.90"}); err != nil { // err 保存本账号商品写入错误。
+		t.Fatal(err)
+	}
+	// seedOrder 写入已确认收货的订单。
+	seedOrder := func(orderID, buyerID, itemID string) {
+		t.Helper()
+		if err := store.Orders.Upsert(ctx, orderID, db.OrderUpsertOpts{CookieID: "cid", BuyerID: buyerID, ItemID: itemID, OrderStatus: "completed"}); err != nil { // err 保存订单写入错误。
+			t.Fatal(err)
+		}
+		if err := store.Automation.MarkOrderEventTime(ctx, orderID, "completed_at"); err != nil { // err 保存完成时间写入错误。
+			t.Fatal(err)
+		}
+	}
+	seedOrder("self-unb-order", "999888", "own-item")
+	seedOrder("normal-sell-order", "123456", "own-item")
+
+	// client 记录实际发起的评价调用次数。
+	client := &fakeAccountTaskClient{}
+	// center 是注入平台替身的自动化中心。
+	center := NewWithDependencies(store, testSenderProvider{sender: &testSender{}}, nil, CenterDependencies{AccountTaskClient: client})
+	// summary、runErr 保存自动评价运行结果。
+	summary, runErr := center.RunAccountTask(ctx, "cid", TaskAutoRate)
+	if runErr != nil {
+		t.Fatalf("自动评价执行失败: %v", runErr)
+	}
+	if summary.Found != 2 || summary.Skipped != 1 || summary.Success != 1 || client.rateCalls != 1 {
+		t.Fatalf("应跳过自购单并仅评价正常卖出单: summary=%+v rateCalls=%d", summary, client.rateCalls)
+	}
+}

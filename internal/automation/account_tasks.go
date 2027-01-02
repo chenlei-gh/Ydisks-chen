@@ -383,8 +383,26 @@ func (c *accountTaskCoordinator) runAutoRate(ctx context.Context, settings db.Ac
 	}
 	// current 保存本轮任务当前可继续使用的扁平 Cookie。
 	current := credential.cookieValue
+	// sellerChecker 是可选的卖家订单兜底核验入口；生产仓储实现该接口以拦截买入单。
+	sellerChecker, hasSellerChecker := c.repository.(accountTaskSellerOrderChecker)
 	// orderID 表示当前由买家确认收货 WebSocket 确认、可执行评价动作的订单。
 	for _, orderID := range orderIDs {
+		if hasSellerChecker {
+			// selfUserID 从当前扁平 Cookie 提取自身平台用户标识（unb），用于拦截 cookie_id 非数字时的自购单。
+			selfUserID := cookieFieldValue(current, "unb")
+			// isSellerOrder、skipReason、verifyErr 分别保存卖家角色核验结论、跳过原因和查询错误。
+			isSellerOrder, skipReason, verifyErr := sellerChecker.VerifyAutoRateSellerOrder(ctx, settings.CookieID, orderID, selfUserID)
+			if verifyErr != nil {
+				return summary, fmt.Errorf("核验自动评价卖家身份: %w", verifyErr)
+			}
+			if !isSellerOrder {
+				if c.logger != nil {
+					c.logger.Info("自动评价跳过非卖出订单", "account", settings.CookieID, "order_id", orderID, "reason", skipReason)
+				}
+				summary.Skipped++
+				continue
+			}
+		}
 		// runKey 用于本次流程后续判断的运行Key
 		runKey := "rate:" + settings.CookieID + ":" + orderID
 		// claimed、err 用于本次流程后续判断的claimed、err
@@ -689,4 +707,25 @@ func polishDue(settings db.AccountTaskSettings, now time.Time) bool {
 		target, _ = time.Parse("15:04", "03:00")
 	}
 	return now.Hour() > target.Hour() || now.Hour() == target.Hour() && now.Minute() >= target.Minute()
+}
+
+// cookieFieldValue 从扁平 Cookie 字符串中按字段名读取去除空白的值；仅在内存中比较身份，严禁写入日志。
+func cookieFieldValue(cookieStr, name string) string {
+	// target 是要查找的 Cookie 键名。
+	target := strings.TrimSpace(name)
+	if target == "" || strings.TrimSpace(cookieStr) == "" {
+		return ""
+	}
+	// part 表示以分号拆分的单个 Cookie 键值对。
+	for _, part := range strings.Split(cookieStr, ";") {
+		// key、value、ok 保存按键名分隔的结果。
+		key, value, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(key) == target {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }

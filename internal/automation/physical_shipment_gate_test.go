@@ -202,6 +202,18 @@ func markVirtualItemPostageNone(t *testing.T, store *db.Store, cookieID, itemID 
 	}
 }
 
+// seedConfirmableVirtualOrder 写入满足严格门禁前置条件的虚拟商品与本地待发货订单，供验证确认发货下游行为的测试复用。
+func seedConfirmableVirtualOrder(t *testing.T, store *db.Store, cookieID, orderID, itemID string) {
+	t.Helper()
+	markVirtualItemPostageNone(t, store, cookieID, itemID)
+	// upsertErr 保存测试订单占位写入错误。
+	if upsertErr := store.Orders.Upsert(context.Background(), orderID, db.OrderUpsertOpts{
+		CookieID: cookieID, ItemID: itemID, BuyerID: "buyer", ChatID: "chat", OrderStatus: "pending_ship",
+	}); upsertErr != nil {
+		t.Fatalf("写入测试虚拟订单失败(%s/%s): %v", cookieID, orderID, upsertErr)
+	}
+}
+
 // TestPhysicalShipmentGateKeepsVirtualOrderUnchanged 验证未关联转卖采购单且已标记无需邮寄的虚拟卡密订单完全不受门禁影响。
 func TestPhysicalShipmentGateKeepsVirtualOrderUnchanged(t *testing.T) {
 	// fixture、center、cleanup 保存门禁夹具、自动化中心及清理函数。
@@ -243,23 +255,27 @@ func TestPhysicalShipmentGateIgnoresTaskItemID(t *testing.T) {
 	}
 }
 
-// TestPhysicalShipmentGateAllowsMissingOrderRow 验证订单确定不存在时放行，保留既有幂等收口行为。
-func TestPhysicalShipmentGateAllowsMissingOrderRow(t *testing.T) {
+// TestPhysicalShipmentGateBlocksMissingOrderRow 验证本地订单不存在时无法核实是否无需邮寄，门禁必须拦下并发送人工处理通知。
+func TestPhysicalShipmentGateBlocksMissingOrderRow(t *testing.T) {
 	// fixture、center、cleanup 保存门禁夹具、自动化中心及清理函数。
 	fixture, center, cleanup := newPhysicalGateFixture(t)
 	defer cleanup()
 	// ctx 是确认发货共用的上下文。
 	ctx := context.Background()
 	seedPhysicalListedPurchase(t, fixture, "cid", "physical-item")
-	// confirmErr 保存订单行缺失时的确认发货结果；门禁不得改写幂等收口行为。
-	if confirmErr := center.confirmShipment(ctx, Task{AccountID: "cid", OrderID: "absent-order", ItemID: "physical-item"}); confirmErr != nil {
-		t.Fatalf("订单确定不存在时门禁应放行: %v", confirmErr)
+	// confirmErr 保存订单行缺失时的确认发货结果；无法核实时必须拦下。
+	confirmErr := center.confirmShipment(ctx, Task{AccountID: "cid", OrderID: "absent-order", ItemID: "physical-item"})
+	if !errors.Is(confirmErr, errActionNotPerformed) {
+		t.Fatalf("本地订单不存在时门禁必须拦下: %v", confirmErr)
 	}
-	if fixture.mtop.consignCalls != 1 {
-		t.Fatalf("放行后应调用一次平台确认发货: calls=%d", fixture.mtop.consignCalls)
+	if !strings.Contains(confirmErr.Error(), "本地订单不存在") {
+		t.Fatalf("拦下原因应说明本地订单不存在: %v", confirmErr)
 	}
-	if fixture.probe.calls != 0 {
-		t.Fatalf("放行不得发送人工处理通知: calls=%d", fixture.probe.calls)
+	if fixture.mtop.consignCalls != 0 {
+		t.Fatalf("拦下后不得调用平台确认发货: calls=%d", fixture.mtop.consignCalls)
+	}
+	if fixture.probe.calls != 1 {
+		t.Fatalf("拦下后应发送一次人工处理通知: calls=%d", fixture.probe.calls)
 	}
 }
 
@@ -293,8 +309,8 @@ func TestPhysicalShipmentGateBlocksOnUnreadableOrderFact(t *testing.T) {
 	}
 }
 
-// TestPhysicalShipmentGateAllowsOrderWithoutItemIdentity 验证订单缺少上架账号或商品标识时放行，这类订单不可能命中任何采购单。
-func TestPhysicalShipmentGateAllowsOrderWithoutItemIdentity(t *testing.T) {
+// TestPhysicalShipmentGateBlocksOrderWithoutItemIdentity 验证订单缺少上架账号或商品标识时无法核实邮费模式，门禁必须拦下并通知。
+func TestPhysicalShipmentGateBlocksOrderWithoutItemIdentity(t *testing.T) {
 	// fixture、center、cleanup 保存门禁夹具、自动化中心及清理函数。
 	fixture, center, cleanup := newPhysicalGateFixture(t)
 	defer cleanup()
@@ -308,11 +324,18 @@ func TestPhysicalShipmentGateAllowsOrderWithoutItemIdentity(t *testing.T) {
 		t.Fatalf("写入订单事实失败: %v", upsertErr)
 	}
 	// confirmErr 保存缺少商品标识时的确认发货结果。
-	if confirmErr := center.confirmShipment(ctx, Task{AccountID: "cid", OrderID: "identity-less"}); confirmErr != nil {
-		t.Fatalf("缺少商品标识的订单不可能命中采购单，门禁应放行: %v", confirmErr)
+	confirmErr := center.confirmShipment(ctx, Task{AccountID: "cid", OrderID: "identity-less"})
+	if !errors.Is(confirmErr, errActionNotPerformed) {
+		t.Fatalf("缺少商品标识的订单无法核实邮费模式，门禁必须拦下: %v", confirmErr)
 	}
-	if fixture.mtop.consignCalls != 1 {
-		t.Fatalf("放行后应调用一次平台确认发货: calls=%d", fixture.mtop.consignCalls)
+	if !strings.Contains(confirmErr.Error(), "缺少账号或商品标识") {
+		t.Fatalf("拦下原因应说明缺少账号或商品标识: %v", confirmErr)
+	}
+	if fixture.mtop.consignCalls != 0 {
+		t.Fatalf("拦下后不得调用平台确认发货: calls=%d", fixture.mtop.consignCalls)
+	}
+	if fixture.probe.calls != 1 {
+		t.Fatalf("拦下后应发送一次人工处理通知: calls=%d", fixture.probe.calls)
 	}
 }
 

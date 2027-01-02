@@ -337,3 +337,36 @@ func TestRuleMatcherCoversRunSnapshotAndNormalLookup(t *testing.T) {
 		t.Fatalf("空规则匹配器结果异常 rules=%+v err=%v", nilRules, nilErr)
 	}
 }
+
+// TestEventFactRecorderSkipsCompletedAtForBuyerRole 验证买家角色的确认收货事件不会写入 completed_at，避免买入单进入卖家自动评价候选。
+func TestEventFactRecorderSkipsCompletedAtForBuyerRole(t *testing.T) {
+	// store、cleanup 保存本地测试数据库及清理函数。
+	store, cleanup := newAutomationTestStore(t)
+	defer cleanup()
+	// ctx 是写入和查询订单事实共用的上下文。
+	ctx := context.Background()
+	// recorder 是待测事件事实记录器。
+	recorder := newEventFactRecorder(store)
+	// buyerErr 保存买家确认收货事件记录错误。
+	buyerErr := recorder.record(ctx, Task{
+		AccountID:   "cid",
+		OrderID:     "buyer-completed-order",
+		OrderRole:   OrderRoleBuyer,
+		ItemID:      "other-seller-item",
+		BuyerID:     "seller-peer",
+		ChatID:      "buyer-chat",
+		TriggerType: TriggerOrderCompleted,
+		OrderStatus: "completed",
+	})
+	if buyerErr != nil {
+		t.Fatalf("记录买家完成事件失败: %v", buyerErr)
+	}
+	// order、orderErr 保存落库后的订单记录。
+	order, orderErr := store.Orders.Get(ctx, "buyer-completed-order")
+	if orderErr != nil || order == nil {
+		t.Fatalf("读取订单记录失败: order=%+v err=%v", order, orderErr)
+	}
+	if order.CompletedAt != "" {
+		t.Fatalf("买家角色确认收货不得标记 completed_at: completed_at=%q", order.CompletedAt)
+	}
+}

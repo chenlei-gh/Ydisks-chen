@@ -59,6 +59,10 @@ func (r eventFactRecorder) record(ctx context.Context, task Task) error {
 			return fmt.Errorf("记录买家评价时间: %w", err)
 		}
 	case TriggerOrderCompleted:
+		// 明确识别为买家角色的确认收货事件不得标记 completed_at，避免买入单进入卖家自动评价候选。
+		if task.OrderRole == OrderRoleBuyer {
+			return nil
+		}
 		if // err 保存买家确认收货后订单完成时间写入错误。
 		err := r.store.Automation.MarkOrderEventTime(ctx, task.OrderID, "completed_at"); err != nil {
 			return fmt.Errorf("记录订单完成时间: %w", err)

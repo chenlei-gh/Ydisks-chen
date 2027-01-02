@@ -20,8 +20,7 @@ const physicalShipmentGateKeyPrefix = "physical-tracking:"
 //  1. 订单商品关联了转卖采购单时视为实物，无论是否登记快递单号均拦下转人工。
 //  2. 未命中转卖采购单但订单关联具体 (cookieID, itemID) 时，严格要求本地商品记录存在且 postage_mode == "none" 才放行；
 //     商品不存在、读取失败、邮费模式为空或其他邮费模式（free/fixed/distance 等）一律拦下转人工。
-//  3. 「无法核实」一律拦下转人工：仓储（Orders/ResalePurchases/Items）未初始化、订单读取报错、采购单查询报错、商品读取报错均属此类。
-//  4. 保留既有兼容契约：订单确定不存在或缺少账号/商品标识时仍放行，避免影响未落盘本地订单的既有幂等收口流程。
+//  3. 「无法核实」一律拦下转人工：仓储（Orders/ResalePurchases/Items）未初始化、订单不存在、订单缺少账号或商品标识、订单读取报错、采购单查询报错、商品读取报错均属此类。
 //
 // 被拦下时不修改订单状态、不修改运行状态机，只返回包装 errActionNotPerformed 的哨兵错误。
 func (e *automationActionExecutor) ensurePhysicalOrderHasTrackingNo(ctx context.Context, task Task) error {
@@ -43,10 +42,9 @@ func (e *automationActionExecutor) physicalShipmentBlockReason(ctx context.Conte
 	}
 	// order、orderErr 保存按订单号读取到的本地订单事实及读取错误。
 	order, orderErr := e.store.Orders.Get(ctx, task.OrderID)
-	// 订单确定不存在时放行：不存在任何转卖采购单可能关联它，也无法反查本地商品记录。
-	// 付款发货链路允许在缺少预存本地订单时由幂等收口补写发货事实，门禁不得改写这个既有行为。
+	// 订单不存在时无法核实是否属于无需邮寄的虚拟商品，严防误调虚拟确认发货接口，一律拦下转人工。
 	if errors.Is(orderErr, db.ErrNotFound) {
-		return ""
+		return "无法核实商品是否为无需邮寄的虚拟商品：本地订单不存在，已停止自动确认发货（避免误调虚拟发货），请先核实订单并前往闲鱼端手动发货"
 	}
 	if orderErr != nil || order == nil {
 		// readDetail 保存订单读取失败的原始原因，仅用于人工处理通知，不含任何凭证。
@@ -57,12 +55,12 @@ func (e *automationActionExecutor) physicalShipmentBlockReason(ctx context.Conte
 		return fmt.Sprintf("无法核实订单是否属于转卖实物：读取订单失败（%s）", readDetail)
 	}
 	// cookieID 是订单事实里的上架账号标识。
-	// 任一为空时该订单无法反查转卖采购单或本地商品记录，保留既有放行契约。
+	// 任一为空时无法反查转卖采购单或本地商品邮费模式，一律拦下转人工。
 	cookieID := strings.TrimSpace(order.CookieID)
 	// itemID 是订单事实里的平台商品标识，用于反查转卖采购单及本地商品邮费模式。
 	itemID := strings.TrimSpace(order.ItemID)
 	if cookieID == "" || itemID == "" {
-		return ""
+		return "无法核实商品是否为无需邮寄的虚拟商品：订单缺少账号或商品标识，已停止自动确认发货（避免误调虚拟发货），请先核实订单并前往闲鱼端手动发货"
 	}
 	// physical、existsErr 保存订单商品是否关联转卖采购单及查询错误。
 	physical, existsErr := e.store.ResalePurchases.ExistsByListedItem(ctx, cookieID, itemID)

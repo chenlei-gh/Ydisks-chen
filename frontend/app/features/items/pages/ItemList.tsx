@@ -476,7 +476,10 @@ const ItemList: React.FC<ItemListProps> = ({ onConfigureDelivery, publishImagesE
                       <User className="h-3 w-3 shrink-0" />
                       <span className="min-w-0 truncate whitespace-nowrap">{accountNickname(item.cookie_id)}</span>
                     </div>
-                    <span className={`inline-flex shrink-0 items-center rounded-md px-2 py-1 text-[10px] font-extrabold whitespace-nowrap ${itemPostageModeClass[postageMode]}`}>
+                    <span
+                      title={postageMode === '' ? '未标记邮费模式，自动确认发货将被拦截；如属虚拟商品请编辑标记为「无需邮寄」' : undefined}
+                      className={`inline-flex shrink-0 items-center rounded-md px-2 py-1 text-[10px] font-extrabold whitespace-nowrap ${itemPostageModeClass[postageMode]}`}
+                    >
                       {itemPostageModeLabel[postageMode]}
                     </span>
                   </div>

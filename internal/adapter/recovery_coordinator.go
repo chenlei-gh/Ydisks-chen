@@ -256,7 +256,7 @@ func (c *RecoveryCoordinator) IsEnabled() bool {
 	return !c.closed && c.started && c.lifecycleCtx != nil && c.lifecycleCtx.Err() == nil
 }
 
-// ScheduleManual 按防重入和冷却规则触发单账号手动恢复扫描，返回状态分类与冷却剩余秒数。
+// ScheduleManual 按防重入和冷却规则触发单账号手动恢复扫描；撞冷却期时排队到冷却结束后补扫，并返回状态分类与冷却剩余秒数。
 func (c *RecoveryCoordinator) ScheduleManual(cookieID string) (string, int64) {
 	if c == nil || !c.deps.Config.Enabled {
 		return "disabled", 0
@@ -301,8 +301,9 @@ func (c *RecoveryCoordinator) ScheduleManual(cookieID string) (string, int64) {
 			if retryAfterSeconds < 1 {
 				retryAfterSeconds = 1
 			}
+			c.queueManualDuringCooldownLocked(normalizedID, slot, currentTime)
 			c.mu.Unlock()
-			c.logger.Debug("手动恢复扫描处于冷却期，跳过本次触发", "account", normalizedID, "retry_after_seconds", retryAfterSeconds)
+			c.logger.Debug("手动恢复扫描处于冷却期，已排队延迟补扫", "account", normalizedID, "retry_after_seconds", retryAfterSeconds)
 			return "cooldown", retryAfterSeconds
 		}
 	}
@@ -554,7 +555,7 @@ func (c *RecoveryCoordinator) runAccountOnce(ctx context.Context, cookieID, reas
 			"submitted_messages", stats.submittedMessages,
 			"order_synced", stats.orderSynced,
 			"error_kind", stats.errorKind,
-			"skipped", stats.skippedReasons,
+			"skipped", stats.formatSkippedReasons(),
 		)
 	}()
 
